@@ -84,6 +84,7 @@ struct RootView: View {
                 }
             }
         }
+        if let feed = LaunchFlags.value(after: LaunchFlags.seedFeed) { _ = try? await model.add(feed) }
         if LaunchFlags.has(LaunchFlags.openComposer) { showingComposer = true }
         if let id = LaunchFlags.value(after: LaunchFlags.openPost),
            let entry = model.timeline.first(where: { $0.document.id == id }) {

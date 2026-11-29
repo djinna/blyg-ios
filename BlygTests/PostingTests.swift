@@ -510,29 +510,35 @@ struct ReplyTests {
         #expect(web.label == "news.example")
     }
 
-    @Test func followingAStudiosSubscriptionsAddsBlygsOnly() async throws {
+    /// Blygs and plain feeds (§13.6) are followed; a hopper subscription, which Studio also calls "rss", isn't.
+    @Test func followingAStudiosSubscriptionsAddsBlygsAndFeedsButNotHoppers() async throws {
         let tokens = MemoryTokenStore()
         let fetcher = FakeFetcher.sample()
+        fetcher.set("https://feeds.example/x.xml?format=rss", .init(body: Fixtures.plainFeed))
         fetcher.set("https://second.example/blyg.json", .init(body: #"{"blyg":"0.4","title":"Second"}"#))
         fetcher.set("https://second.example/items/index.json", .init(body: #"{"items":[]}"#))
         let transport = FakeTransport([
             "GET https://sample.example/api/capabilities": (200, SandboxResponses.capabilities.replacingOccurrences(of: "blyg-sandbox.exe.xyz", with: "sample.example")),
-            "GET https://sample.example/api/subscriptions": (200, #"{"items":[{"kind":"blyg","origin":"https://second.example/","title":"Second"},{"kind":"blyg","origin":"https://sample.example/","title":"Sample"},{"kind":"rss","feedUrl":"https://feeds.example/x.xml","title":"A feed"},{"kind":"blyg","origin":"https://gone.example/","title":"Gone"}],"page":{"limit":100,"nextCursor":null}}"#),
+            "GET https://sample.example/api/subscriptions": (200, #"{"items":[{"kind":"blyg","origin":"https://second.example/","title":"Second"},{"kind":"blyg","origin":"https://sample.example/","title":"Sample"},{"kind":"rss","origin":"https://feeds.example/x.xml?format=rss","feedUrl":"https://feeds.example/x.xml?format=rss","title":"A feed","hopperFeedUrl":null},{"kind":"rss","origin":"https://second.example/","feedUrl":"https://second.example/h/picks/feed.xml","title":"Picks","hopperFeedUrl":"https://second.example/h/picks/feed.xml"},{"kind":"blyg","origin":"https://gone.example/","title":"Gone"}],"page":{"limit":100,"nextCursor":null}}"#),
         ])
         let model = LibraryModel(store: nil, fetcher: fetcher, tokens: tokens, transport: transport)
         try await model.add("sample.example")
         try await model.connect(Fixtures.origin, token: "secret")
         let result = try await model.importSubscriptions(from: Fixtures.origin)
         #expect(result.added == 1)
+        #expect(result.addedFeeds == 1)
         #expect(result.alreadyFollowing == 1)
-        #expect(result.skippedFeeds == 1)
-        #expect(result.failed == ["gone.example"])
+        #expect(result.skippedHoppers == 1)
+        #expect(result.failed == [.init(name: "Gone", link: URL(string: "https://gone.example/")!)])
         #expect(result.retrying == 1)
-        #expect(model.library.blygs.map(\.origin.absoluteString) == ["https://sample.example/", "https://second.example/"])
+        // The feed's address keeps its query: it's the feed's own, not a blyg's origin.
+        #expect(model.library.blygs.map(\.origin.absoluteString) == ["https://sample.example/", "https://second.example/",
+                                                                     "https://feeds.example/x.xml?format=rss"])
         // Keeping in step from now on. The two it could reach are remembered as dealt with; the one it couldn't
         // isn't, and waits to be tried again when the app next opens (see PendingFollowTests).
         // (The one followed already is remembered first, at once; the next refresh puts the list in the Studio's order.)
-        #expect(model.blyg(Fixtures.origin)?.studioFollows?.map(\.absoluteString) == ["https://sample.example/", "https://second.example/"])
+        #expect(model.blyg(Fixtures.origin)?.studioFollows?.map(\.absoluteString) == ["https://sample.example/", "https://second.example/",
+                                                                                     "https://feeds.example/x.xml?format=rss"])
         #expect(model.blyg(Fixtures.origin)?.pendingFollows == [PendingFollow(origin: URL(string: "https://gone.example/")!, attempts: 1)])
     }
 

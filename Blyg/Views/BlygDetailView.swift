@@ -17,21 +17,29 @@ struct BlygDetailView: View {
     @State private var error: String?
     @State private var confirmingUnfollow = false
     @State private var importing: (done: Int, total: Int)?
-    @State private var importResult: String?
+    @State private var importResult: AttributedString?
 
     var body: some View {
         if let blyg = model.blyg(origin) {
             Form {
                 Section {
-                    LabeledContent("Address") {
+                    LabeledContent(blyg.isFeed ? "Feed" : "Address") {
                         Text(blyg.origin.absoluteString).textSelection(.enabled)
                     }
                     if let generator = blyg.manifest.generator {
                         LabeledContent("Published with", value: generator)
                     }
+                    if let site = blyg.feed?.site {
+                        Link("Open its site", destination: site)
+                    }
+                } footer: {
+                    if blyg.isFeed {
+                        Text("A plain RSS or Atom feed, not a blyg. Its posts show as summaries, and open in Safari.")
+                    }
                 }
 
-                Section {
+                // A plain feed has no Studio: nothing to connect, and nothing to post to.
+                if !blyg.isFeed { Section {
                     if model.isConnected(origin) {
                         Label("This phone can post here.", systemImage: "checkmark.circle.fill")
                             .foregroundStyle(.green)
@@ -94,7 +102,7 @@ struct BlygDetailView: View {
                     } else {
                         Text("Only for a blyg you own. Reading it needs nothing.")
                     }
-                }
+                } }
 
                 Section {
                     Button("Unfollow", role: .destructive) { confirmingUnfollow = true }
@@ -108,7 +116,8 @@ struct BlygDetailView: View {
                     dismiss()
                 }
             } message: {
-                Text("Its posts and any saved token are removed from this phone. Nothing changes on the blyg.")
+                Text(blyg.isFeed ? "Its posts are removed from this phone. Nothing changes on the feed."
+                                 : "Its posts and any saved token are removed from this phone. Nothing changes on the blyg.")
             }
         } else {
             ContentUnavailableView("Not following this blyg", systemImage: "questionmark.folder")
@@ -142,16 +151,17 @@ struct BlygDetailView: View {
         Task {
             do {
                 let result = try await model.importSubscriptions(from: origin) { done, total in importing = (done, total) }
-                var parts: [String] = []
-                parts.append(result.added == 1 ? "Followed 1 blyg." : "Followed \(result.added) blygs.")
-                if result.alreadyFollowing > 0 { parts.append("\(result.alreadyFollowing) already followed.") }
-                if result.skippedFeeds > 0 { parts.append("\(result.skippedFeeds) plain RSS feeds skipped.") }
-                if !result.failed.isEmpty { parts.append("Couldn't add: \(result.failed.joined(separator: ", ")).") }
-                if result.retrying > 0 { parts.append("Blyglet will try again the next time it opens.") }
-                importResult = parts.joined(separator: " ")
+                var text = AttributedString(FollowedLine.text(blygs: result.added, feeds: result.addedFeeds))
+                if result.alreadyFollowing > 0 { text += AttributedString(" \(result.alreadyFollowing) already followed.") }
+                if result.skippedHoppers > 0 {
+                    text += AttributedString(result.skippedHoppers == 1 ? " 1 hopper skipped." : " \(result.skippedHoppers) hoppers skipped.")
+                }
+                if !result.failed.isEmpty { text += AttributedString(" Couldn't add: ") + FollowedLine.links(result.failed) + AttributedString(".") }
+                if result.retrying > 0 { text += AttributedString(" Blyglet will try again the next time it opens.") }
+                importResult = text
             } catch {
-                importResult = (error as? StudioError).map { $0.status == 403 ? "This token can't read the Studio's subscriptions." : $0.message }
-                    ?? error.localizedDescription
+                importResult = AttributedString((error as? StudioError).map { $0.status == 403 ? "This token can't read the Studio's subscriptions." : $0.message }
+                    ?? error.localizedDescription)
             }
             importing = nil
         }

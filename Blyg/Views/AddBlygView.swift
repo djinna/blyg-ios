@@ -33,7 +33,7 @@ struct AddBlygView: View {
                     Text("Address")
                 } footer: {
                     Text(mine ? "Your blyg's address. Next, you'll paste a token from its Studio so this phone can post to it."
-                              : "A blyg's address, a link to one of its posts, or its feed. Reading needs no account.")
+                              : "A blyg's address, a link to one of its posts, or an RSS or Atom feed. Reading needs no account.")
                 }
                 if let (host, found) = nearby {
                     let there = BlygURL.short(found.origin.absoluteString)

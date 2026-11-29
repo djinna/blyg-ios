@@ -17,11 +17,12 @@ nonisolated enum Blogroll {
             self.title = title; self.feed = feed; self.page = page
         }
 
-        /// The origins this entry most likely resolves to, found without fetching: the page it names, and the
-        /// folder its feed is in (a blyg's `feed.xml` sits at its origin). For telling a blyg followed already, or
-        /// the blyg itself, before any request; anything else is settled by resolving the feed.
+        /// The origins this entry most likely resolves to, found without fetching: the page it names, the folder
+        /// its feed is in (a blyg's `feed.xml` sits at its origin), and the feed itself (a plain feed's identity is
+        /// its own address). For telling one followed already, or the blyg itself, before any request; anything
+        /// else is settled by resolving the feed.
         var likelyOrigins: Set<URL> {
-            var origins: Set<URL> = []
+            var origins: Set<URL> = [FeedURL.normalized(feed)]
             if let page, let origin = BlygURL.candidateOrigin(from: page.absoluteString) { origins.insert(origin) }
             let folder = feed.path().hasSuffix("/") ? feed : feed.deletingLastPathComponent()
             if let origin = BlygURL.candidateOrigin(from: folder.absoluteString) { origins.insert(origin) }

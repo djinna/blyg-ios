@@ -15,6 +15,11 @@ struct BlygsView: View {
                 VStack(alignment: .leading, spacing: 4) {
                     HStack {
                         Text(blyg.title).font(.headline)
+                        if blyg.isFeed {
+                            // A plain feed, not a blyg (§13.6): marked as the feed's rows are.
+                            Text("rss").font(.footnote.weight(.semibold)).foregroundStyle(.tint)
+                                .accessibilityLabel("RSS feed")
+                        }
                         if model.isConnected(blyg.origin) {
                             Image(systemName: "square.and.pencil").foregroundStyle(.tint)
                                 .accessibilityLabel("You can post here")

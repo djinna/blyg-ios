@@ -76,6 +76,18 @@ struct ResolverTests {
         #expect(fetcher.requestCount <= tried.count + Resolver.maxFetches)
     }
 
+    @Test func aPlainFeedOneDomainUpIsNotOfferedAsABlyg() async throws {
+        // The parent's root serves a plain feed: resolvable (step 6), but the offer is for a blyg, so none is made.
+        let fetcher = FakeFetcher(["https://example.com/": .init(body: Fixtures.plainFeed)])
+        fetcher.fail("blyg.example.com", with: .cannotFindHost)
+        let resolver = Resolver(fetcher: fetcher)
+        var failure: Error?
+        do { _ = try await resolver.resolve("blyg.example.com") } catch { failure = error }
+        let error = try #require(failure)
+        #expect(try await resolver.resolve("example.com").feed != nil)
+        #expect(await resolver.nearby(after: error, for: "blyg.example.com") == nil)
+    }
+
     @Test func aHostThatAnswersIsNotSecondGuessed() async throws {
         let fetcher = FakeFetcher(["https://example.com/blyg/blyg.json": .init(body: Fixtures.manifest)])
         let resolver = Resolver(fetcher: fetcher)

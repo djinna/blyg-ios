@@ -33,13 +33,20 @@ nonisolated struct StudioMedia: Decodable, Sendable, Equatable {
     var revision: Int?
 }
 
-/// One of a Studio's subscriptions (`listSubscriptions`). Only blyg subscriptions are followed in the app.
+/// One of a Studio's subscriptions (`listSubscriptions`): a blyg (`kind: "blyg"`) or a plain feed (`kind: "rss"`,
+/// whose `origin` Studio sets to its `feedUrl`). The app follows both, but not a hopper subscription.
 nonisolated struct StudioSubscription: Decodable, Sendable, Equatable {
     /// What a quoting reply names it by (`createItem` in response mode).
     var id: String?
     var kind: String
     var origin: String?
     var title: String?
+    var feedUrl: String?
+    /// Set only for a subscription to one public hopper at another blyg (spec §16.12). Studio gives those
+    /// `kind: "rss"` too, with `origin` the blyg's, so it's what tells them apart from a plain feed.
+    var hopperFeedUrl: String?
+
+    var isHopper: Bool { !(hopperFeedUrl?.trimmingCharacters(in: .whitespaces).isEmpty ?? true) }
 }
 
 nonisolated struct StudioSubscriptionPage: Decodable, Sendable, Equatable {
@@ -57,13 +64,19 @@ nonisolated struct ReplyTarget: Sendable, Equatable, Hashable {
     var blygTitle: String
     var excerpt: String
     var page: URL?
+    /// The post is an entry of a plain feed (spec §13.6): the reply names it by its page alone, a `{url}` stub
+    /// (§10.6), since its id is this app's own and must never be sent. Studio takes these (checked on the sandbox,
+    /// 2026-11-29: a published thread's `stub_of` is `{url, cited}`).
+    var byURL = false
 
-    /// `{origin, id, version, cited}`. The citation is the label as seen now, frozen (§5.9); Studio may refine it.
+    /// `{origin, id, version, cited}`, or `{url, cited}` for a feed entry. The citation is the label as seen now,
+    /// frozen (§5.9); Studio may refine it.
     func stubOf(retrieved: Date = .now) -> [String: Any] {
         var cited: [String: Any] = ["source": blygTitle, "retrieved": retrieved.formatted(.iso8601)]
         let excerpt = excerpt.trimmingCharacters(in: .whitespacesAndNewlines)
         if !excerpt.isEmpty { cited["excerpt"] = excerpt.count > 200 ? String(excerpt.prefix(199)) + "…" : excerpt }
         if let page { cited["url"] = page.absoluteString }
+        if byURL, let page { return ["url": page.absoluteString, "cited": cited] }
         return ["origin": origin.absoluteString, "id": id, "version": version, "cited": cited]
     }
 }

@@ -254,7 +254,7 @@ struct PendingFollowTests {
 
         let result = try await k.model.importSubscriptions(from: Fixtures.origin) // switched on: the first import
         #expect(result.added == 1)
-        #expect(result.failed == ["gone.example"])
+        #expect(result.failed == [.init(name: "T", link: URL(string: "https://gone.example/")!)])
         #expect(result.retrying == 1)
         #expect(tries(k) == 1)
         #expect(pending(k.model) == Self.waiting(1))

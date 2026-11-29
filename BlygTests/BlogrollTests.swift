@@ -22,6 +22,7 @@ import Testing
         let entries = Blogroll.entries(in: Data(Fixtures.blogroll.utf8))
         #expect(entries.map(\.feed.absoluteString) == [
             "https://elsewhere.example/blyg/feed.xml", "https://sample.example/feed.xml", "https://plain.example/feed",
+            "https://feeds.example/feed.xml",
         ])
         #expect(entries.first?.title == "Elsewhere Journal")
     }
@@ -38,18 +39,22 @@ import Testing
         #expect(Blogroll.entries(in: Data("not xml".utf8)).isEmpty)
     }
 
-    @Test func followingItAddsTheBlygsAndSaysWhatItCouldnt() async throws {
+    /// Plain feeds on it are followed too (§13.6); one that can't be reached is named, linked to its site.
+    @Test func followingItAddsTheBlygsAndFeedsAndNamesWhatItCouldnt() async throws {
         let fetcher = FakeFetcher.sample()
         let model = LibraryModel(inMemoryWith: fetcher)
         try await model.add("sample.example")
         let plan = try await model.blogrollPlan(of: Fixtures.origin)
         // The blyg itself is left out; the duplicate was dropped when read.
-        #expect(plan.toFollow.map { $0.feed.host() } == ["elsewhere.example", "plain.example"])
+        #expect(plan.toFollow.map { $0.feed.host() } == ["elsewhere.example", "plain.example", "feeds.example"])
         #expect(plan.alreadyFollowing == 0)
 
         let result = await model.followBlogroll(plan, of: Fixtures.origin)
-        #expect(result == .init(added: 1, alreadyFollowing: 0, notFollowed: ["plain.example"]))
+        #expect(result == .init(added: 1, addedFeeds: 1, alreadyFollowing: 0,
+                                notFollowed: [.init(name: "A plain feed", link: URL(string: "https://plain.example/feed")!)]))
         #expect(model.blyg(Fixtures.elsewhereOrigin) != nil)
+        #expect(model.blyg(Fixtures.plainFeedURL)?.isFeed == true)
+        #expect(model.timeline.contains { $0.isFeed && $0.excerpt.hasPrefix("Notes on pressing flowers") })
         #expect(model.timeline.contains { $0.document.id == Fixtures.elsewherePost })
         // Nothing about the blogroll is kept on the blyg: it isn't keeping in step with anything.
         #expect(model.blyg(Fixtures.origin)?.studioFollows == nil)
@@ -57,7 +62,7 @@ import Testing
         // Asked again, what's followed is counted without being fetched.
         let before = fetcher.requestCount
         let again = try await model.blogrollPlan(of: Fixtures.origin)
-        #expect(again.alreadyFollowing == 1)
+        #expect(again.alreadyFollowing == 2) // the feed is known by its own address, also without a fetch
         #expect(again.toFollow.map { $0.feed.host() } == ["plain.example"])
         #expect(fetcher.requestCount == before + 1) // the blogroll itself
     }

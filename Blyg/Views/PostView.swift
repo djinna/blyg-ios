@@ -12,7 +12,7 @@ struct PostView: View {
     /// The post as a reply target: what Reply sends as `stubOf`.
     private var replyTarget: ReplyTarget {
         ReplyTarget(origin: entry.origin, id: entry.document.id, version: entry.document.version,
-                    blygTitle: entry.blygTitle, excerpt: entry.excerpt, page: pageURL)
+                    blygTitle: entry.blygTitle, excerpt: entry.excerpt, page: pageURL, byURL: entry.isFeed)
     }
 
     /// `-quotePassage <words>` with -openReply (DEBUG): the reply opens quoting those words, for screenshots.
@@ -37,18 +37,20 @@ struct PostView: View {
 
     var body: some View {
         PostWebView(html: PostPage.html(for: entry, pageURL: pageURL, theme: theme, quoteSource: quoteSource,
-                                        linked: linked ?? model.savedLinkedPosts(for: entry.document, origin: entry.origin)),
+                                        linked: entry.isFeed ? [] : linked ?? model.savedLinkedPosts(for: entry.document, origin: entry.origin)),
                     baseURL: entry.origin) { url in
             openURL(url)
         }
         // Cards from blygs this phone doesn't hold arrive a moment later; the web view keeps its scroll position.
-        .task(id: entry.id) { linked = await model.linkedPosts(for: entry.document, origin: entry.origin) }
+        // A feed entry is never a source of cards (§13.6): its links are the feed's own, not blyg posts.
+        .task(id: entry.id) { if !entry.isFeed { linked = await model.linkedPosts(for: entry.document, origin: entry.origin) } }
         .accessibilityIdentifier("postWebView")
         .background(theme.page.ignoresSafeArea())
         .sheet(isPresented: $replying) {
             // The author's own words: a quote baked into the post (§10) is someone else's, so it isn't offered.
+            // A feed entry's reply is a {url} stub (§13.6), and Studio quotes only from a blyg it subscribes to.
             ComposerView(replyTo: replyTarget,
-                         passageText: HTMLText.textContent(from: HTMLText.withoutTransclusions(entry.document.contentHTML).html),
+                         passageText: entry.isFeed ? "" : HTMLText.textContent(from: HTMLText.withoutTransclusions(entry.document.contentHTML).html),
                          passage: Self.launchPassage)
         }
         #if DEBUG

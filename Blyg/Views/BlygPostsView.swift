@@ -9,6 +9,8 @@ struct BlygPostsView: View {
     let origin: URL
     /// Nil until the rows have been built (off the main actor: there's a row for every post, however many).
     @State private var posts: [TimelineEntry]?
+    /// Replying to a feed entry, from its row's long press.
+    @State private var replyingTo: ReplyTarget?
 
     var body: some View {
         let blyg = model.blyg(origin)
@@ -24,15 +26,16 @@ struct BlygPostsView: View {
                         ContentUnavailableView {
                             Label("No posts saved", systemImage: "tray")
                         } description: {
-                            Text("Nothing from this blyg is saved on this phone yet.")
+                            Text(blyg?.isFeed == true ? "Nothing from this feed is saved on this phone yet."
+                                                      : "Nothing from this blyg is saved on this phone yet.")
                         }
                         .listRowSeparator(.hidden)
                         .listRowBackground(theme.page)
                     } else {
                         ForEach(posts) { entry in
-                            PostLink(entry: entry, identifier: "blygPostRow")
+                            PostLink(entry: entry, identifier: "blygPostRow") { replyingTo = $0 }
                         }
-                        Text(Self.endLine(posts.count))
+                        Text(Self.endLine(posts.count, feed: blyg?.isFeed == true))
                             .font(theme.apparatus)
                             .foregroundStyle(theme.soft)
                             .accessibilityIdentifier("blygPostsEnd")
@@ -45,6 +48,7 @@ struct BlygPostsView: View {
                 .listStyle(.plain)
                 .scrollContentBackground(.hidden)
                 .refreshable { await model.refresh(origin) }
+                .sheet(item: $replyingTo) { ComposerView(replyTo: $0) }
             } else {
                 ProgressView()
             }
@@ -56,7 +60,7 @@ struct BlygPostsView: View {
         .toolbar {
             if blyg != nil {
                 NavigationLink(value: Route.blyg(origin)) {
-                    Label("About this blyg", systemImage: "info.circle")
+                    Label(blyg?.isFeed == true ? "About this feed" : "About this blyg", systemImage: "info.circle")
                 }
                 .accessibilityIdentifier("blygInfoButton")
             }
@@ -70,8 +74,9 @@ struct BlygPostsView: View {
         }
     }
 
-    static func endLine(_ count: Int) -> String {
-        count == 1 ? "That's the 1 post saved from this blyg." : "That's all \(count) posts saved from this blyg."
+    static func endLine(_ count: Int, feed: Bool = false) -> String {
+        let source = feed ? "feed" : "blyg"
+        return count == 1 ? "That's the 1 post saved from this \(source)." : "That's all \(count) posts saved from this \(source)."
     }
 }
 
@@ -86,7 +91,7 @@ private struct BlogrollRow: View {
     @State private var plan: LibraryModel.BlogrollPlan?
     @State private var asking = false
     @State private var following: (done: Int, total: Int)?
-    @State private var outcome: String?
+    @State private var outcome: AttributedString?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -104,7 +109,7 @@ private struct BlogrollRow: View {
                     Text("Following \(following.done) of \(following.total)…").font(.footnote)
                 }
             } else {
-                Text(outcome ?? "The blygs \(owner) chose to list.")
+                Text(outcome ?? AttributedString("The blygs \(owner) chose to list."))
                     .font(.footnote)
                     .foregroundStyle(.secondary)
                     .accessibilityIdentifier("blogrollNote")
@@ -115,10 +120,11 @@ private struct BlogrollRow: View {
             Button(plan.toFollow.count == 1 ? "Follow it" : "Follow up to \(plan.toFollow.count)") { follow(plan) }
                 .accessibilityIdentifier("confirmBlogrollButton")
         } message: { plan in
-            Text(plan.alreadyFollowing > 0 ? "You follow \(plan.alreadyFollowing) others on it already. Any that turn out to be plain RSS feeds are left out."
-                                           : "Any that turn out to be plain RSS feeds are left out.")
+            Text(plan.alreadyFollowing > 0 ? "You follow \(plan.alreadyFollowing) others on it already. \(Self.feedsNote)" : Self.feedsNote)
         }
     }
+
+    static let feedsNote = "Plain RSS and Atom feeds are followed too, as summaries that open in Safari."
 
     private var question: String {
         guard let plan else { return "" }
@@ -133,15 +139,15 @@ private struct BlogrollRow: View {
             do {
                 let plan = try await model.blogrollPlan(of: origin)
                 if plan.toFollow.isEmpty {
-                    outcome = plan.alreadyFollowing > 0 ? "You follow everyone on it already." : "Its blogroll is empty."
+                    outcome = AttributedString(plan.alreadyFollowing > 0 ? "You follow everyone on it already." : "Its blogroll is empty.")
                 } else {
                     self.plan = plan
                     asking = true
                 }
             } catch LibraryModel.BlogrollFailure.unreadable(let status) {
-                outcome = status.map { "Its blogroll answered \($0). Try again later." } ?? "Couldn't reach its blogroll. Try again later."
+                outcome = AttributedString(status.map { "Its blogroll answered \($0). Try again later." } ?? "Couldn't reach its blogroll. Try again later.")
             } catch {
-                outcome = "This blyg doesn't publish a blogroll."
+                outcome = AttributedString("This blyg doesn't publish a blogroll.")
             }
             loading = false
         }
@@ -151,12 +157,12 @@ private struct BlogrollRow: View {
         following = (0, plan.toFollow.count)
         Task {
             let result = await model.followBlogroll(plan, of: origin) { done, total in following = (done, total) }
-            var parts = [result.added == 1 ? "Followed 1 blyg." : "Followed \(result.added) blygs."]
-            if result.alreadyFollowing > 0 { parts.append("\(result.alreadyFollowing) already followed.") }
+            var text = AttributedString(FollowedLine.text(blygs: result.added, feeds: result.addedFeeds))
+            if result.alreadyFollowing > 0 { text += AttributedString(" \(result.alreadyFollowing) already followed.") }
             if !result.notFollowed.isEmpty {
-                parts.append("Not followed (plain feeds, or not reachable): \(result.notFollowed.joined(separator: ", ")).")
+                text += AttributedString(" Couldn't follow: ") + FollowedLine.links(result.notFollowed) + AttributedString(".")
             }
-            outcome = parts.joined(separator: " ")
+            outcome = text
             following = nil
         }
     }

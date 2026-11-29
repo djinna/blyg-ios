@@ -6,7 +6,7 @@ Ideas not yet planned, newest first. When one is built, it moves to `BUILD.md` (
 
 **The idea:** follow a blyg once, in Studio or in Blyglet, and it's followed in both. Today you add feeds in both places.
 
-**What exists:** build 6's "Follow the blygs this Studio follows" on a connected blyg's page. It copies Studio's list (`GET /api/subscriptions`) once and skips plain RSS.
+**What exists:** build 6's "Follow the blygs this Studio follows" on a connected blyg's page. It copies Studio's list (`GET /api/subscriptions`) once. Since build 13 it follows plain feeds too, and skips hopper subscriptions.
 
 **What Studio allows** (sandbox, Studio 0.65, from its `openapi.json`): `GET` and `POST /subscriptions`, `GET`, `PATCH` and `DELETE /subscriptions/{id}`. So both directions are possible in principle.
 

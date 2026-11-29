@@ -1,13 +1,13 @@
 # Blyglet
 
-A little iPhone app for [Blygger](https://blygger.org): post to your blyg from your phone, including from the Share sheet, and read the blygs you follow.
+A little iPhone app for [Blygger](https://blygger.org): post to your blyg from your phone, including from the Share sheet, and read the blygs you follow, and plain RSS and Atom feeds too.
 
 Blyglet was called Blyg until 2026-11-22. The app's name is Blyglet, but the repo, bundle ID, Xcode targets, scheme and folders still say Blyg, on purpose: renaming them would break links and installs and gain nothing. See the naming decision in `BUILD.md`.
 
 Built during the Blygger hackathon (2026-11-20 to 11-27). Work in progress: reading, posting and the Share extension work; testing on TestFlight. See `BUILD.md` for status and decisions.
 
 - SwiftUI, Swift 6, iOS 18+, Apple frameworks only.
-- No accounts, analytics or servers of its own. It fetches the blygs you add, plus any images or media their posts link to, which may be hosted elsewhere. When a post links to a post on another blyg, it also fetches that blyg's `blyg.json` and the linked post, to show the linked post under it. When you follow a blyg's blogroll, it fetches that blyg's `blogroll.opml` and then each blyg it lists, as if you'd added them by hand. Searching for a blyg by name fetches blygger.com's public directory (`blygs.json`) and searches it on the phone; what you type isn't sent.
+- No accounts, analytics or servers of its own. It fetches the blygs and feeds you add, plus any images or media their posts link to, which may be hosted elsewhere. When a post links to a post on another blyg, it also fetches that blyg's `blyg.json` and the linked post, to show the linked post under it. When you follow a blyg's blogroll, it fetches that blyg's `blogroll.opml` and then each blyg or feed it lists, as if you'd added them by hand. Searching for a blyg by name fetches blygger.com's public directory (`blygs.json`) and searches it on the phone; what you type isn't sent.
 - Posting uses Blygger Studio's owner API. Tokens stay in the iOS Keychain.
 
 ## Build it yourself

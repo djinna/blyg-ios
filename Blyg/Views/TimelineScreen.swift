@@ -8,6 +8,8 @@ struct TimelineScreen: View {
     @Binding var showingComposer: Bool
     /// "Have a blyg of your own?" in the feed, until a blyg is connected or the person says not now.
     @AppStorage("connectNudgeDismissed") private var nudgeDismissed = false
+    /// Replying to a feed entry, from its row's long press.
+    @State private var replyingTo: ReplyTarget?
 
     var body: some View {
         content
@@ -84,7 +86,7 @@ struct TimelineScreen: View {
                     notice("Couldn't refresh \(blyg.title). \(blyg.lastError ?? "") Showing the saved copy.", systemImage: "wifi.exclamationmark")
                 }
                 ForEach(model.timeline) { entry in
-                    PostLink(entry: entry, identifier: "timelineRow")
+                    PostLink(entry: entry, identifier: "timelineRow") { replyingTo = $0 }
                 }
                 feedEnd
             }
@@ -92,6 +94,7 @@ struct TimelineScreen: View {
             .scrollContentBackground(.hidden)
             .background(theme.page)
             .refreshable { await model.refreshAll() }
+            .sheet(item: $replyingTo) { ComposerView(replyTo: $0) }
             // One-handed posting (tester request, build 2): a bar of its own, so it never sits over a post.
             .safeAreaInset(edge: .bottom) {
                 if !model.postingBlygs.isEmpty {
@@ -194,20 +197,55 @@ struct TimelineScreen: View {
     }
 }
 
-/// A post's row as a link to the post, for the feed and for a blyg's own list of posts.
+/// A post's row as a link to the post, for the feed and for a blyg's own list of posts. An entry of a plain feed
+/// (§13.6) is a summary and a link: it opens in Safari, and a long press offers Reply, Share and Open in Safari.
 struct PostLink: View {
     let entry: TimelineEntry
     let identifier: String
+    /// Replying to a feed entry: the list showing the row presents the composer, once for all its rows.
+    var reply: (ReplyTarget) -> Void = { _ in }
+    @Environment(LibraryModel.self) private var model
     @Environment(\.theme) private var theme
+    @Environment(\.openURL) private var openURL
 
     var body: some View {
-        NavigationLink(value: Route.post(entry)) {
-            TimelineRow(entry: entry)
+        Group {
+            if let link = entry.feedLink {
+                Button { openURL(link) } label: {
+                    TimelineRow(entry: entry)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .contentShape(.rect)
+                }
+                .buttonStyle(.plain)
+                .accessibilityHint("Opens in Safari")
+                .contextMenu {
+                    if !model.postingBlygs.isEmpty {
+                        Button { reply(ReplyTarget(feedEntry: entry, page: link)) } label: {
+                            Label("Reply", systemImage: "arrowshape.turn.up.left")
+                        }
+                        .accessibilityIdentifier("feedReplyButton")
+                    }
+                    ShareLink(item: link)
+                    Button { openURL(link) } label: { Label("Open in Safari", systemImage: "safari") }
+                }
+            } else {
+                NavigationLink(value: Route.post(entry)) {
+                    TimelineRow(entry: entry)
+                }
+            }
         }
         .accessibilityIdentifier(identifier)
         .listRowBackground(theme.page)
         .listRowSeparatorTint(theme.rule)
         .listRowInsets(EdgeInsets(top: 0, leading: 24, bottom: 0, trailing: 16))
+    }
+}
+
+extension ReplyTarget: Identifiable {
+    /// A reply to an entry of a plain feed: named by its page (a `{url}` stub), never by this app's own id for it.
+    init(feedEntry entry: TimelineEntry, page: URL) {
+        self.init(origin: entry.origin, id: entry.document.id, version: entry.document.version,
+                  blygTitle: entry.blygTitle, excerpt: entry.excerpt, page: page, byURL: true)
     }
 }
 
@@ -259,21 +297,29 @@ struct TimelineRow: View {
         .padding(.vertical, 18)
     }
 
-    /// The blyg and the date, in the apparatus voice; a thread is marked in the editorial blue.
+    /// The blyg and the date, in the apparatus voice; a thread is marked in the editorial blue. An entry of a plain
+    /// feed is marked "rss", as wrapped content (§13.6 asks for a visible mark), and ends with an arrow: it opens outside.
     private var apparatusLine: Text {
         var line = Text("")
         if entry.document.kind == ItemKind.thread.rawValue {
             line = Text("THREAD").font(theme.label).tracking(0.6).foregroundStyle(theme.pencil) + Text(" · ")
         }
-        return (line + Text("\(entry.blygTitle) · \(Self.date(entry.sortDate))"))
+        if entry.isFeed {
+            line = Text("rss").font(theme.label).foregroundStyle(theme.pencil) + Text(" · ")
+        }
+        line = line + Text("\(entry.blygTitle) · \(Self.date(entry.sortDate))")
+        // Read out by the row's hint ("Opens in Safari"), so the arrow itself has no label.
+        if entry.isFeed { line = line + Text(" ") + Text(Image(systemName: "arrow.up.right")).accessibilityLabel("") }
+        return line
             .font(theme.apparatus)
             .foregroundStyle(theme.soft)
     }
 
-    /// "v2 — smol typo": the latest version's note, as Studio shows it.
+    /// "v2 — smol typo": the latest version's note, as Studio shows it. A feed has no versions (§13.6): its local
+    /// edit count isn't shown.
     private var versionLine: String? {
         let document = entry.document
-        guard document.version > 1 else { return nil }
+        guard document.version > 1, !entry.isFeed else { return nil }
         let note = document.changelog.first { $0.version == document.version }?.note?
             .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         return note.isEmpty ? "v\(document.version)" : "v\(document.version) — \(note)"

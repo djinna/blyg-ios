@@ -1,7 +1,8 @@
 import Foundation
 
-/// Turns a URL someone typed or shared into a blyg (spec §12.1, steps 1–5).
-/// Steps 6 (plain RSS feeds) and 7 (hopper feeds) aren't supported yet: they fail with the trail of URLs tried.
+/// Turns a URL someone typed or shared into a blyg (spec §12.1, steps 1–5), or else a plain RSS or Atom feed
+/// (step 6, the legacy L0 subscription of §13.6). Step 7 (hopper feeds) isn't supported: a hopper's feed under a
+/// blyg resolves to the whole blyg, as the spec allows. Failure comes with the trail of URLs tried.
 nonisolated struct Resolver: Sendable {
     let fetcher: any Fetching
     /// §12: resolution is bounded at six fetches.
@@ -10,6 +11,16 @@ nonisolated struct Resolver: Sendable {
     struct Resolved: Sendable, Equatable {
         var origin: URL
         var manifest: Manifest
+        /// Set when what was found is a plain feed, not a blyg. Then `origin` is the feed's address and
+        /// `manifest` holds only its title (see `SavedBlyg.feed`).
+        var feed: FoundFeed? = nil
+    }
+
+    /// A plain feed, as fetched while resolving: its entries need no second fetch.
+    struct FoundFeed: Sendable, Equatable {
+        var parsed: ParsedFeed
+        var etag: String?
+        var lastModified: String?
     }
 
     enum Failure: Error, Equatable {
@@ -24,6 +35,10 @@ nonisolated struct Resolver: Sendable {
         guard let candidate = BlygURL.candidateOrigin(from: input) else { throw Failure.notAURL }
         var tried: [URL] = []
         var answered = false
+        /// Step 3's feed when it's a plain one: held, since a later step may still find a manifest (§12.1).
+        var heldFeed: Resolved?
+        /// Step 6's autodiscovery: a feed the input's HTML names with `rel="alternate"`.
+        var discovered: URL?
 
         func get(_ url: URL) async -> FetchResult? {
             tried.append(url)
@@ -52,11 +67,15 @@ nonisolated struct Resolver: Sendable {
                    let found = await probeManifest(url) {
                     return found
                 }
-                if let html = String(data: result.data, encoding: .utf8), let href = Self.relBlyg(in: html),
-                   let url = BlygURL.resolve(HTMLText.decodeEntities(href), against: result.finalURL),
-                   let found = await probeManifest(url) {
-                    return found
+                if let html = String(data: result.data, encoding: .utf8) {
+                    if let href = Self.relBlyg(in: html),
+                       let url = BlygURL.resolve(HTMLText.decodeEntities(href), against: result.finalURL),
+                       let found = await probeManifest(url) {
+                        return found
+                    }
+                    discovered = Self.relAlternateFeed(in: html).flatMap { BlygURL.resolve(HTMLText.decodeEntities($0), against: result.finalURL) }
                 }
+                heldFeed = Self.plainFeed(result)
             }
         }
 
@@ -67,6 +86,20 @@ nonisolated struct Resolver: Sendable {
                 if let url = root.url, let found = await probeManifest(url) { return found }
             }
         }
+
+        // Step 6: the plain feed step 3 held, or the one the page names.
+        if let heldFeed { return heldFeed }
+        if let discovered, tried.count < Self.maxFetches, !tried.contains(discovered) {
+            if let result = await get(discovered), result.isOK {
+                // A page may name a blyg's own feed: then it's the blyg, if the bound leaves a fetch for its manifest.
+                if let manifestRef = FeedManifestLink.find(in: result.data),
+                   let url = BlygURL.resolve(manifestRef, against: result.finalURL),
+                   let found = await probeManifest(url) {
+                    return found
+                }
+                if let feed = Self.plainFeed(result) { return feed }
+            }
+        }
         throw Failure.notFound(tried: tried, answered: answered)
     }
 
@@ -75,8 +108,9 @@ nonisolated struct Resolver: Sendable {
     /// the input's own host, so that every reader handed one URL reaches the same blyg. It's a separate resolution
     /// of a different address, for the person to accept or not; never followed without their say.
     @concurrent func nearby(after failure: Error, for input: String) async -> Resolved? {
-        guard case Failure.notFound(_, answered: false) = failure, let parent = Self.parentAddress(of: input) else { return nil }
-        return try? await resolve(parent)
+        guard case Failure.notFound(_, answered: false) = failure, let parent = Self.parentAddress(of: input),
+              let found = try? await resolve(parent), found.feed == nil else { return nil } // offered as a blyg, so only a blyg
+        return found
     }
 
     /// The input's host one level up, at its root: `https://blyg.example.com/x` → `https://example.com/`.
@@ -92,6 +126,16 @@ nonisolated struct Resolver: Sendable {
         parts.host = labels.dropFirst().joined(separator: ".")
         parts.path = "/"
         return parts.url?.absoluteString
+    }
+
+    /// The fetched document as a plain feed, if it is one and has no `<blyg:manifest>`. Its identity is its own
+    /// address as finally fetched (§12.2), spelled as `FeedURL` spells it.
+    static func plainFeed(_ result: FetchResult) -> Resolved? {
+        guard FeedManifestLink.find(in: result.data) == nil,
+              let parsed = FeedParser.parse(result.data, base: result.finalURL) else { return nil }
+        let origin = FeedURL.normalized(result.finalURL)
+        return Resolved(origin: origin, manifest: Manifest(blyg: "", title: parsed.title),
+                        feed: FoundFeed(parsed: parsed, etag: result.etag, lastModified: result.lastModified))
     }
 
     /// The input as typed (scheme added, fragment dropped), for steps 3–4.
@@ -112,6 +156,24 @@ nonisolated struct Resolver: Sendable {
             let tag = search[start.upperBound..<end]
             if let rel = HTMLText.attribute("rel", in: tag),
                rel.lowercased().split(separator: " ").contains("blyg"),
+               let href = HTMLText.attribute("href", in: tag) {
+                return href
+            }
+            search = search[end...]
+        }
+        return nil
+    }
+
+    /// The first `<link rel="alternate" type="application/rss+xml">` (or Atom's type) in an HTML page: standard
+    /// feed autodiscovery, for step 6.
+    static func relAlternateFeed(in html: String) -> String? {
+        var search = html[...]
+        while let start = search.range(of: "<link", options: .caseInsensitive) {
+            guard let end = search[start.upperBound...].firstIndex(of: ">") else { return nil }
+            let tag = search[start.upperBound..<end]
+            if let rel = HTMLText.attribute("rel", in: tag), rel.lowercased().split(separator: " ").contains("alternate"),
+               let type = HTMLText.attribute("type", in: tag)?.lowercased(),
+               type.contains("rss") || type.contains("atom"),
                let href = HTMLText.attribute("href", in: tag) {
                 return href
             }

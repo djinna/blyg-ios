@@ -5,7 +5,8 @@ import Foundation
 /// It reproduces the shapes met on live blygs, not their content: URLs with a leading space,
 /// several versions of one item, a thread with a baked quote, a withdrawn item, an unknown kind,
 /// and an index entry that doesn't parse. A second, unfollowed blyg at https://elsewhere.example/blyg/ (path-mounted)
-/// holds one post the thread links to, for quote cards.
+/// holds one post the thread links to, for quote cards. A plain RSS feed at https://feeds.example/feed.xml (not a
+/// blyg, spec §13.6) is on Sample Notes' blogroll, for following plain feeds.
 nonisolated enum Fixtures {
     static let origin = URL(string: "https://sample.example/")!
     /// "Now" for the fixture blyg, a day after its newest post: what the main feed's window is measured from
@@ -19,7 +20,8 @@ nonisolated enum Fixtures {
     static let unknownKind = "5p5p5p5p5p5p5p5p5p5p5p5p5p"
     static let elsewhereOrigin = URL(string: "https://elsewhere.example/blyg/")!
     static let elsewherePost = "7e7e7e7e7e7e7e7e7e7e7e7e7e"
-    static let hosts: Set<String> = ["sample.example", "elsewhere.example", "blygger.com"]
+    static let plainFeedURL = URL(string: "https://feeds.example/feed.xml")!
+    static let hosts: Set<String> = ["sample.example", "elsewhere.example", "blygger.com", "feeds.example"]
 
     struct Response: Sendable {
         var status: Int
@@ -34,7 +36,7 @@ nonisolated enum Fixtures {
     """
 
     /// Sample Notes' blogroll (§11): the second fixture blyg, listed twice (once in a folder), the blyg itself,
-    /// and a plain RSS feed on a host nobody answers for.
+    /// a plain RSS feed that answers, and one on a host nobody answers for.
     static let blogroll = """
     <?xml version="1.0" encoding="UTF-8"?>
     <opml version="2.0"><head><title>Sample Notes — blogroll</title></head><body>
@@ -42,6 +44,7 @@ nonisolated enum Fixtures {
     <outline type="rss" text="Sample Notes" xmlUrl="https://sample.example/feed.xml" htmlUrl="https://sample.example/"/>
     <outline text="Friends"><outline type="rss" text="Elsewhere again" xmlUrl="https://elsewhere.example/blyg/feed.xml"/>
     <outline type="rss" text="A plain feed" xmlUrl="https://plain.example/feed" htmlUrl="https://plain.example/feed"/></outline>
+    <outline type="rss" text="Field Notes" xmlUrl="https://feeds.example/feed.xml" htmlUrl="https://feeds.example/"/>
     <outline text="No feed here"/>
     </body></opml>
     """
@@ -107,6 +110,22 @@ nonisolated enum Fixtures {
     <blyg:manifest> https://sample.example/blyg.json</blyg:manifest></channel></rss>
     """
 
+    /// A plain RSS 2.0 feed, not a blyg: an HTML description, a CDATA one, an `<atom:link rel="self">` that isn't the
+    /// entry's page, and an RFC 822 date in each of two spellings.
+    static let plainFeed = """
+    <?xml version="1.0" encoding="UTF-8"?>
+    <rss version="2.0" xmlns:atom="http://www.w3.org/2005/Atom"><channel><title>Field Notes</title>
+    <link>https://feeds.example/</link><description>A fictional blog with a plain feed.</description>
+    <atom:link href="https://feeds.example/feed.xml" rel="self" type="application/rss+xml"/>
+    <item><title>Notes on pressing flowers</title><link>https://feeds.example/2026/11/pressing-flowers</link>
+    <guid isPermaLink="false">fieldnotes-102</guid><pubDate>Thu, 19 Nov 2026 15:30:00 GMT</pubDate>
+    <description>&lt;p&gt;Two weeks under a dictionary is &lt;em&gt;about right&lt;/em&gt; for most petals.&lt;/p&gt;&lt;p&gt;Ferns take longer.&lt;/p&gt;</description></item>
+    <item><title>A walk along the canal</title><link>https://feeds.example/2026/11/canal-walk</link>
+    <guid>https://feeds.example/2026/11/canal-walk</guid><pubDate>Tue, 17 Nov 2026 08:05:00 +0000</pubDate>
+    <description><![CDATA[<p>Herons, two of them, and a lock keeper who knew their names.</p>]]></description></item>
+    </channel></rss>
+    """
+
     static let elsewhereManifest = """
     {"blyg":"0.4","title":"Elsewhere Journal","author":{"name":"Eli Elsewhere"},"items":"items/index.json"}
     """
@@ -137,6 +156,7 @@ nonisolated enum Fixtures {
         "https://elsewhere.example/blyg/blyg.json": Response(status: 200, contentType: "application/json", body: elsewhereManifest),
         "https://elsewhere.example/blyg/items/index.json": Response(status: 200, contentType: "application/json", body: elsewhereIndex),
         "https://elsewhere.example/blyg/items/\(elsewherePost).json": Response(status: 200, contentType: "application/json", body: elsewhereDocument),
+        "https://feeds.example/feed.xml": Response(status: 200, contentType: "application/rss+xml", body: plainFeed),
         "https://sample.example/blyg.json": Response(status: 200, contentType: "application/json", body: manifest),
         "https://sample.example/blogroll.opml": Response(status: 200, contentType: "text/x-opml", body: blogroll),
         "https://sample.example/feed.xml": Response(status: 200, contentType: "application/rss+xml", body: feed),

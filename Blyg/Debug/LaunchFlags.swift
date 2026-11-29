@@ -8,6 +8,8 @@ nonisolated enum LaunchFlags {
     static let inMemory = "-inMemoryLibrary"
     /// `-seedBlyg <url>`: add this blyg at launch.
     static let seedBlyg = "-seedBlyg"
+    /// `-seedFeed <url>`: also follow this plain feed at launch, after the seeded blyg (screenshots of both together).
+    static let seedFeed = "-seedFeed"
     /// `-openPost <item id>`: open this post at launch, once it's loaded.
     static let openPost = "-openPost"
     /// Open the add-a-blyg sheet at launch.

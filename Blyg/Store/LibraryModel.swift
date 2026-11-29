@@ -84,7 +84,7 @@ final class LibraryModel {
 
     func blyg(_ origin: URL) -> SavedBlyg? { library.blygs.first { $0.origin == origin } }
 
-    /// Resolves a URL to a blyg, adds it, then fetches its items. Returns the identity origin.
+    /// Resolves a URL to a blyg (or a plain feed), adds it, then fetches its items. Returns the identity origin.
     @discardableResult
     func add(_ input: String) async throws -> URL { try await add(input, in: nil) }
 
@@ -129,12 +129,20 @@ final class LibraryModel {
         }
         let isNew = blyg(resolved.origin) == nil
         if isNew {
-            library.blygs.append(SavedBlyg(origin: resolved.origin, manifest: resolved.manifest, addedAt: .now))
+            var added = SavedBlyg(origin: resolved.origin, manifest: resolved.manifest, addedAt: .now)
+            if let found = resolved.feed {
+                // A plain feed was fetched whole to resolve it: its entries are in hand, with no second fetch.
+                added.feed = FeedSource(site: found.parsed.site, etag: found.etag, lastModified: found.lastModified)
+                FeedEntries.apply(found.parsed, to: &added, now: .now)
+                added.lastRefresh = .now
+            }
+            library.blygs.append(added)
             save(in: batch)
         }
         // Under the address it turned out to have and the one that was asked for: a Studio lists a blyg by the
-        // address typed there, which may redirect.
-        for address in Set([resolved.origin, BlygURL.candidateOrigin(from: input)].compactMap { $0 }) {
+        // address typed there, which may redirect. A feed's address is spelled as a feed's (`FeedURL`), not as a blyg's.
+        let asked = resolved.feed != nil ? FeedURL.normalized(from: input) : BlygURL.candidateOrigin(from: input)
+        for address in Set([resolved.origin, asked].compactMap { $0 }) {
             unreachableThisLaunch[address] = nil
             noLongerPending(address, in: batch)
             // A Studio's list is asking after this same address right now: whatever its own answer, it's been dealt with.
@@ -144,7 +152,17 @@ final class LibraryModel {
         // A blyg a Studio's list asked for that was followed already (under another address, say) has nothing new
         // to fetch here. And it mustn't be refreshed from here: if it's a Studio itself, keeping in step, with this
         // same address on its own list, that refresh would wait for this very follow to finish.
-        if isNew || !forStudio { await refresh(resolved.origin, in: batch) }
+        if isNew, resolved.feed != nil {
+            // Its entries are saved already: they only need showing.
+            if let batch {
+                awaitingTimeline.insert(batch.id)
+                rebuildTimelineSoon()
+            } else {
+                await rebuildTimeline()
+            }
+        } else if isNew || !forStudio {
+            await refresh(resolved.origin, in: batch)
+        }
         return resolved.origin
     }
 
@@ -261,7 +279,8 @@ final class LibraryModel {
         defer { refreshing.remove(origin) }
         let updated: SavedBlyg
         do {
-            updated = try await Syncer(fetcher: fetcher).refresh(current)
+            updated = current.isFeed ? try await FeedSyncer(fetcher: fetcher).refresh(current)
+                                     : try await Syncer(fetcher: fetcher).refresh(current)
         } catch {
             // A failed refresh records why and changes nothing else (§13.2).
             batch?.failed = true
@@ -306,7 +325,7 @@ final class LibraryModel {
 
     /// The blygs a Studio follows, with the list fetched, decoded and turned into addresses off the main actor.
     @concurrent nonisolated private static func blygsFollowed(by client: StudioClient) async throws -> [URL] {
-        blygOrigins(in: try await client.listSubscriptions())
+        followableAddresses(in: try await client.listSubscriptions())
     }
 
     @ObservationIgnored private var timelineTask: Task<Void, Never>?
@@ -539,6 +558,7 @@ final class LibraryModel {
         case empty
         case rejected
         case needsHTTPS
+        case feed
         case noOwnerAPI(URL)
         case other(String)
     }
@@ -547,6 +567,7 @@ final class LibraryModel {
     func connect(_ origin: URL, token rawToken: String) async throws(ConnectFailure) {
         let token = rawToken.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !token.isEmpty else { throw .empty }
+        guard blyg(origin)?.isFeed != true else { throw .feed } // a plain feed has no Studio to post to
         guard StudioClient.isHTTPS(origin) else { throw .needsHTTPS } // before any request: the token is never sent
         let api = StudioClient.apiBase(forOrigin: origin)
         let capabilities: StudioCapabilities
@@ -590,12 +611,21 @@ final class LibraryModel {
         var alreadyFollowing = 0
     }
 
+    /// Something that couldn't be followed, named for the person to read, with a page to open instead.
+    nonisolated struct NotFollowed: Equatable, Sendable {
+        var name: String
+        /// Its site, not its feed's XML: the page a person can read.
+        var link: URL?
+    }
+
     /// What following a blogroll did, for the person to read.
     struct BlogrollResult: Equatable {
+        /// Blygs followed, and plain feeds followed.
         var added = 0
+        var addedFeeds = 0
         var alreadyFollowing = 0
-        /// Plain RSS feeds, and blygs that couldn't be reached, by host.
-        var notFollowed: [String] = []
+        /// Entries that couldn't be reached or read, by the name the blogroll gives them.
+        var notFollowed: [NotFollowed] = []
     }
 
     enum BlogrollFailure: Error, Equatable {
@@ -624,9 +654,9 @@ final class LibraryModel {
 
     @concurrent nonisolated private static func readBlogroll(_ data: Data) async -> [Blogroll.Entry] { Blogroll.entries(in: data) }
 
-    /// Follows the blygs a blogroll lists, one at a time, as if each had been added by hand. Once, and add-only:
-    /// nothing about the blogroll is remembered, and later changes to it aren't followed. Plain RSS feeds are
-    /// left out, since this app reads blygs. A blyg unfollowed while this runs isn't followed again by it.
+    /// Follows the blygs and plain feeds a blogroll lists, one at a time, as if each had been added by hand. Once,
+    /// and add-only: nothing about the blogroll is remembered, and later changes to it aren't followed. A blyg
+    /// unfollowed while this runs isn't followed again by it.
     func followBlogroll(_ plan: BlogrollPlan, of origin: URL, progress: (Int, Int) -> Void = { _, _ in }) async -> BlogrollResult {
         var result = BlogrollResult(alreadyFollowing: plan.alreadyFollowing)
         blogrollsUnderWay += 1
@@ -641,9 +671,16 @@ final class LibraryModel {
             do {
                 let followed = try await add(entry.feed.absoluteString)
                 if followed == origin || unfollowedDuringBlogroll.contains(followed) { continue }
-                if before.contains(followed) { result.alreadyFollowing += 1 } else { result.added += 1 }
+                if before.contains(followed) {
+                    result.alreadyFollowing += 1
+                } else if blyg(followed)?.isFeed == true {
+                    result.addedFeeds += 1
+                } else {
+                    result.added += 1
+                }
             } catch {
-                result.notFollowed.append(entry.feed.host() ?? entry.feed.absoluteString)
+                result.notFollowed.append(NotFollowed(name: entry.title ?? entry.feed.host() ?? entry.feed.absoluteString,
+                                                      link: entry.page ?? FeedURL.site(of: entry.feed)))
             }
         }
         progress(plan.toFollow.count, plan.toFollow.count)
@@ -652,17 +689,20 @@ final class LibraryModel {
 
     /// What following a Studio's subscriptions did, for the person to read.
     struct ImportResult: Equatable {
+        /// Blygs followed, and plain feeds followed.
         var added = 0
+        var addedFeeds = 0
         var alreadyFollowing = 0
-        var failed: [String] = []
+        var failed: [NotFollowed] = []
         /// How many of `failed` couldn't be reached and will be tried again when the app next opens.
         var retrying = 0
-        var skippedFeeds = 0
+        /// Subscriptions to one hopper of a blyg (spec §16.12), which this app can't follow.
+        var skippedHoppers = 0
     }
 
     /// Starts keeping in step with the connected Studio: follows, in this app, the blygs it subscribes to now,
-    /// and remembers the list so later refreshes add only blygs new to it. Plain RSS subscriptions are skipped:
-    /// this app reads blygs. Added one at a time, so a big list doesn't flood anyone's server.
+    /// and remembers the list so later refreshes add only blygs new to it. Plain feeds are followed too (§13.6);
+    /// hopper subscriptions are skipped. Added one at a time, so a big list doesn't flood anyone's server.
     func importSubscriptions(from origin: URL, progress: (Int, Int) -> Void = { _, _ in }) async throws -> ImportResult {
         guard let blyg = blyg(origin), let api = blyg.postingAPI, let token = tokens.token(for: origin) else {
             throw ConnectFailure.other("Connect this blyg first.")
@@ -684,9 +724,9 @@ final class LibraryModel {
             throw error
         }
         var result = ImportResult()
-        let blygs = subscriptions.filter { $0.kind == "blyg" }
-        result.skippedFeeds = subscriptions.count - blygs.count
-        let candidates = Self.blygOrigins(in: subscriptions)
+        result.skippedHoppers = subscriptions.count(where: \.isHopper)
+        let candidates = Self.followableAddresses(in: subscriptions)
+        let names = Self.names(in: subscriptions)
         // Each is remembered as it's dealt with, and not before, as on any later refresh: if the app is closed
         // part-way, the next refresh takes up the ones not yet tried. Those followed here already need nothing
         // more, so they're remembered at once, together: one unfollowed while the others are tried doesn't come back.
@@ -704,9 +744,16 @@ final class LibraryModel {
             let before = library.blygs.count
             let outcome = await followFromStudio(candidate, for: origin, wasPending: false, in: nil)
             if outcome == .followed {
-                if library.blygs.count > before { result.added += 1 } else { result.alreadyFollowing += 1 }
+                if library.blygs.count <= before {
+                    result.alreadyFollowing += 1
+                } else if library.blygs.last?.isFeed == true {
+                    result.addedFeeds += 1
+                } else {
+                    result.added += 1
+                }
             } else {
-                result.failed.append(candidate.host() ?? candidate.absoluteString)
+                result.failed.append(names[candidate] ?? NotFollowed(name: candidate.host() ?? candidate.absoluteString,
+                                                                     link: FeedURL.site(of: candidate)))
                 if self.blyg(origin)?.pendingFollows?.contains(where: { $0.origin == candidate }) == true { result.retrying += 1 }
             }
         }
@@ -763,8 +810,9 @@ final class LibraryModel {
         let waiting = Set(pending.map(\.origin))
         let retries = retryingPending ? pending.map(\.origin) : []
         // New to the Studio's list: not dealt with before, and not already waiting for the next launch.
-        // (A list remembered by an earlier build may hold an address as the Studio spelled it: compared as it's spelled now.)
-        let seen = Set(known.map { BlygURL.candidateOrigin(from: $0.absoluteString) ?? $0 })
+        // (A list remembered by an earlier build may hold a blyg's address as the Studio spelled it: compared as it's
+        // spelled now too. Only a blyg's is spelled again, since `candidateOrigin` would change a feed's address.)
+        let seen = Set(known).union(known.map { BlygURL.candidateOrigin(from: $0.absoluteString) ?? $0 })
         let fresh = now.filter { !seen.contains($0) && !waiting.contains($0) }
         if !fresh.isEmpty || !retries.isEmpty { // most refreshes find nothing new, and needn't look through the library at all
             // Remembered as soon as each has been dealt with, and not before. If the app is closed part-way, the next
@@ -932,17 +980,38 @@ final class LibraryModel {
         save(in: batch)
     }
 
-    /// The blygs in a Studio's list, in its order, each once: one listed twice is still tried, and counted, once.
-    /// Each address is spelled the way this app spells one typed in (a trailing slash, no query), so "the same
-    /// address" means the same thing on every list, in the pending list, and when a blyg is followed by hand.
-    nonisolated private static func blygOrigins(in subscriptions: [StudioSubscription]) -> [URL] {
+    /// The blygs and plain feeds in a Studio's list, in its order, each once: one listed twice is still tried, and
+    /// counted, once. Hopper subscriptions are left out (`StudioSubscription.isHopper`).
+    nonisolated private static func followableAddresses(in subscriptions: [StudioSubscription]) -> [URL] {
         var listed: Set<URL> = []
-        return subscriptions.filter { $0.kind == "blyg" }
-            .compactMap { subscription -> URL? in
-                guard let text = subscription.origin?.trimmingCharacters(in: .whitespaces) else { return nil }
-                return BlygURL.candidateOrigin(from: text) ?? URL(string: text)
-            }
-            .filter { listed.insert($0).inserted }
+        return subscriptions.compactMap(address).filter { listed.insert($0).inserted }
+    }
+
+    /// Where this app follows a subscription. A blyg's address is spelled the way this app spells one typed in (a
+    /// trailing slash, no query); a plain feed's is its feed URL, spelled as `FeedURL` spells it, query and all.
+    /// So "the same address" means the same thing on every list, in the pending list, and when followed by hand.
+    nonisolated private static func address(of subscription: StudioSubscription) -> URL? {
+        switch subscription.kind {
+        case "blyg":
+            guard let text = subscription.origin?.trimmingCharacters(in: .whitespaces) else { return nil }
+            return BlygURL.candidateOrigin(from: text) ?? URL(string: text)
+        case "rss" where !subscription.isHopper:
+            return (subscription.feedUrl ?? subscription.origin).flatMap(FeedURL.normalized(from:))
+        default:
+            return nil
+        }
+    }
+
+    /// The Studio's own names for its subscriptions, by address, for saying which couldn't be followed.
+    nonisolated private static func names(in subscriptions: [StudioSubscription]) -> [URL: NotFollowed] {
+        var names: [URL: NotFollowed] = [:]
+        for subscription in subscriptions {
+            guard let address = address(of: subscription), names[address] == nil else { continue }
+            let title = subscription.title?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let link = subscription.kind == "blyg" ? address : FeedURL.site(of: address)
+            names[address] = NotFollowed(name: title.isEmpty ? (address.host() ?? address.absoluteString) : title, link: link)
+        }
+        return names
     }
 
     /// Adds to the remembered list, if keeping in step is still on.
@@ -1002,6 +1071,7 @@ final class LibraryModel {
         case .rejected: return "The blyg didn't accept that token. Check you copied all of it, and that it's a REST API token."
         // No "you can still read it" here: iOS blocks plain-http loads to public hosts, so often it can't be read either.
         case .needsHTTPS: return StudioClient.needsHTTPS.message + " This blyg's address is http, so this app can't post to it. If it also has an https address, follow that one to post."
+        case .feed: return "This is a plain feed, not a blyg, so there's nothing here to post to."
         case .noOwnerAPI(let api): return "There's no Blygger Studio owner API at \(api.absoluteString), so this app can't post to this blyg. You can still read it."
         case .other(let message): return message
         }
@@ -1012,10 +1082,16 @@ final class LibraryModel {
         case Syncer.Failure.manifest(let status): return status.map { "Its blyg.json answered \($0)." } ?? "Couldn't reach it."
         case Syncer.Failure.index(let status): return status.map { "Its archive index answered \($0)." } ?? "Couldn't read its archive index."
         case Syncer.Failure.rateLimited: return "It asked us to slow down. Try again later."
+        case FeedSyncer.Failure.feed(let status): return status.map { "Its feed answered \($0)." } ?? "Couldn't reach it."
+        case FeedSyncer.Failure.notAFeed: return "Its feed couldn't be read as RSS or Atom."
         case Resolver.Failure.notAURL: return "That doesn't look like a web address."
         case Resolver.Failure.notFound(let tried, _):
+            // iOS refuses plain http to public hosts before any answer, so it can't be anything else.
+            if !tried.isEmpty, tried.allSatisfy({ $0.scheme?.lowercased() == "http" }) {
+                return "That address is http. Blyglet reads blygs and feeds only at https addresses."
+            }
             let list = tried.map { "• \($0.absoluteString)" }.joined(separator: "\n")
-            return "No blyg found there. Tried:\n\(list)"
+            return "No blyg or feed found there. Tried:\n\(list)"
         default: return error.localizedDescription
         }
     }

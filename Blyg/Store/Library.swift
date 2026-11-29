@@ -26,13 +26,29 @@ nonisolated struct SavedBlyg: Codable, Sendable, Equatable, Identifiable {
     /// They aren't in `studioFollows` (not dealt with yet), and are tried again once each time the app opens
     /// (see `PendingFollow`). Nil when there are none; a file saved before this existed has none.
     var pendingFollows: [PendingFollow]?
+    /// Set when this is a plain RSS or Atom feed, not a blyg (spec §13.6): then `origin` is the feed's own
+    /// address, and `manifest` is made up here, holding only the feed's title, so a build from before feeds still
+    /// reads the file (it would set aside a library with a blyg it can't decode). What a subscription is comes from
+    /// this field, never from what's in the manifest. Nil for a blyg; a file saved before this existed has none.
+    var feed: FeedSource?
 
     var id: URL { origin }
+
+    var isFeed: Bool { feed != nil }
 
     var title: String {
         let title = manifest.title?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         return title.isEmpty ? (origin.host() ?? origin.absoluteString) : title
     }
+}
+
+/// What a plain feed needs besides its entries (spec §13.6).
+nonisolated struct FeedSource: Codable, Sendable, Equatable {
+    /// The site the feed is for, as the feed names it.
+    var site: URL?
+    /// For asking the feed whether it has changed: a 304 costs nothing to send (Studio asks the same way).
+    var etag: String?
+    var lastModified: String?
 }
 
 /// A blyg a Studio follows that this app tried to follow too, and couldn't reach: a network error, a timeout,
@@ -75,6 +91,11 @@ nonisolated struct TimelineEntry: Sendable, Identifiable, Hashable {
     var imageURL: URL?
     /// How many other posts a thread quotes (baked transclusions, §10). They're kept out of `excerpt`.
     var quoteCount = 0
+    /// An entry of a plain feed (§13.6): a summary and a link, which opens in Safari rather than in the app.
+    var isFeed = false
+
+    /// Where a feed entry opens: its own page.
+    var feedLink: URL? { isFeed ? document.page.flatMap { URL(string: $0) } : nil }
 
     /// Ids are scoped to their origin (§13.1 rule 7).
     var id: String { origin.absoluteString + "#" + document.id }
@@ -89,7 +110,7 @@ nonisolated extension TimelineEntry {
         self.init(origin: blyg.origin, blygTitle: blyg.title, document: document, sortDate: sortDate,
                   excerpt: String(HTMLText.plainText(from: own.html).prefix(600)),
                   imageURL: HTMLText.firstImageURL(in: own.html, origin: blyg.origin),
-                  quoteCount: own.quotes)
+                  quoteCount: own.quotes, isFeed: blyg.isFeed)
     }
 }
 

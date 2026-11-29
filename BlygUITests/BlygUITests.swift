@@ -106,7 +106,7 @@ final class BlygUITests: XCTestCase {
     }
 
     /// A blyg that publishes a blogroll (§11) offers to follow it, with no token. The fixture blogroll lists the second
-    /// fixture blyg (twice), the blyg itself and a plain feed nobody answers for.
+    /// fixture blyg (twice), the blyg itself, a plain feed that answers and one nobody answers for.
     @MainActor
     func testFollowingABlygsBlogroll() throws {
         let app = XCUIApplication()
@@ -115,14 +115,29 @@ final class BlygUITests: XCTestCase {
         let button = app.buttons["blogrollButton"]
         XCTAssertTrue(button.waitForExistence(timeout: 10), "the blyg's page offers its blogroll")
         button.tap()
-        let confirm = app.buttons["Follow up to 2"].firstMatch
+        let confirm = app.buttons["Follow up to 3"].firstMatch
         XCTAssertTrue(confirm.waitForExistence(timeout: 5), "it asks first, counting the new ones:\n\(app.debugDescription)")
         confirm.tap()
         let note = app.staticTexts["blogrollNote"]
-        let done = NSPredicate(format: "label CONTAINS %@", "Followed 1 blyg.")
+        let done = NSPredicate(format: "label CONTAINS %@", "Followed 1 blyg and 1 feed.")
         XCTAssertTrue(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: done, object: note)], timeout: 15) == .completed,
                       "it says what it followed: \(note.label)")
-        XCTAssertTrue(note.label.contains("plain.example"), "and what it couldn't: \(note.label)")
+        XCTAssertTrue(note.label.contains("Couldn't follow: A plain feed"), "and what it couldn't, by name: \(note.label)")
+    }
+
+    /// A plain feed (spec §13.6) is followed like a blyg. Its entries are marked "rss", and one opens in Safari,
+    /// outside the app, rather than as a post here.
+    @MainActor
+    func testAPlainFeedsEntryOpensInSafari() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["-useFixtures", "-inMemoryLibrary", "-seedBlyg", "https://feeds.example/feed.xml"]
+        app.launch()
+        let row = app.buttons.matching(identifier: "timelineRow").firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 10), "the feed's entries are in the feed:\n\(app.debugDescription)")
+        XCTAssertTrue(row.label.contains("rss"), "marked as a feed's: \(row.label)")
+        XCTAssertTrue(row.label.contains("Notes on pressing flowers"), "newest first: \(row.label)")
+        row.tap()
+        XCTAssertTrue(app.wait(for: .runningBackground, timeout: 10), "it opened outside the app")
     }
 
     /// Before any blyg is connected, the feed offers once to connect your own; "Not now" puts it away for good.
