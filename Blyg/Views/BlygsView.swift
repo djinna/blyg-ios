@@ -36,25 +36,13 @@ struct BlygsView: View {
                 }
             }
             }
-            Section {
-                NavigationLink(value: Route.settings) {
-                    Label("Settings", systemImage: "gearshape")
-                }
-                .accessibilityIdentifier("settingsRow")
-            }
-        }
-        .safeAreaInset(edge: .bottom) {
-            HStack(spacing: 24) {
-                Link("Help", destination: URL(string: "https://blyglet.com/")!)
-                Link("Privacy", destination: URL(string: "https://blyglet.com/privacy.html")!)
-            }
-            .font(.footnote)
-            .padding(.vertical, 8)
-            .frame(maxWidth: .infinity)
-            .background(.bar)
         }
         .navigationTitle("Your blygs")
         .toolbar {
+            // Settings sits up here, not under a list that can run to dozens of blygs (Jenna, 2026-11-29).
+            // Help and Privacy are in its About section.
+            NavigationLink(value: Route.settings) { Label("Settings", systemImage: "gearshape") }
+                .accessibilityIdentifier("blygsSettingsButton")
             Button { showingAdd = true } label: { Label("Add a blyg", systemImage: "plus") }
                 .accessibilityIdentifier("blygsAddButton")
         }

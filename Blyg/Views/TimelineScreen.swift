@@ -28,6 +28,11 @@ struct TimelineScreen: View {
                         .accessibilityIdentifier("blygsButton")
                     }
                 }
+                // Always shown, so Settings is one tap away, even before any blyg is followed (Jenna, 2026-11-29).
+                ToolbarItem(placement: .topBarTrailing) {
+                    NavigationLink(value: Route.settings) { Label("Settings", systemImage: "gearshape") }
+                        .accessibilityIdentifier("settingsButton")
+                }
                 // Before any blyg is connected, adding one is the main thing to do. After that, posting is,
                 // and it sits at the bottom (below) where a thumb reaches it; adding a blyg lives in Your blygs.
                 if model.postingBlygs.isEmpty {

@@ -1,5 +1,8 @@
 # AGENTLOG
 
+- 2026-11-29 10:40 ET · claude-code (in T3 Code) · anthropic/claude-opus-5-5 · session 065c756d-31d5-4fe8-91b8-ebc15b38768f
+  A new place for Settings, from the handoff. Mocked a gear in Your blygs (A) and in the feed (B) behind a temporary launch flag, with screenshots in light, dark and the largest text in `workdocs/shots_2026-11-29_settings/` (`workdocs/shots-settings.sh`). Jenna chose both, and System as the default look (decisions in `BUILD.md`). Built in a T3 worktree on `t3/move-settings-to-toolbar`, with a UI test that reaches Settings through each gear (made to fail once). 172 unit tests and 7 UI tests pass. Two earlier runs were killed while other sessions' `xcodebuild` runs shared Blyglet-agent. Not yet on `main`: the main checkout held another session's uncommitted quoting work, including `LaunchFlags.swift`, so the fast-forward waits. Not pushed or uploaded.
+
 - 2026-11-29 10:51 ET · claude-code (in T3 Code) · anthropic/claude-opus-5-5 · session 38261d8c-6e9b-42c6-9704-e9e03a4bc158
   A blyg typed at a subdomain that doesn't exist, when the blyg is at the parent domain's `/blyg/`. Checked spec 0.4 §12.1: probing a parent isn't in it, so Add a blyg now offers the parent's blyg after resolution fails, and adds it only on a tap (decision in `BUILD.md`), with unit tests. Also scoped finding a blyg by name: blygger.com's public `blygs.json` directory exists, a search API doesn't. The note is local: `workdocs/SCOPE_find-by-name_2026-11-29.md`. Then, on Jenna's choice, built the search: blygger.com's directory and followed blygs, matched on the phone as you type, with a UI test and screenshots (`workdocs/shots_2026-11-29_find/`). A screenshot run of mine overlapped another session's test run on Blyglet-agent; told that session.
 

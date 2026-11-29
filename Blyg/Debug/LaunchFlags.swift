@@ -18,7 +18,7 @@ nonisolated enum LaunchFlags {
     static let connectToken = "-connectToken"
     /// Open the seeded blyg's own page at launch.
     static let openBlyg = "-openBlyg"
-    /// Open Settings at launch.
+    /// Open Settings at launch, from the feed's gear.
     static let openSettings = "-openSettings"
     /// With -openSettings: scroll to the app icon picker.
     static let showIcons = "-showIcons"

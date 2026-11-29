@@ -220,6 +220,30 @@ final class BlygUITests: XCTestCase {
         XCTAssertTrue(quoteFirst(false), "words above: your words come first")
     }
 
+    /// Settings is a gear in the feed (even before any blyg is followed) and in Your blygs (Jenna, 2026-11-29).
+    @MainActor
+    func testSettingsIsAGearInTheFeedAndInYourBlygs() throws {
+        let empty = XCUIApplication()
+        empty.launchArguments = ["-useFixtures", "-inMemoryLibrary"]
+        empty.launch()
+        XCTAssertTrue(empty.buttons["settingsButton"].waitForExistence(timeout: 10), "the first screen has the gear")
+        empty.buttons["settingsButton"].tap()
+        XCTAssertTrue(empty.navigationBars["Settings"].waitForExistence(timeout: 5))
+        empty.terminate()
+
+        let app = XCUIApplication()
+        app.launchArguments = ["-useFixtures", "-inMemoryLibrary", "-seedBlyg", "sample.example"]
+        app.launch()
+        XCTAssertTrue(app.buttons["settingsButton"].waitForExistence(timeout: 10))
+        app.buttons["settingsButton"].tap()
+        XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: 5), "the feed's gear opens Settings")
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+        app.buttons["blygsButton"].tap()
+        XCTAssertTrue(app.buttons["blygsSettingsButton"].waitForExistence(timeout: 5))
+        app.buttons["blygsSettingsButton"].tap()
+        XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: 5), "Your blygs' gear opens Settings")
+    }
+
     /// Jenna, build 3: one tap switched the look, then further taps did nothing.
     @MainActor
     func testAppearanceSwitchesBackAndForth() throws {

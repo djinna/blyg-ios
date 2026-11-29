@@ -4,9 +4,12 @@ import UIKit
 /// The app's two looks. Same layout; only type and color change.
 /// Studio follows Blygger Studio's own stylesheet (studio 0.65.0 `style.css`): serif prose, a small sans
 /// "apparatus" for metadata, and an editor's blue pencil for every editorial mark. System is San Francisco
-/// and iOS's own colors. Chosen in Settings (Your blygs → Appearance); stored as `appearance` in UserDefaults.
+/// and iOS's own colors, and the default since build 13 (Jenna, 2026-11-29). Chosen in Settings → Appearance;
+/// stored as `appearance` in UserDefaults.
 nonisolated enum Appearance: String, CaseIterable, Identifiable, Sendable {
-    case studio, system
+    case system, studio // the default first in Settings
+
+    static let defaultValue: Appearance = .system
 
     var id: String { rawValue }
     var title: String { self == .studio ? "Studio" : "System" }
@@ -223,7 +226,7 @@ nonisolated struct Theme: Sendable {
 }
 
 private struct ThemeKey: EnvironmentKey {
-    static let defaultValue = Theme(appearance: .studio)
+    static let defaultValue = Theme(appearance: Appearance.defaultValue)
 }
 
 extension EnvironmentValues {

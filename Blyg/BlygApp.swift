@@ -44,7 +44,7 @@ struct BlygApp: App {
 /// Reads the Appearance setting in a view, not in the App: a change then updates the views below
 /// instead of re-evaluating the whole scene (which left Settings unable to take a second tap).
 struct ThemedRoot: View {
-    @AppStorage(Appearance.storageKey) private var appearance: Appearance = .studio
+    @AppStorage(Appearance.storageKey) private var appearance: Appearance = Appearance.defaultValue
     @AppStorage(ColorTheme.storageKey) private var colors: ColorTheme = .pencilBlue
 
     var body: some View {

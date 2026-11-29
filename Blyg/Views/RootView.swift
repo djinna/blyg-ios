@@ -91,7 +91,7 @@ struct RootView: View {
             return
         }
         if LaunchFlags.has(LaunchFlags.openBlygs) { path = [.blygs] }
-        if LaunchFlags.has(LaunchFlags.openSettings) { path = [.blygs, .settings] }
+        if LaunchFlags.has(LaunchFlags.openSettings) { path = [.settings] }
         if LaunchFlags.has(LaunchFlags.openBlyg), let first = model.library.blygs.first {
             path = [.blygs, .blygPosts(first.origin), .blyg(first.origin)]
         }
