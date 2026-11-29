@@ -282,16 +282,36 @@ struct TimelineRow: View {
     }
 }
 
-/// Centers its content, and scrolls it when the largest text sizes make it taller than the screen.
+/// Sets its content high, not in the middle (Jenna, build 12: dead center sat low under the large title), and
+/// scrolls it when the largest text sizes make it taller than the screen.
 struct ScrollingIfNeeded<Content: View>: View {
     @ViewBuilder var content: Content
 
     var body: some View {
         GeometryReader { geometry in
             ScrollView {
-                content.frame(minHeight: geometry.size.height)
+                UpperThird { content }
+                    .frame(minHeight: geometry.size.height)
             }
             .scrollBounceBehavior(.basedOnSize)
         }
+    }
+}
+
+/// Puts its one subview's center a quarter of the way down the space it has: under a large title that's near the
+/// upper third of the screen. Never above the top, and never pushed past the bottom.
+private struct UpperThird: Layout {
+    static let fraction = 0.25
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let size = subviews.first?.sizeThatFits(ProposedViewSize(width: proposal.width, height: nil)) ?? .zero
+        return CGSize(width: proposal.width ?? size.width, height: max(proposal.height ?? size.height, size.height))
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        guard let view = subviews.first else { return }
+        let size = view.sizeThatFits(ProposedViewSize(width: bounds.width, height: nil))
+        let top = min(max(bounds.minY, bounds.minY + bounds.height * Self.fraction - size.height / 2), bounds.maxY - size.height)
+        view.place(at: CGPoint(x: bounds.minX, y: max(bounds.minY, top)), proposal: ProposedViewSize(width: bounds.width, height: size.height))
     }
 }

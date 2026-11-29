@@ -11,6 +11,7 @@
 - **Follow their blogroll:** on the page of a blyg whose manifest names a blogroll. It reads the list, asks "Follow the N new entries on X's blogroll?" (up to N: a plain feed can't be told from a blyg's until it's tried), follows them one at a time with a progress bar, then says what it followed, what was followed already, and which entries it couldn't follow (plain feeds, or not reachable). Tried on a real blogroll of 14 entries: 11 blygs followed, 3 plain RSS feeds left out, in about a minute.
 - **Copy:** the empty state says Blyglet is for reading the blygs you follow and posting to your own; the dark-mode text on its blue button is readable now.
 - **The share sheet** tells you to connect your blyg from its page's ⓘ button, where connecting now lives.
+- **Empty states sit high:** their middle is a quarter of the way down the space under the title, near the screen's upper third, not dead center, where they looked low (Jenna). The largest text sizes still scroll.
 
 ### v0.1, build 9: Blyglet, its icon, themes and Settings (2026-11-22 to 11-23)
 - **The app is now called Blyglet** on the home screen, in the share sheet, in its masthead and on its public pages. Saved blygs and connected blygs carry over: the bundle ID, Keychain group and library folder didn't change.
