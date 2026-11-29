@@ -115,7 +115,7 @@ final class BlygUITests: XCTestCase {
         let button = app.buttons["blogrollButton"]
         XCTAssertTrue(button.waitForExistence(timeout: 10), "the blyg's page offers its blogroll")
         button.tap()
-        let confirm = app.buttons["Follow 2 blygs"].firstMatch
+        let confirm = app.buttons["Follow up to 2"].firstMatch
         XCTAssertTrue(confirm.waitForExistence(timeout: 5), "it asks first, counting the new ones:\n\(app.debugDescription)")
         confirm.tap()
         let note = app.staticTexts["blogrollNote"]

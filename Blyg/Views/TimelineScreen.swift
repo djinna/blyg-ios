@@ -53,7 +53,7 @@ struct TimelineScreen: View {
                 Button { showingAdd = true } label: { Text("Add a blyg to read").foregroundStyle(theme.onPencil) }
                     .buttonStyle(.borderedProminent)
                     .accessibilityIdentifier("emptyAddBlygButton")
-                Button("Connect my own blyg") { addingMine = true }
+                Button("Connect my blyg") { addingMine = true }
                     .accessibilityIdentifier("emptyConnectMineButton")
             } }
         } else if !showsFeed {

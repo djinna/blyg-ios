@@ -132,7 +132,7 @@ struct ShareView: View {
                     ContentUnavailableView {
                         Label("No blyg connected", systemImage: "square.and.pencil")
                     } description: {
-                        Text("Open Blyglet, go to Your blygs, choose your blyg and connect it with a token. Then share again.")
+                        Text("Open Blyglet, go to Your blygs, open your blyg, tap ⓘ and connect it with a token. Then share again.")
                     }
                 } else {
                     form

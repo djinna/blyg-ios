@@ -112,18 +112,18 @@ private struct BlogrollRow: View {
         }
         .padding(.vertical, 4)
         .confirmationDialog(question, isPresented: $asking, titleVisibility: .visible, presenting: plan) { plan in
-            Button(plan.toFollow.count == 1 ? "Follow 1 blyg" : "Follow \(plan.toFollow.count) blygs") { follow(plan) }
+            Button(plan.toFollow.count == 1 ? "Follow it" : "Follow up to \(plan.toFollow.count)") { follow(plan) }
                 .accessibilityIdentifier("confirmBlogrollButton")
         } message: { plan in
-            Text(plan.alreadyFollowing > 0 ? "You follow \(plan.alreadyFollowing) of them already. Plain RSS feeds on the list are skipped."
-                                           : "Plain RSS feeds on the list are skipped.")
+            Text(plan.alreadyFollowing > 0 ? "You follow \(plan.alreadyFollowing) others on it already. Any that turn out to be plain RSS feeds are left out."
+                                           : "Any that turn out to be plain RSS feeds are left out.")
         }
     }
 
     private var question: String {
         guard let plan else { return "" }
-        return plan.toFollow.count == 1 ? "Follow the 1 new blyg on \(owner)'s blogroll?"
-                                        : "Follow the \(plan.toFollow.count) new blygs on \(owner)'s blogroll?"
+        return plan.toFollow.count == 1 ? "Follow the 1 new entry on \(owner)'s blogroll?"
+                                        : "Follow the \(plan.toFollow.count) new entries on \(owner)'s blogroll?"
     }
 
     private func read() {
