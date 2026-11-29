@@ -169,7 +169,7 @@ footer p { margin: 0.3rem 0; }
 </head>
 <body>
 <nav>
-  <a class="home" href="{{ '/' | relative_url }}"><span class="app-icon" aria-hidden="true"></span>Blyglet</a>
+  <a class="home" href="{{ '/' | relative_url }}">{% unless page.url == '/' %}<span class="app-icon" aria-hidden="true"></span>{% endunless %}Blyglet</a>
   <a href="{{ '/#support' | relative_url }}">Support</a>
   <a href="{{ '/privacy.html' | relative_url }}">Privacy</a>
   <a href="https://github.com/djinna/blyg-ios">Source</a>

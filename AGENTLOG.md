@@ -1,5 +1,8 @@
 # AGENTLOG
 
+- 2026-11-29 16:45 ET · claude-code (in T3 Code, from a Daymine session) · anthropic/claude-opus-5-5 · session 515ad824-fdd6-4430-9c4f-461ad6554321
+  At Jenna's request, hid the nav's small icon on blyglet.com's home page, where the hero's big icon already is; the privacy page keeps it. The same change went to daymineapp.com. Decision in `BUILD.md`. No app code changed.
+
 - 2026-11-29 10:51 ET · claude-code (in T3 Code) · anthropic/claude-opus-5-5 · session 38261d8c-6e9b-42c6-9704-e9e03a4bc158
   A blyg typed at a subdomain that doesn't exist, when the blyg is at the parent domain's `/blyg/`. Checked spec 0.4 §12.1: probing a parent isn't in it, so Add a blyg now offers the parent's blyg after resolution fails, and adds it only on a tap (decision in `BUILD.md`), with unit tests. Also scoped finding a blyg by name: blygger.com's public `blygs.json` directory exists, a search API doesn't. The note is local: `workdocs/SCOPE_find-by-name_2026-11-29.md`. Then, on Jenna's choice, built the search: blygger.com's directory and followed blygs, matched on the phone as you type, with a UI test and screenshots (`workdocs/shots_2026-11-29_find/`). A screenshot run of mine overlapped another session's test run on Blyglet-agent; told that session.
 
