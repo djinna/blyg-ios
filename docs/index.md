@@ -6,7 +6,7 @@ title: Blyglet
 <div class="hero-text">
   <span class="app-icon" role="img" aria-label="The Blyglet icon: a curl, like a piglet's tail"></span>
   <h1>Blyglet</h1>
-  <p class="tagline">A little iPhone app for posting to your blyg.</p>
+  <p class="tagline">A little iPhone app for posting to your blyg, and for reading the blygs you follow.</p>
   <a class="button" href="https://testflight.apple.com/join/HER7EwkZ">Join the beta on TestFlight</a>
   <p class="apparatus">Free while in testing · iPhone, iOS 18 or later</p>
 </div>
@@ -28,12 +28,13 @@ title: Blyglet
 </div>
 </div>
 
-Blyglet is for [Blygger](https://blygger.org) blygs. It does a few things well, so you can post from anywhere and get back to your day:
+Blyglet is for [Blygger](https://blygger.org) blygs. It does two things, quick posts to your own blyg and reading the ones you follow, so you can post from anywhere, catch up and get back to your day:
 
 - **Post** text, a link or a photo to your blyg in a couple of taps.
 - **Share** from any app, with "Post to blyg" in the Share sheet.
 - **Reply** to any blyg post, from whichever of your blygs you choose.
 - **Read** the blygs you follow, with the posts they quote and link to. Refreshing runs in the background, and posts come in blyg by blyg.
+- **Follow a blogroll:** when a blyg publishes the list of blygs it reads, follow them all from that blyg's page, in one go. No token needed.
 - **Catch up** on the last two weeks: the feed shows up to 200 posts, and older ones are under **All posts** on each blyg's page.
 - **Keep in step** with the blygs your Studio follows. One that can't be reached gets two more tries, on later launches.
 - **Make it yours** with color themes and icons. Try them: tap a sticker at the top.
@@ -45,7 +46,7 @@ Blyglet does quick posts and replies. For editing, threads with quotes, pins and
 ## What you need
 
 - **To read:** nothing. Add any blyg by its address; Blyglet reads its public files.
-- **To post:** a blyg run on [Blygger Studio](https://github.com/blygger/blygger-studio), at an https address. In its Studio, go to **More → Client access**, create a **REST API** token with the read, draft and publish permissions, and paste it into Blyglet (Your blygs → your blyg). The token stays in your phone's Keychain and goes only to your blyg, never in the clear. Tokens last 30 days.
+- **To post:** a blyg run on [Blygger Studio](https://github.com/blygger/blygger-studio), at an https address. In its Studio, go to **More → Client access**, create a **REST API** token with the read, draft and publish permissions, and paste it into Blyglet: tap **Connect my blyg**, or open your blyg's page and tap ⓘ. The token stays in your phone's Keychain and goes only to your blyg, never in the clear. Tokens last 30 days.
 
 Blyglet collects nothing about you and runs no servers. See the [privacy policy](privacy.html).
 
@@ -59,5 +60,7 @@ Things worth knowing:
 - **"Didn't accept the token."** Manual tokens expire after 30 days. Make a new one in Studio and connect again.
 - **Unfollowing** removes a blyg and its saved posts from your phone, plus any token for it. Nothing changes on the blyg.
 - **The version** is in Settings → About. Please include it when you report a problem.
+
+Recommending Blyglet to someone? Use the ➰ emoji.
 
 Blyglet was called Blyg until 2026-11-22; only the name changed. Its source code is at [github.com/djinna/blyg-ios](https://github.com/djinna/blyg-ios).
