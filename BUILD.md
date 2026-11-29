@@ -1,6 +1,6 @@
 # BUILD
 
-**Status (2026-11-29):** build 13 was uploaded to TestFlight on 2026-11-29 at 16:59 ET from `831ad54`, on Jenna's "yes, now", after her dark-mode pass on her phone: quoting a passage in a reply, finding a blyg by name, Settings as a gear with three more looks, following plain RSS and Atom feeds, and Follow their blogroll on a blyg's ⓘ page (version entry below). Five sessions built it the same day and landed on `main` one at a time. The site's copy for feeds went live with it (`site-feeds`, fast-forwarded at Jenna's "yes"). Build 12 was uploaded on 2026-11-28 and is in the jdbbs group. Ideas not yet planned are in `IDEAS.md`. The site is https://blyglet.com.
+**Status (2026-11-29):** build 13 was uploaded to TestFlight on 2026-11-29 at 16:59 ET from `831ad54`, on Jenna's "yes, now", after her dark-mode pass on her phone: quoting a passage in a reply, finding a blyg by name, Settings as a gear with three more looks, following plain RSS and Atom feeds, and Follow their blogroll on a blyg's ⓘ page (version entry below). Five sessions built it the same day and landed on `main` one at a time. The site's copy for feeds went live with it (`site-feeds`, fast-forwarded at Jenna's "yes"). Builds 12 and 13 are both testing in the jdbb group and the hackathon's external group (10 invites). Build 12 reached the external group between its upload on 2026-11-28 and 2026-11-29, and build 13 on 2026-11-29. Ideas not yet planned are in `IDEAS.md`. The site is https://blyglet.com.
 
 ## Versions
 

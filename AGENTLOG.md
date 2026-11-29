@@ -1,5 +1,8 @@
 # AGENTLOG
 
+- 2026-11-29 17:51 ET · claude-code (in T3 Code) · anthropic/claude-opus-5-5 · session 92f1f09b-af38-41d1-acc6-36b77b3e1dc2
+  Drafted build 13's TestFlight "What to Test" for the external group from `BUILD.md` and today's sessions (local, `workdocs/WHAT-TO-TEST_build13_2026-11-29.md`). From Jenna's App Store Connect screenshots, the status now says builds 12 and 13 are in the external group. No app code changed.
+
 - 2026-11-29 16:45 ET · claude-code (in T3 Code, from a Daymine session) · anthropic/claude-opus-5-5 · session 515ad824-fdd6-4430-9c4f-461ad6554321
   At Jenna's request, hid the nav's small icon on blyglet.com's home page, where the hero's big icon already is; the privacy page keeps it. The same change went to daymineapp.com. Decision in `BUILD.md`. No app code changed.
 
