@@ -1,6 +1,6 @@
 # BUILD
 
-**Status (2026-11-28):** build 11 was uploaded to TestFlight on 2026-11-27 at 08:47 ET (from `testflight.log`; the records didn't say so at the time). It has the feed window, All posts, retries for a Studio's blygs, https-only posting and refreshing off the main actor (Decisions below). Build 12 is committed on `main` and not yet uploaded: a blyg opens on its posts, connecting is folded away, a first-run offer to connect your own blyg, and following a blyg's blogroll (version entry below). The site copy for it, and the privacy page's blogroll line, are on the branch `site-reading`, to be merged before or with build 12 reaching testers. Ideas not yet planned are in `IDEAS.md`. The site is https://blyglet.com.
+**Status (2026-11-28):** build 11 was uploaded to TestFlight on 2026-11-27 at 08:47 ET (from `testflight.log`; the records didn't say so at the time). It has the feed window, All posts, retries for a Studio's blygs, https-only posting and refreshing off the main actor (Decisions below). Build 12 was uploaded on 2026-11-28 at 21:09 ET from `fd9000a`, on Jenna's "upload": a blyg opens on its posts, connecting is folded away, a first-run offer to connect your own blyg, and following a blyg's blogroll (version entry below). The site copy for it, and the privacy page's blogroll line, went live on `main` with it (`site-reading`, fast-forwarded at Jenna's "go"). Ideas not yet planned are in `IDEAS.md`. The site is https://blyglet.com.
 
 ## Versions
 
