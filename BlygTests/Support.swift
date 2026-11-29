@@ -175,6 +175,39 @@ extension SavedBlyg {
 }
 
 /// A real store in a temporary folder that counts its saves, notes the thread they ran on, and can hold or fail chosen ones.
+/// The rules about following that hold in any library, saved or in memory, between one step and the next (from
+/// `BUILD.md`'s decisions on the retry rule and blogrolls). Empty when they all hold; otherwise, what's wrong.
+/// `CountingStore` checks every library it's asked to save, so a test that keeps a file checks them at every save.
+func followRuleBreaks(in library: Library) -> [String] {
+    var broken: [String] = []
+    let origins = library.blygs.map(\.origin)
+    if Set(origins).count != origins.count { broken.append("a blyg is followed twice") }
+    let followed = Set(origins)
+    for blyg in library.blygs {
+        guard let pending = blyg.pendingFollows else { continue }
+        let name = blyg.origin.absoluteString
+        if pending.isEmpty { broken.append("\(name): an empty pending list is kept, not nil") }
+        // Off, nothing waits to be tried again.
+        guard let seen = blyg.studioFollows else {
+            broken.append("\(name): pending follows while not keeping in step")
+            continue
+        }
+        let waiting = pending.map(\.origin)
+        if Set(waiting).count != waiting.count { broken.append("\(name): an address is pending twice") }
+        for follow in pending {
+            let address = follow.origin.absoluteString
+            // At most three tries in all: one that has had them all is remembered as seen, not kept waiting.
+            if !(1..<PendingFollow.maxAttempts).contains(follow.attempts) {
+                broken.append("\(name): \(address) is pending after \(follow.attempts) tries")
+            }
+            if seen.contains(follow.origin) { broken.append("\(name): \(address) is both pending and seen") }
+            // Followed by any route, by hand too, it stops waiting.
+            if followed.contains(follow.origin) { broken.append("\(name): \(address) is followed and still pending") }
+        }
+    }
+    return broken
+}
+
 final class CountingStore: LibraryPersisting, @unchecked Sendable {
     let store = LibraryStore(directory: FileManager.default.temporaryDirectory.appending(path: "blyg tests \(UUID().uuidString)"))
     private let lock = NSLock()
@@ -205,6 +238,8 @@ final class CountingStore: LibraryPersisting, @unchecked Sendable {
     func load() -> (Library, LibraryStore.LoadOutcome) { store.load() }
 
     func save(_ library: Library) throws {
+        // Every library a test saves keeps the rules about following, whatever the steps that led to it.
+        for broken in followRuleBreaks(in: library) { Issue.record("saved library breaks a rule: \(broken)") }
         let main = onMainThread()
         let (hold, fail) = lock.withLock { () -> (Hold?, Bool) in
             count += 1

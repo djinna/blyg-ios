@@ -80,6 +80,28 @@ import Testing
         #expect(result.added == 0)
     }
 
+    /// Unfollowed while its own entry is being looked up: the answer, when it comes, doesn't follow it again. Here
+    /// it's followed by hand and unfollowed during the lookup; a blyg the blogroll lists under an address the plan
+    /// can't match to it, followed already and unfollowed then, is in the same place.
+    @Test func aBlygUnfollowedWhileItsEntryIsLookedUpIsntFollowedAgain() async throws {
+        let fetcher = FakeFetcher.sample()
+        let model = LibraryModel(inMemoryWith: fetcher)
+        try await model.add("sample.example")
+        let plan = try await model.blogrollPlan(of: Fixtures.origin)
+        #expect(plan.toFollow.first?.feed.host() == "elsewhere.example")
+        // The lookup of the first entry, Elsewhere Journal, waits at its manifest. Only that request: the hand follow's goes through.
+        let lookup = fetcher.delayNext("https://elsewhere.example/blyg/blyg.json")
+        let run = Task { await model.followBlogroll(plan, of: Fixtures.origin) }
+        await until { lookup.wasReached }
+        try await model.add("https://elsewhere.example/blyg/")
+        model.remove(Fixtures.elsewhereOrigin)
+        lookup.release()
+        let result = await run.value
+        #expect(model.blyg(Fixtures.elsewhereOrigin) == nil)
+        #expect(result.added == 0)
+        #expect(followRuleBreaks(in: model.library).isEmpty)
+    }
+
     @Test func noBlogrollOrAnUnreadableOneSaysSo() async throws {
         let fetcher = FakeFetcher.sample()
         let model = LibraryModel(inMemoryWith: fetcher)

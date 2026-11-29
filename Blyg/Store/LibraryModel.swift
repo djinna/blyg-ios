@@ -117,16 +117,32 @@ final class LibraryModel {
         await Resolver(fetcher: fetcher).nearby(after: error, for: input)
     }
 
-    /// `forStudio`: a Studio's list asked for this follow, not the person (see `followFromStudio`).
-    /// `whenFollowed` runs once the blyg is in the library (or is found there already), before its posts are fetched.
+    /// Who asked for a follow: the person, or a list followed on their behalf, a Studio's (`followFromStudio`) or
+    /// a blogroll (`followBlogroll`).
+    private enum Asker { case person, studioList, blogroll }
+
+    /// The blygs unfollowed by hand while lists of this kind were being worked through: a follow such a list asks
+    /// for doesn't bring them back. The person can always follow one again.
+    private func unfollowedMeanwhile(for asker: Asker) -> Set<URL> {
+        switch asker {
+        case .person: []
+        case .studioList: unfollowedDuringStudioFollow
+        case .blogroll: unfollowedDuringBlogroll
+        }
+    }
+
+    /// `asker`: who asked for this follow. `whenFollowed` runs once the blyg is in the library (or is found there
+    /// already, or is left out as unfollowed meanwhile), before its posts are fetched.
     @discardableResult
-    private func add(_ input: String, in batch: Batch?, forStudio: Bool = false, whenFollowed: () -> Void = {}) async throws -> URL {
+    private func add(_ input: String, in batch: Batch?, by asker: Asker = .person, whenFollowed: () -> Void = {}) async throws -> URL {
         let resolved = try await Resolver(fetcher: fetcher).resolve(input)
-        // Unfollowed by hand while a Studio's list was still asking after it: it stays unfollowed.
-        if forStudio, unfollowedDuringStudioFollow.contains(resolved.origin) {
+        // Unfollowed by hand while a list was still asking after it: it stays unfollowed. Checked once the address
+        // has resolved, since that's the blyg the answer would follow, and an unfollow may have come during the lookup.
+        if unfollowedMeanwhile(for: asker).contains(resolved.origin) {
             whenFollowed()
             return resolved.origin
         }
+        let forStudio = asker == .studioList
         let isNew = blyg(resolved.origin) == nil
         if isNew {
             var added = SavedBlyg(origin: resolved.origin, manifest: resolved.manifest, addedAt: .now)
@@ -669,7 +685,8 @@ final class LibraryModel {
             if !entry.likelyOrigins.isDisjoint(with: unfollowedDuringBlogroll) { continue }
             let before = Set(library.blygs.map(\.origin))
             do {
-                let followed = try await add(entry.feed.absoluteString)
+                // Unfollowed while its entry was looked up: `add` leaves it out, and it isn't counted here.
+                let followed = try await add(entry.feed.absoluteString, in: nil, by: .blogroll)
                 if followed == origin || unfollowedDuringBlogroll.contains(followed) { continue }
                 if before.contains(followed) {
                     result.alreadyFollowing += 1
@@ -899,7 +916,7 @@ final class LibraryModel {
             var outcome = FollowOutcome.followed
             var recorded = false
             do {
-                try await self.add(candidate.absoluteString, in: batch, forStudio: true) {
+                try await self.add(candidate.absoluteString, in: batch, by: .studioList) {
                     // Remembered the moment the blyg is in the library, in the same save, and before its posts are
                     // fetched: unfollowed during that fetch with the app then closed, it mustn't look new next time.
                     self.recordFollow(.followed, of: candidate, for: origin, wasPending: wasPending, in: batch)
