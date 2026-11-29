@@ -145,6 +145,51 @@ final class BlygUITests: XCTestCase {
         XCTAssertFalse(app.buttons["nudgeConnectButton"].waitForExistence(timeout: 2), "Not now puts it away")
     }
 
+    /// A reply quotes a passage picked from the post, with your words above it (the default) or below it.
+    /// The post is the replying blyg's own, so its Studio can always quote it (`~own`), with no Studio list to ask.
+    @MainActor
+    func testQuotingAPassageInAReply() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["-useFixtures", "-inMemoryLibrary", "-seedBlyg", "sample.example", "-connectToken", "fixture-token",
+                               "-openPost", "3t3t3t3t3t3t3t3t3t3t3t3t3t", "-openReply"]
+        app.launch()
+        let quote = app.buttons["quotePassageButton"]
+        XCTAssertTrue(quote.waitForExistence(timeout: 15), "a reply to your own blyg's post offers a quote:\n\(app.debugDescription)")
+        quote.tap()
+
+        let text = app.textViews["passageText"]
+        XCTAssertTrue(text.waitForExistence(timeout: 5), "the post's text opens to select in")
+        let use = app.buttons["usePassageButton"]
+        XCTAssertFalse(use.isEnabled, "nothing to quote until words are selected")
+        // A long press selects a word, the way people select in text they can't edit. The first word, "Two".
+        text.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: 24, dy: 16)).press(forDuration: 1.0)
+        let selected = XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: NSPredicate(format: "isEnabled == true"), object: use)],
+                                      timeout: 5) == .completed
+        let shot = XCTAttachment(screenshot: app.screenshot())
+        shot.name = "passage-picker"
+        shot.lifetime = .keepAlways
+        add(shot)
+        XCTAssertTrue(selected, "a selected word can be quoted:\n\(app.debugDescription)")
+        use.tap()
+
+        let card = app.otherElements["quoteCard"]
+        XCTAssertTrue(card.waitForExistence(timeout: 5), "the passage shows as a quote")
+        // The choice is remembered across launches, so set each side by tapping (a launch argument would pin it).
+        let editor = app.textViews["composerText"]
+        func quoteFirst(_ expected: Bool) -> Bool {
+            let order = NSPredicate { _, _ in (card.frame.minY < editor.frame.minY) == expected }
+            return XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: order, object: nil)], timeout: 5) == .completed
+        }
+        app.buttons["Below the quote"].tap()
+        XCTAssertTrue(quoteFirst(true), "words below: the quote comes first")
+        let below = XCTAttachment(screenshot: app.screenshot())
+        below.name = "quote-words-below"
+        below.lifetime = .keepAlways
+        add(below)
+        app.buttons["Above the quote"].tap()
+        XCTAssertTrue(quoteFirst(false), "words above: your words come first")
+    }
+
     /// Jenna, build 3: one tap switched the look, then further taps did nothing.
     @MainActor
     func testAppearanceSwitchesBackAndForth() throws {

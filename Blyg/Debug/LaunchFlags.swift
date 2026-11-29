@@ -24,6 +24,8 @@ nonisolated enum LaunchFlags {
     static let showIcons = "-showIcons"
     /// With -openPost: open the reply composer for that post.
     static let openReply = "-openReply"
+    /// `-quotePassage <words>`, with -openReply: the reply quotes these words from the post.
+    static let quotePassage = "-quotePassage"
     /// Open the composer at launch.
     static let openComposer = "-openComposer"
     /// Open the seeded blyg's list of all its posts at launch.

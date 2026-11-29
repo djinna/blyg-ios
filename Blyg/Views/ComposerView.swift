@@ -6,6 +6,7 @@ struct ComposerView: View {
     @Environment(LibraryModel.self) private var model
     @Environment(\.theme) private var theme
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.openURL) private var openURL
 
     @State private var target: URL?
     @State private var text: String
@@ -18,12 +19,24 @@ struct ComposerView: View {
     @State private var step: PostStep?
     @State private var error: String?
     @FocusState private var textFocused: Bool
+    /// The words quoted from the post being answered, if any.
+    @State private var passage: String?
+    @State private var choosingPassage = false
+    /// Whether the replying blyg's Studio can quote this post: nil while it's being asked.
+    @State private var quoting: LibraryModel.QuoteAvailability?
+    /// Your words above the quote (the default) or below it. Remembered for the next quoting reply.
+    @AppStorage("quoteWordsAbove") private var wordsAbove = true
 
     /// Set when replying: the post this answers.
     let replyTo: ReplyTarget?
+    /// The post's text, to choose a passage from (spec §2's text content). Empty when quoting isn't offered.
+    let passageText: String
 
-    init(text: String = "", link: String = "", linkTitle: String = "", replyTo: ReplyTarget? = nil) {
+    init(text: String = "", link: String = "", linkTitle: String = "", replyTo: ReplyTarget? = nil,
+         passageText: String = "", passage: String? = nil) {
         self.replyTo = replyTo
+        self.passageText = passageText
+        _passage = State(initialValue: passage)
         _text = State(initialValue: text)
         _link = State(initialValue: link)
         _linkTitle = State(initialValue: linkTitle)
@@ -49,19 +62,22 @@ struct ComposerView: View {
                 VStack(alignment: .leading, spacing: 0) {
                     if let replyTo { replyHeader(replyTo) }
                     targetRow
+                    if let replyTo, !passageText.isEmpty { quoteControls(replyTo) }
+                    if let replyTo, let passage, !wordsAbove { quoteCard(passage, from: replyTo) }
                     TextEditor(text: $text)
                         .font(theme.prose(.title3))
                         .lineSpacing(theme.proseLineSpacing)
                         .foregroundStyle(theme.ink)
                         .scrollContentBackground(.hidden)
-                        .frame(minHeight: 160)
+                        // Shorter above a quote, so the quote and its buttons stay clear of the keyboard.
+                        .frame(minHeight: passage != nil && wordsAbove ? 96 : 160)
                         .padding(.horizontal, -5) // TextEditor's own inset; align its text with the labels
                         .focused($textFocused)
                         .accessibilityLabel("Post text")
                         .accessibilityIdentifier("composerText")
                         .overlay(alignment: .topLeading) {
                             if text.isEmpty {
-                                Text(replyTo == nil ? "Write a fragment" : "Write your reply")
+                                Text(replyTo == nil ? "Write a fragment" : passage == nil ? "Write your reply" : wordsAbove ? "Your words, above the quote" : "Your words, below the quote")
                                     .font(theme.prose(.title3))
                                     .foregroundStyle(theme.soft)
                                     .padding(.top, 8)
@@ -69,6 +85,7 @@ struct ComposerView: View {
                                     .accessibilityHidden(true)
                             }
                         }
+                    if let replyTo, let passage, wordsAbove { quoteCard(passage, from: replyTo) }
                     section("Link") {
                         TextField("https://…", text: $link)
                             .font(theme.apparatus)
@@ -140,7 +157,7 @@ struct ComposerView: View {
                             Text(label(for: step)).font(.footnote)
                         }
                     } else {
-                        let canPost = !(draft.isEmpty || linkIsInvalid || target == nil)
+                        let canPost = !(draft.isEmpty || linkIsInvalid || target == nil || (passage != nil && quoteSubscription == nil))
                         // Text on blue only when enabled; disabled, the system's own gray reads properly.
                         Button(action: post) { Text("Post").foregroundStyle(canPost ? AnyShapeStyle(theme.onPencil) : AnyShapeStyle(.secondary)) }
                             .buttonStyle(.borderedProminent)
@@ -150,7 +167,7 @@ struct ComposerView: View {
                     }
                 }
             }
-            .interactiveDismissDisabled(step != nil || !draft.isEmpty)
+            .interactiveDismissDisabled(step != nil || !draft.isEmpty || passage != nil)
             .onAppear {
                 if target == nil {
                     target = PostTarget.choose(replyingTo: replyTo?.origin, connected: blygs.map(\.origin),
@@ -159,7 +176,93 @@ struct ComposerView: View {
                 textFocused = true
             }
             .onChange(of: photoItem) { _, item in loadPhoto(item) }
+            .task(id: target) {
+                guard let replyTo, let target, !passageText.isEmpty else { return }
+                quoting = nil
+                quoting = await model.quoteAvailability(postingFrom: target, replyingTo: replyTo.origin)
+            }
+            .sheet(isPresented: $choosingPassage) {
+                if let replyTo {
+                    PassagePickerView(text: passageText, blygTitle: replyTo.blygTitle) { chosen in passage = chosen }
+                }
+            }
         }
+    }
+
+    /// The Studio's name for the replied-to blyg, when it can quote from it.
+    private var quoteSubscription: String? {
+        if case .available(let id) = quoting { return id }
+        return nil
+    }
+
+    /// Quote a passage, or why it can't be quoted from here; with a passage, where your words go.
+    @ViewBuilder private func quoteControls(_ replyTo: ReplyTarget) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            if passage != nil {
+                Text("Your words").font(theme.apparatus).foregroundStyle(theme.soft)
+                Picker("Your words", selection: $wordsAbove) {
+                    Text("Above the quote").tag(true)
+                    Text("Below the quote").tag(false)
+                }
+                .pickerStyle(.segmented)
+                .accessibilityIdentifier("wordsPositionPicker")
+            }
+            switch quoting {
+            case nil:
+                HStack(spacing: 6) {
+                    ProgressView()
+                    Text("Asking your Studio whether it can quote this post…").font(theme.apparatus).foregroundStyle(theme.soft)
+                }
+                .frame(minHeight: 44)
+            case .available:
+                if passage == nil {
+                    Button { choosingPassage = true } label: {
+                        Label("Quote a passage", systemImage: "text.quote").font(theme.apparatus)
+                    }
+                    .frame(minHeight: 44)
+                    .accessibilityIdentifier("quotePassageButton")
+                }
+            case .notFollowed:
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("To quote from \(replyTo.blygTitle), follow it in \(targetTitle ?? "your blyg")'s Studio first. Following it in Blyglet doesn't reach your Studio.")
+                        .font(theme.apparatus).foregroundStyle(theme.soft)
+                    if let target {
+                        Button("Open Studio") { openURL(target.appending(path: "studio")) }
+                            .font(theme.apparatus)
+                            .frame(minHeight: 44)
+                    }
+                }
+                .accessibilityIdentifier("quoteNotFollowed")
+            case .unknown(let reason):
+                Text("Couldn't ask your Studio whether it can quote this post: \(reason)")
+                    .font(theme.apparatus).foregroundStyle(theme.soft)
+            }
+        }
+        .padding(.bottom, 8)
+    }
+
+    /// The quoted words as they'll read: Studio's partial-quote look, the blue rule and the source under it.
+    private func quoteCard(_ passage: String, from replyTo: ReplyTarget) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(passage)
+                .font(theme.prose(.callout))
+                .foregroundStyle(theme.ink)
+                .padding(.leading, 12)
+                .overlay(alignment: .leading) { theme.pencil.frame(width: 2) }
+            Text("From \(replyTo.blygTitle)").font(theme.apparatus).foregroundStyle(theme.soft)
+                .padding(.leading, 12)
+            HStack(spacing: 20) {
+                Button("Change passage") { choosingPassage = true }
+                Button("Remove quote", role: .destructive) { self.passage = nil }
+            }
+            .font(theme.apparatus)
+            .frame(minHeight: 44)
+            .padding(.leading, 12)
+        }
+        .padding(.vertical, 10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("quoteCard")
     }
 
     /// What this reply answers, in the apparatus voice with the editorial blue rule.
@@ -168,7 +271,7 @@ struct ComposerView: View {
             Label("Replying to \(target.blygTitle)", systemImage: "arrowshape.turn.up.left")
                 .font(theme.apparatus)
                 .foregroundStyle(theme.soft)
-            if !target.excerpt.isEmpty {
+            if !target.excerpt.isEmpty, passage == nil {
                 Text(target.excerpt)
                     .font(theme.prose(.callout))
                     .foregroundStyle(theme.ink)
@@ -261,6 +364,16 @@ struct ComposerView: View {
         }
     }
 
+    /// Why a quoting reply wasn't made, when it's the quote: nothing was posted either way.
+    nonisolated static func describeQuoting(_ failure: PostFailure) -> String? {
+        guard case .notPosted(let error) = failure else { return nil }
+        switch error.status {
+        case 400: return "Your Studio couldn't find those words in its copy of the post. It may not have the newest version yet. Try a shorter passage, or remove the quote. Nothing was posted."
+        case 404: return "Your Studio hasn't fetched this post yet. Try again later, or remove the quote to reply without it. Nothing was posted."
+        default: return nil
+        }
+    }
+
     private func clearPhoto() {
         photo = nil
         photoPreview = nil
@@ -274,11 +387,12 @@ struct ComposerView: View {
         }
         let title = model.blyg(target)?.title ?? "the blyg"
         let draft = draft
+        let quote = passage.flatMap { words in quoteSubscription.map { ReplyQuote(subscriptionId: $0, passage: words, wordsAbove: wordsAbove) } }
         error = nil
         step = .creating
         Task {
             do throws(PostFailure) {
-                _ = try await poster.post(draft, replyTo: replyTo) { newStep in
+                _ = try await poster.post(draft, replyTo: replyTo, quote: quote) { newStep in
                     await MainActor.run { step = newStep }
                 }
                 step = nil
@@ -287,7 +401,8 @@ struct ComposerView: View {
                 await model.refresh(target)
             } catch {
                 step = nil
-                self.error = Poster.describe(error, blygTitle: title)
+                self.error = quote != nil ? Self.describeQuoting(error) ?? Poster.describe(error, blygTitle: title)
+                                          : Poster.describe(error, blygTitle: title)
             }
         }
     }

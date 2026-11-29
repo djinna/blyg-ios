@@ -147,7 +147,7 @@ nonisolated enum Fixtures {
             """),
         // The Studio follows the second fixture blyg, for the launch retry's UI test.
         "GET https://sample.example/api/subscriptions": Response(status: 200, contentType: "application/json", body: """
-            {"items":[{"kind":"blyg","origin":"https://elsewhere.example/blyg/","title":"Elsewhere Journal"}],"page":{"limit":100,"nextCursor":null}}
+            {"items":[{"id":"sub-elsewhere","kind":"blyg","origin":"https://elsewhere.example/blyg/","title":"Elsewhere Journal"}],"page":{"limit":100,"nextCursor":null}}
             """),
         "POST https://sample.example/api/items": Response(status: 201, contentType: "application/json", body: """
             {"id":"\(draftId)","revision":1,"kind":"fragment","status":"draft","created":"2026-11-20T21:37:10Z","updated":"2026-11-20T21:37:10Z","version":0,"contentMd":"Hello","dirty":true,"stubOf":null,"forkedFrom":null,"forkCite":null,"provenance":[],"responses":"default","highlight":"default"}

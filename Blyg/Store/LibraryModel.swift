@@ -940,6 +940,36 @@ final class LibraryModel {
         return Poster(client: StudioClient(api: api, token: token, transport: transport), origin: origin)
     }
 
+    /// Whether a reply from `postingFrom` can quote a post on `replyingTo`. A Studio quotes only what it already
+    /// holds (§10.2, "quoting follows reading"): its own posts, and posts of blygs it subscribes to. Blyglet's own
+    /// follows don't count, because they never reach the Studio.
+    enum QuoteAvailability: Equatable, Sendable {
+        case available(subscriptionId: String)
+        case notFollowed
+        case unknown(String)
+    }
+
+    func quoteAvailability(postingFrom: URL, replyingTo: URL) async -> QuoteAvailability {
+        if postingFrom == replyingTo { return .available(subscriptionId: ReplyQuote.ownSubscription) }
+        guard let client = poster(for: postingFrom)?.client else { return .unknown("This phone isn't connected to that blyg any more.") }
+        do {
+            let subscriptions = try await Self.subscriptions(of: client)
+            return Self.subscriptionId(for: replyingTo, in: subscriptions).map { .available(subscriptionId: $0) } ?? .notFollowed
+        } catch {
+            return .unknown((error as? StudioError)?.message ?? error.localizedDescription)
+        }
+    }
+
+    /// The Studio's subscription to the blyg at `origin`, its address spelled as the app spells one typed in.
+    nonisolated static func subscriptionId(for origin: URL, in subscriptions: [StudioSubscription]) -> String? {
+        let wanted = BlygURL.candidateOrigin(from: origin.absoluteString) ?? origin
+        return subscriptions.first { subscription in
+            guard subscription.kind == "blyg", subscription.id?.isEmpty == false,
+                  let text = subscription.origin?.trimmingCharacters(in: .whitespaces) else { return false }
+            return (BlygURL.candidateOrigin(from: text) ?? URL(string: text)) == wanted
+        }?.id
+    }
+
     static func describe(_ failure: ConnectFailure) -> String {
         switch failure {
         case .empty: return "Paste the token first."

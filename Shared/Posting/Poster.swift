@@ -81,27 +81,45 @@ nonisolated struct Poster: Sendable {
         var version: Int
     }
 
-    func post(_ draft: PostDraft, replyTo: ReplyTarget? = nil,
+    /// With a `quote` (only with `replyTo`), Studio makes the draft and writes the quote; the author's words,
+    /// link and photo then go above or below it in one update, before publishing.
+    func post(_ draft: PostDraft, replyTo: ReplyTarget? = nil, quote: ReplyQuote? = nil,
               step: @Sendable (PostStep) async -> Void = { _ in }) async throws(PostFailure) -> Result {
         await step(.creating)
         let created: StudioItem
+        let quote = replyTo == nil ? nil : quote
         do {
-            // A reply is a thread with stubOf; Studio refuses stubOf on a fragment.
-            created = try await client.createItem(contentMd: PostMarkdown.compose(draft),
-                                                  kind: replyTo == nil ? "fragment" : "thread", replyTo: replyTo)
+            if let replyTo, let quote {
+                // Studio checks the passage against the copy it holds now, so a passage it can't find posts nothing.
+                created = try await client.createResponse(subscriptionId: quote.subscriptionId, remoteId: replyTo.id,
+                                                          selection: quote.passage)
+            } else {
+                // A reply is a thread with stubOf; Studio refuses stubOf on a fragment.
+                created = try await client.createItem(contentMd: PostMarkdown.compose(draft),
+                                                      kind: replyTo == nil ? "fragment" : "thread", replyTo: replyTo)
+            }
         } catch {
             throw Self.failure(error, draftId: nil)
         }
 
         var revision = created.revision
         do {
+            var image: String?
             if let photo = draft.photo {
                 await step(.uploadingPhoto)
                 let media = try await client.uploadMedia(photo, itemId: created.id, expectedRevision: revision)
                 revision = media.revision ?? revision
+                image = PostMarkdown.image(alt: photo.alt, mediaURL: media.url, origin: origin)
+            }
+            if let quote {
+                // The photo stays with the author's words, on their side of the quote.
+                let own = [PostMarkdown.compose(draft), image].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "\n\n")
+                let markdown = QuoteBody.join(own: own, quoteBlock: created.contentMd, wordsAbove: quote.wordsAbove)
+                revision = try await client.updateItem(id: created.id, contentMd: markdown, expectedRevision: revision).revision
+            } else if let image {
                 var markdown = created.contentMd
                 if !markdown.isEmpty { markdown += "\n\n" }
-                markdown += PostMarkdown.image(alt: photo.alt, mediaURL: media.url, origin: origin)
+                markdown += image
                 revision = try await client.updateItem(id: created.id, contentMd: markdown, expectedRevision: revision).revision
             }
             await step(.publishing)

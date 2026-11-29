@@ -35,6 +35,8 @@ nonisolated struct StudioMedia: Decodable, Sendable, Equatable {
 
 /// One of a Studio's subscriptions (`listSubscriptions`). Only blyg subscriptions are followed in the app.
 nonisolated struct StudioSubscription: Decodable, Sendable, Equatable {
+    /// What a quoting reply names it by (`createItem` in response mode).
+    var id: String?
     var kind: String
     var origin: String?
     var title: String?
@@ -63,6 +65,32 @@ nonisolated struct ReplyTarget: Sendable, Equatable, Hashable {
         if !excerpt.isEmpty { cited["excerpt"] = excerpt.count > 200 ? String(excerpt.prefix(199)) + "…" : excerpt }
         if let page { cited["url"] = page.absoluteString }
         return ["origin": origin.absoluteString, "id": id, "version": version, "cited": cited]
+    }
+}
+
+/// A passage of the post being replied to, quoted in the reply (spec §10.1's partial transclusion).
+/// Studio writes the quote itself from the copy it holds: `createItem` in response mode, where `subscriptionId`
+/// is the Studio's subscription to the post's blyg, or `ownSubscription` for a post on the replying blyg.
+/// Studio checks the passage against that copy when the draft is made, before anything is public.
+nonisolated struct ReplyQuote: Sendable, Equatable {
+    var subscriptionId: String
+    var passage: String
+    /// Your words above the quote, or below it.
+    var wordsAbove: Bool
+
+    /// Studio's name for its own blyg's posts in response mode (`OWN_SUBSCRIPTION`, Studio 0.65 and 0.75).
+    static let ownSubscription = "~own"
+}
+
+/// The body of a quoting reply: the author's markdown and Studio's quote block, one above the other.
+nonisolated enum QuoteBody {
+    /// A blank line on each side of the quote block, always: a line of the author's directly under the quote
+    /// would be read as part of the passage (lazy continuation, §10.1), and the check against the post would fail.
+    static func join(own: String, quoteBlock: String, wordsAbove: Bool) -> String {
+        let block = quoteBlock.trimmingCharacters(in: .newlines)
+        let own = own.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !own.isEmpty else { return block }
+        return wordsAbove ? own + "\n\n" + block : block + "\n\n" + own
     }
 }
 
@@ -200,6 +228,13 @@ nonisolated struct StudioClient: Sendable {
         try await send(Requests.createItem(api: api, token: token, contentMd: contentMd, kind: kind, stubOf: replyTo?.stubOf()))
     }
 
+    /// A reply draft that quotes `selection` from the post `remoteId`, as Studio's own stub action makes one:
+    /// a thread with `stubOf` set and the quote as its body. Tried on the sandbox with Studio's SDK (2026-11-29).
+    func createResponse(subscriptionId: String, remoteId: String, selection: String) async throws -> StudioItem {
+        try await send(Requests.createResponse(api: api, token: token, subscriptionId: subscriptionId,
+                                               remoteId: remoteId, selection: selection))
+    }
+
     /// Every blyg subscription, following the cursor through each page.
     func listSubscriptions() async throws -> [StudioSubscription] {
         var all: [StudioSubscription] = []
@@ -261,6 +296,11 @@ nonisolated enum Requests {
         var body: [String: Any] = ["mode": "blank", "kind": kind, "contentMd": contentMd]
         if let stubOf { body["stubOf"] = stubOf }
         return json("POST", api.appending(path: "items"), token: token, body)
+    }
+
+    static func createResponse(api: URL, token: String, subscriptionId: String, remoteId: String, selection: String) -> URLRequest {
+        json("POST", api.appending(path: "items"), token: token,
+             ["mode": "response", "source": ["subscriptionId": subscriptionId, "remoteId": remoteId], "selection": selection])
     }
 
     static func listSubscriptions(api: URL, token: String, cursor: String?) -> URLRequest {

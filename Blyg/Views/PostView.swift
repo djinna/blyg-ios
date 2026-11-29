@@ -15,6 +15,15 @@ struct PostView: View {
                     blygTitle: entry.blygTitle, excerpt: entry.excerpt, page: pageURL)
     }
 
+    /// `-quotePassage <words>` with -openReply (DEBUG): the reply opens quoting those words, for screenshots.
+    private static var launchPassage: String? {
+        #if DEBUG
+        LaunchFlags.value(after: LaunchFlags.quotePassage)
+        #else
+        nil
+        #endif
+    }
+
     private var pageURL: URL? { BlygURL.page(for: entry.document, origin: entry.origin) }
 
     /// Names a quoted post from what's already saved; nothing is fetched. A blyg you don't follow is named by its host,
@@ -36,7 +45,12 @@ struct PostView: View {
         .task(id: entry.id) { linked = await model.linkedPosts(for: entry.document, origin: entry.origin) }
         .accessibilityIdentifier("postWebView")
         .background(theme.page.ignoresSafeArea())
-        .sheet(isPresented: $replying) { ComposerView(replyTo: replyTarget) }
+        .sheet(isPresented: $replying) {
+            // The author's own words: a quote baked into the post (§10) is someone else's, so it isn't offered.
+            ComposerView(replyTo: replyTarget,
+                         passageText: HTMLText.textContent(from: HTMLText.withoutTransclusions(entry.document.contentHTML).html),
+                         passage: Self.launchPassage)
+        }
         #if DEBUG
         .task { if LaunchFlags.has(LaunchFlags.openReply) { replying = true } }
         #endif

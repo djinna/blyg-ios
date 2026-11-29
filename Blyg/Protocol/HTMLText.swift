@@ -39,6 +39,54 @@ nonisolated enum HTMLText {
         return lines.filter { !$0.isEmpty }.joined(separator: "\n")
     }
 
+    /// Spec 0.4 §2's "text content", what a quoted passage is checked against (§10.2): script, style and comments
+    /// removed with their contents; a line break at each block tag listed there and at every br and hr; other
+    /// tags stripped; entities decoded; whitespace collapsed and trimmed within each line; empty lines dropped.
+    /// A passage chosen from this text is one Studio can find, unless its copy of the post is older.
+    static func textContent(from html: String) -> String {
+        var runs: [String] = []
+        var run = ""
+        func boundary() {
+            let collapsed = decodeEntities(run).split(whereSeparator: \.isWhitespace).joined(separator: " ")
+            if !collapsed.isEmpty { runs.append(collapsed) }
+            run = ""
+        }
+        var index = html.startIndex
+        while index < html.endIndex {
+            if html[index...].hasPrefix("<!--") {
+                let end = html.range(of: "-->", range: html.index(index, offsetBy: 4)..<html.endIndex)
+                index = end?.upperBound ?? html.endIndex
+                continue
+            }
+            guard html[index] == "<", let close = html[index...].firstIndex(of: ">") else {
+                run.append(html[index])
+                index = html.index(after: index)
+                continue
+            }
+            let tag = html[html.index(after: index)..<close]
+            let name = tagName(tag)
+            index = html.index(after: close)
+            if ["script", "style"].contains(name), !tag.hasPrefix("/") {
+                if let end = html.range(of: "</\(name)", options: .caseInsensitive, range: index..<html.endIndex),
+                   let gt = html[end.upperBound...].firstIndex(of: ">") {
+                    index = html.index(after: gt)
+                } else {
+                    index = html.endIndex
+                }
+                continue
+            }
+            if textContentBoundaries.contains(name) { boundary() }
+        }
+        boundary()
+        return runs.joined(separator: "\n")
+    }
+
+    private static let textContentBoundaries: Set<String> = [
+        "p", "h1", "h2", "h3", "h4", "h5", "h6", "li", "ul", "ol", "dl", "dt", "dd", "blockquote", "pre", "div",
+        "table", "thead", "tbody", "tfoot", "tr", "td", "th", "figure", "figcaption", "section", "article", "aside",
+        "header", "footer", "details", "summary", "br", "hr",
+    ]
+
     /// A thread's own words: its HTML without the other people's writing baked into it as
     /// `blockquote.blyg-transclusion` (§10), plus how many quotes were taken out. Nesting-aware, so a
     /// transclusion that itself contains blockquotes is removed whole. Studio does the same for every
