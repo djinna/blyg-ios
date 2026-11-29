@@ -5,6 +5,7 @@
 ## Versions
 
 ### v0.1, build 13 (on `main`, not uploaded)
+- **A near-miss address gets a suggestion:** when nothing answers at the address typed in Add a blyg (no such host, say), Blyglet looks one domain up. `blyg.example.com` doesn't exist, but there's a blyg at `example.com/blyg/`, so it says so and offers "Add example.com/blyg" (Jenna's question; found on a phone with a real blyg). The lookup is the ordinary resolution of the parent's root, so it also finds the blyg at its root or by a `<link rel="blyg">` on its front page. Nothing is added until you tap.
 - **One way, said plainly:** the subtitle under "Follow what this Studio follows" now says following or unfollowing in Blyglet never changes your Studio (Jenna). The site's "Keep in step" bullet says the same.
 
 ### v0.1, build 12: reading first on a blyg's page, and blogrolls (2026-11-28)
@@ -89,6 +90,12 @@
 - v0.2: OAuth sign-in, edits with revision conflicts, threads and reply stubs, transclusion previews.
 
 ## Decisions
+
+- **A parent domain is offered, never followed on its own (2026-11-29).** Spec 0.4 §12.1 step 5 probes only "the input's scheme+host root", and §12 says the procedure is deterministic, so that any two readers handed one URL reach the same blyg. So resolving `blyg.example.com` to `example.com/blyg/` silently would make Blyglet the one reader that does. Instead, the §12.1 resolution fails as before, with the same list of URLs tried, and Add a blyg then resolves the parent's root as an address of its own (with its own six-fetch bound) and asks.
+  - **Only when nothing answered:** no fetch got an HTTP response (`Resolver.Failure.notFound(answered: false)`). A host that answers, even with 404s, means you reached a real site, so it isn't second-guessed.
+  - **Only in Add a blyg:** the add path is shared with a Studio's list and blogrolls. Those must not follow a guess, and a dead entry there must still count as unreachable and be retried (2026-11-26).
+  - **One label up, three labels or more, no IP addresses.** iOS has no public suffix list, so `example.co.uk` would try `co.uk`. That's left as is: it only happens after a failed lookup, and it's only ever offered.
+  - *Beat:* adding the parent's probes to §12.1 step 5 (a reader that resolves URLs no other reader would, and Studio and blogroll follows going to a host nobody typed); doing nothing (a real blyg missed over a plausible mistyping).
 
 - **A blyg's page is its posts; connecting is a tap further (2026-11-28).** A tester, after following many blygs from a Studio, found that tapping one opened a page that was mostly token steps, and pointed out that a token is an owner credential, the exception rather than the way in. Jenna agreed: Blyglet began as a way to post from the phone, but you own one or two blygs and read many. So a row opens the posts, the details are behind ⓘ, and the connect steps are folded. This replaces the "All posts" row of 2026-11-26: the list it led to is now the page itself. *Beat:* keeping the details page as the way in (what the tester objected to); a separate "mine" toggle on every blyg (more to read on every page, for the one blyg that's yours).
 - **Posting is offered once, without guessing which blyg is yours (2026-11-28).** The first screen has "Connect my blyg" beside "Add a blyg to read", and the feed shows "Have a blyg of your own?" until a blyg is connected or "Not now" is tapped (`connectNudgeDismissed` in UserDefaults; the privacy manifest's reason already covers it). Both ask for your blyg's address and then open its connect steps, so an unconnected blyg is never assumed to be yours. *Beat:* "Is <the first blyg you added> yours?" (assumes the very thing the tester objected to); nothing at all (posting, the app's first purpose, would be hard to find).

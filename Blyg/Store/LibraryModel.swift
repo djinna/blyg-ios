@@ -85,6 +85,12 @@ final class LibraryModel {
     @discardableResult
     func add(_ input: String) async throws -> URL { try await add(input, in: nil) }
 
+    /// After adding `input` failed with `error`: a blyg one domain up to offer instead, if nothing answered at the
+    /// address (`Resolver.nearby`). Only Add a blyg asks; a Studio's list or a blogroll never follows a guess.
+    func nearby(_ input: String, after error: Error) async -> Resolver.Resolved? {
+        await Resolver(fetcher: fetcher).nearby(after: error, for: input)
+    }
+
     /// `forStudio`: a Studio's list asked for this follow, not the person (see `followFromStudio`).
     /// `whenFollowed` runs once the blyg is in the library (or is found there already), before its posts are fetched.
     @discardableResult
@@ -951,7 +957,7 @@ final class LibraryModel {
         case Syncer.Failure.index(let status): return status.map { "Its archive index answered \($0)." } ?? "Couldn't read its archive index."
         case Syncer.Failure.rateLimited: return "It asked us to slow down. Try again later."
         case Resolver.Failure.notAURL: return "That doesn't look like a web address."
-        case Resolver.Failure.notFound(let tried):
+        case Resolver.Failure.notFound(let tried, _):
             let list = tried.map { "• \($0.absoluteString)" }.joined(separator: "\n")
             return "No blyg found there. Tried:\n\(list)"
         default: return error.localizedDescription
