@@ -4,6 +4,9 @@
 
 ## Versions
 
+### v0.1, build 13 (on `main`, not uploaded)
+- **One way, said plainly:** the subtitle under "Follow what this Studio follows" now says following or unfollowing in Blyglet never changes your Studio (Jenna). The site's "Keep in step" bullet says the same.
+
 ### v0.1, build 12: reading first on a blyg's page, and blogrolls (2026-11-28)
 - **A blyg opens on its posts.** In Your blygs, a row now opens the blyg's list of posts (the old "All posts" page). Its details are behind an ⓘ button: address, Studio version, connecting and unfollowing.
 - **Connecting is folded away** behind "Connect it to post from this phone", with "Only for a blyg you own. Reading it needs nothing." under it. The steps and the token field appear when it's tapped.

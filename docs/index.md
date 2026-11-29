@@ -36,7 +36,7 @@ Blyglet is for [Blygger](https://blygger.org) blygs. It does two things, quick p
 - **Read** the blygs you follow, with the posts they quote and link to. Refreshing runs in the background, and posts come in blyg by blyg.
 - **Follow a blogroll:** when a blyg publishes the list of blygs it reads, follow them all from that blyg's page, in one go. No token needed.
 - **Catch up** on the last two weeks: the feed shows up to 200 posts, and tapping a blyg in Your blygs shows all its posts.
-- **Keep in step** with the blygs your Studio follows. One that can't be reached gets two more tries, on later launches.
+- **Keep in step** with the blygs your Studio follows. It's one way: following in Blyglet doesn't add to your Studio. One that can't be reached gets two more tries, on later launches.
 - **Make it yours** with color themes and icons. Try them: tap a sticker at the top.
 
 <p class="apparatus icon-note">Pencil blue is the default, and the only one with dark and tinted versions.</p>

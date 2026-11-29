@@ -38,7 +38,7 @@ struct BlygDetailView: View {
                         Toggle(isOn: keepInStep) {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text("Follow what this Studio follows")
-                                Text("Now, and whenever it follows a new blyg. Unfollowing here never changes your Studio.")
+                                Text("Now, and whenever it follows a new blyg. One way only: following or unfollowing here never changes your Studio.")
                                     .font(.footnote).foregroundStyle(.secondary)
                             }
                         }

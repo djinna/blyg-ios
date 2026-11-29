@@ -14,6 +14,6 @@ Ideas not yet planned, newest first. When one is built, it moves to `BUILD.md` (
 
 **Still open, smallest first:**
 2. **Studio to Blyglet, with removals:** unfollow in the app when a blyg leaves Studio's list. Medium: the app must remember which blygs came from Studio, so it never drops one you added only in the app.
-3. **Both ways:** following in Blyglet also subscribes in Studio. Medium to large: it writes to your blyg, so it needs a token with permission to manage subscriptions (unknown which permission that is; today's tokens have read, draft and publish). It also needs a rule for conflicts, and a clear setting, since it changes your blyg.
+3. **Both ways:** following in Blyglet also subscribes in Studio. Medium to large: it writes to your blyg, so it needs a token with Studio's `owner:manage` permission (checked in Studio's `openapi.json` on 2026-11-28: adding a subscription is `POST /subscriptions`, a two-step propose-then-confirm; today's tokens have read, draft and publish). Asking for more than posting needs is the step-up a tester warned about, so make it an opt-in switch on a connected blyg that asks for a manage token only when turned on. It also needs a rule for conflicts, and a clear setting, since it changes your blyg.
 
 **Fit:** Blyglet is posting first; reading comes second. Options 2 and 3 make Blyglet a reader that manages your blyg, which is a bigger step. Decide after the hackathon.
