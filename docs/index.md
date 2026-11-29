@@ -35,7 +35,7 @@ Blyglet is for [Blygger](https://blygger.org) blygs. It does two things, quick p
 - **Reply** to any blyg post, from whichever of your blygs you choose.
 - **Read** the blygs you follow, with the posts they quote and link to. Refreshing runs in the background, and posts come in blyg by blyg.
 - **Follow a blogroll:** when a blyg publishes the list of blygs it reads, follow them all from that blyg's page, in one go. No token needed.
-- **Catch up** on the last two weeks: the feed shows up to 200 posts, and older ones are under **All posts** on each blyg's page.
+- **Catch up** on the last two weeks: the feed shows up to 200 posts, and tapping a blyg in Your blygs shows all its posts.
 - **Keep in step** with the blygs your Studio follows. One that can't be reached gets two more tries, on later launches.
 - **Make it yours** with color themes and icons. Try them: tap a sticker at the top.
 
@@ -46,7 +46,7 @@ Blyglet does quick posts and replies. For editing, threads with quotes, pins and
 ## What you need
 
 - **To read:** nothing. Add any blyg by its address; Blyglet reads its public files.
-- **To post:** a blyg run on [Blygger Studio](https://github.com/blygger/blygger-studio), at an https address. In its Studio, go to **More → Client access**, create a **REST API** token with the read, draft and publish permissions, and paste it into Blyglet: tap **Connect my blyg**, or open your blyg's page and tap ⓘ. The token stays in your phone's Keychain and goes only to your blyg, never in the clear. Tokens last 30 days.
+- **To post:** a blyg run on [Blygger Studio](https://github.com/blygger/blygger-studio), at an https address. In its Studio, go to **More → Client access**, create a **REST API** token with the read, draft and publish permissions, and paste it into Blyglet: tap **Connect my blyg**, or open your blyg's page from Your blygs and tap ⓘ. The token stays in your phone's Keychain and goes only to your blyg, never in the clear. Tokens last 30 days.
 
 Blyglet collects nothing about you and runs no servers. See the [privacy policy](privacy.html).
 
