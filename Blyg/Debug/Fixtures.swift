@@ -30,7 +30,20 @@ nonisolated enum Fixtures {
     static let manifest = """
     {"blyg":"0.4","level":2,"generator":"sample-client/1.0","site":" https://sample.example/","title":"Sample Notes",\
     "author":{"name":"Sam Sample","bio":"A fictional blyg for tests.","links":[]},"feed":"feed.xml",\
-    "items":"items/index.json","updated":"2026-11-19T10:00:00Z","webmention":"webmention"}
+    "items":"items/index.json","updated":"2026-11-19T10:00:00Z","webmention":"webmention","blogroll":"blogroll.opml"}
+    """
+
+    /// Sample Notes' blogroll (§11): the second fixture blyg, listed twice (once in a folder), the blyg itself,
+    /// and a plain RSS feed on a host nobody answers for.
+    static let blogroll = """
+    <?xml version="1.0" encoding="UTF-8"?>
+    <opml version="2.0"><head><title>Sample Notes — blogroll</title></head><body>
+    <outline type="rss" text="Elsewhere Journal" title="Elsewhere Journal" xmlUrl="https://elsewhere.example/blyg/feed.xml" htmlUrl="https://elsewhere.example/blyg/"/>
+    <outline type="rss" text="Sample Notes" xmlUrl="https://sample.example/feed.xml" htmlUrl="https://sample.example/"/>
+    <outline text="Friends"><outline type="rss" text="Elsewhere again" xmlUrl="https://elsewhere.example/blyg/feed.xml"/>
+    <outline type="rss" text="A plain feed" xmlUrl="https://plain.example/feed" htmlUrl="https://plain.example/feed"/></outline>
+    <outline text="No feed here"/>
+    </body></opml>
     """
 
     static let index = """
@@ -114,6 +127,7 @@ nonisolated enum Fixtures {
         "https://elsewhere.example/blyg/items/index.json": Response(status: 200, contentType: "application/json", body: elsewhereIndex),
         "https://elsewhere.example/blyg/items/\(elsewherePost).json": Response(status: 200, contentType: "application/json", body: elsewhereDocument),
         "https://sample.example/blyg.json": Response(status: 200, contentType: "application/json", body: manifest),
+        "https://sample.example/blogroll.opml": Response(status: 200, contentType: "text/x-opml", body: blogroll),
         "https://sample.example/feed.xml": Response(status: 200, contentType: "application/rss+xml", body: feed),
         "https://sample.example/items/index.json": Response(status: 200, contentType: "application/json", body: index),
         "https://sample.example/items/\(fragmentEdited).json": Response(status: 200, contentType: "application/json", body: fragmentEditedDocument),

@@ -6,6 +6,8 @@ enum Route: Hashable {
     case blyg(URL)
     /// Every saved post of one blyg.
     case blygPosts(URL)
+    /// A blyg's own page with its connect steps open: the way in for someone connecting their own blyg.
+    case connect(URL)
     case settings
 }
 
@@ -15,16 +17,20 @@ struct RootView: View {
     @State private var wasInBackground = false
     @State private var path: [Route] = []
     @State private var showingAdd = false
+    /// Adding the person's own blyg, to connect it next.
+    @State private var addingMine = false
+    @State private var connectNext: URL?
     @State private var showingComposer = false
 
     var body: some View {
         NavigationStack(path: $path) {
-            TimelineScreen(showingAdd: $showingAdd, showingComposer: $showingComposer)
+            TimelineScreen(showingAdd: $showingAdd, addingMine: $addingMine, showingComposer: $showingComposer)
                 .navigationDestination(for: Route.self) { route in
                     switch route {
                     case .post(let entry): PostView(entry: entry)
                     case .blygs: BlygsView(showingAdd: $showingAdd)
                     case .blyg(let origin): BlygDetailView(origin: origin)
+                    case .connect(let origin): BlygDetailView(origin: origin, startConnecting: true)
                     case .blygPosts(let origin): BlygPostsView(origin: origin)
                     case .settings: SettingsView()
                     }
@@ -38,6 +44,12 @@ struct RootView: View {
         })
         .sheet(isPresented: $showingAdd) {
             AddBlygView()
+        }
+        .sheet(isPresented: $addingMine, onDismiss: {
+            if let origin = connectNext { path.append(.connect(origin)) }
+            connectNext = nil
+        }) {
+            AddBlygView(mine: true) { connectNext = $0 }
         }
         .sheet(isPresented: $showingComposer) {
             ComposerView()
@@ -61,7 +73,9 @@ struct RootView: View {
 
     private func launch() async {
         #if DEBUG
+        if LaunchFlags.has(LaunchFlags.resetConnectNudge) { UserDefaults.standard.removeObject(forKey: "connectNudgeDismissed") }
         if LaunchFlags.has(LaunchFlags.openAdd) { showingAdd = true }
+        if LaunchFlags.has(LaunchFlags.openAddMine) { addingMine = true }
         if let seed = LaunchFlags.value(after: LaunchFlags.seedBlyg) {
             if let origin = try? await model.add(seed), let token = LaunchFlags.value(after: LaunchFlags.connectToken) {
                 try? await model.connect(origin, token: token)
@@ -78,9 +92,11 @@ struct RootView: View {
         }
         if LaunchFlags.has(LaunchFlags.openBlygs) { path = [.blygs] }
         if LaunchFlags.has(LaunchFlags.openSettings) { path = [.blygs, .settings] }
-        if LaunchFlags.has(LaunchFlags.openBlyg), let first = model.library.blygs.first { path = [.blygs, .blyg(first.origin)] }
+        if LaunchFlags.has(LaunchFlags.openBlyg), let first = model.library.blygs.first {
+            path = [.blygs, .blygPosts(first.origin), .blyg(first.origin)]
+        }
         if LaunchFlags.has(LaunchFlags.openBlygPosts), let first = model.library.blygs.first {
-            path = [.blygs, .blyg(first.origin), .blygPosts(first.origin)]
+            path = [.blygs, .blygPosts(first.origin)]
         }
         #endif
         await model.refreshAtLaunch() // also the one retry, per launch, of blygs a Studio follows that couldn't be reached

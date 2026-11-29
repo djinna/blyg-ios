@@ -19,11 +19,15 @@ nonisolated struct Manifest: Codable, Sendable, Hashable {
     /// RFC 6570 level-1 templates for item and pinned-version documents (§6.1).
     var item: String?
     var pin: String?
+    /// The publisher's curated blogroll, an OPML file (§11): origin-relative, and present only when it lists anyone.
+    var blogroll: String?
 
     init(blyg: String, title: String? = nil, updated: String? = nil, site: String? = nil, generator: String? = nil,
-         author: Author? = nil, feed: String? = nil, items: String? = nil, item: String? = nil, pin: String? = nil) {
+         author: Author? = nil, feed: String? = nil, items: String? = nil, item: String? = nil, pin: String? = nil,
+         blogroll: String? = nil) {
         self.blyg = blyg; self.title = title; self.updated = updated; self.site = site; self.generator = generator
         self.author = author; self.feed = feed; self.items = items; self.item = item; self.pin = pin
+        self.blogroll = blogroll
     }
 
     init(from decoder: Decoder) throws {
@@ -39,6 +43,7 @@ nonisolated struct Manifest: Codable, Sendable, Hashable {
         items = c.lenient(String.self, .items)
         item = c.lenient(String.self, .item)
         pin = c.lenient(String.self, .pin)
+        blogroll = c.lenient(String.self, .blogroll)
     }
 }
 

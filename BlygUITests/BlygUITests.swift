@@ -40,15 +40,21 @@ final class BlygUITests: XCTestCase {
         app.navigationBars.buttons.element(boundBy: 0).tap()
         XCTAssertFalse(app.buttons["composeButton"].exists, "no composer before connecting")
         app.buttons["blygsButton"].tap()
+        // A blyg opens on its posts; connecting is in its details, folded away (most blygs you follow aren't yours).
         app.buttons["blygRow"].firstMatch.tap()
+        XCTAssertTrue(app.buttons.matching(identifier: "blygPostRow").firstMatch.waitForExistence(timeout: 5), "a blyg opens on its posts")
+        app.buttons["blygInfoButton"].tap()
+        let startConnect = app.buttons["startConnectButton"]
+        XCTAssertTrue(startConnect.waitForExistence(timeout: 5))
+        XCTAssertFalse(app.secureTextFields["tokenField"].exists, "no token field until asked for")
+        startConnect.tap()
         let tokenField = app.secureTextFields["tokenField"]
         XCTAssertTrue(tokenField.waitForExistence(timeout: 5))
         tokenField.tap()
         tokenField.typeText("fixture-token")
         app.buttons["connectButton"].tap()
         XCTAssertTrue(app.buttons["disconnectButton"].waitForExistence(timeout: 10), "a good token should connect")
-        app.navigationBars.buttons.element(boundBy: 0).tap()
-        app.navigationBars.buttons.element(boundBy: 0).tap()
+        for _ in 1...3 { app.navigationBars.buttons.element(boundBy: 0).tap() } // details, posts, Your blygs
 
         let compose = app.buttons["composeButton"]
         XCTAssertTrue(compose.waitForExistence(timeout: 5), "connected: the composer is offered")
@@ -82,9 +88,6 @@ final class BlygUITests: XCTestCase {
         XCTAssertTrue(row.waitForExistence(timeout: 5))
         XCTAssertTrue(row.label.contains("3 posts"), "the count is of every saved post: \(row.label)")
         row.tap()
-        let all = app.buttons["allPostsRow"]
-        XCTAssertTrue(all.waitForExistence(timeout: 5))
-        all.tap()
         let posts = app.buttons.matching(identifier: "blygPostRow")
         XCTAssertTrue(posts.firstMatch.waitForExistence(timeout: 5), "the blyg's own page lists its posts")
         XCTAssertEqual(posts.count, 3)
@@ -100,6 +103,46 @@ final class BlygUITests: XCTestCase {
         app.launch()
         let following = app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "Following 2 blygs")).firstMatch
         XCTAssertTrue(following.waitForExistence(timeout: 15), "the launch refresh should have followed the waiting blyg")
+    }
+
+    /// A blyg that publishes a blogroll (§11) offers to follow it, with no token. The fixture blogroll lists the second
+    /// fixture blyg (twice), the blyg itself and a plain feed nobody answers for.
+    @MainActor
+    func testFollowingABlygsBlogroll() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["-useFixtures", "-inMemoryLibrary", "-seedBlyg", "sample.example", "-openBlygPosts"]
+        app.launch()
+        let button = app.buttons["blogrollButton"]
+        XCTAssertTrue(button.waitForExistence(timeout: 10), "the blyg's page offers its blogroll")
+        button.tap()
+        let confirm = app.buttons["Follow 2 blygs"].firstMatch
+        XCTAssertTrue(confirm.waitForExistence(timeout: 5), "it asks first, counting the new ones:\n\(app.debugDescription)")
+        confirm.tap()
+        let note = app.staticTexts["blogrollNote"]
+        let done = NSPredicate(format: "label CONTAINS %@", "Followed 1 blyg.")
+        XCTAssertTrue(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: done, object: note)], timeout: 15) == .completed,
+                      "it says what it followed: \(note.label)")
+        XCTAssertTrue(note.label.contains("plain.example"), "and what it couldn't: \(note.label)")
+    }
+
+    /// Before any blyg is connected, the feed offers once to connect your own; "Not now" puts it away for good.
+    /// "Connect my blyg" asks for your blyg's address, then opens its connect steps.
+    @MainActor
+    func testTheFeedOffersToConnectYourOwnBlyg() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["-useFixtures", "-inMemoryLibrary", "-seedBlyg", "sample.example", "-resetConnectNudge"]
+        app.launch()
+        let connect = app.buttons["nudgeConnectButton"]
+        XCTAssertTrue(connect.waitForExistence(timeout: 10), "the feed offers to connect your own blyg")
+        connect.tap()
+        let field = app.textFields["blygAddressField"]
+        XCTAssertTrue(field.waitForExistence(timeout: 5))
+        field.typeText("sample.example")
+        app.buttons["confirmAddButton"].tap()
+        XCTAssertTrue(app.secureTextFields["tokenField"].waitForExistence(timeout: 10), "it goes straight to the connect steps")
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+        app.buttons["nudgeDismissButton"].tap()
+        XCTAssertFalse(app.buttons["nudgeConnectButton"].waitForExistence(timeout: 2), "Not now puts it away")
     }
 
     /// Jenna, build 3: one tap switched the look, then further taps did nothing.

@@ -4,7 +4,10 @@ struct TimelineScreen: View {
     @Environment(LibraryModel.self) private var model
     @Environment(\.theme) private var theme
     @Binding var showingAdd: Bool
+    @Binding var addingMine: Bool
     @Binding var showingComposer: Bool
+    /// "Have a blyg of your own?" in the feed, until a blyg is connected or the person says not now.
+    @AppStorage("connectNudgeDismissed") private var nudgeDismissed = false
 
     var body: some View {
         content
@@ -45,11 +48,13 @@ struct TimelineScreen: View {
             ScrollingIfNeeded { ContentUnavailableView {
                 Label("No blygs yet", systemImage: "text.quote")
             } description: {
-                Text("Add a blyg by its address to read it here. Blygs are public, so there's no account to make.")
+                Text("Read the blygs you follow, and post to your own from your phone. Blygs are public, so reading needs no account.")
             } actions: {
-                Button("Add a blyg") { showingAdd = true }
+                Button { showingAdd = true } label: { Text("Add a blyg to read").foregroundStyle(theme.onPencil) }
                     .buttonStyle(.borderedProminent)
                     .accessibilityIdentifier("emptyAddBlygButton")
+                Button("Connect my own blyg") { addingMine = true }
+                    .accessibilityIdentifier("emptyConnectMineButton")
             } }
         } else if !showsFeed {
             if model.isRefreshingAny {
@@ -66,6 +71,7 @@ struct TimelineScreen: View {
         } else {
             List {
                 masthead
+                if model.postingBlygs.isEmpty && !nudgeDismissed { connectNudge }
                 if model.loadProblem != nil {
                     notice("Your saved copy couldn't be read, so Blyglet loaded its backup.", systemImage: "exclamationmark.triangle")
                 }
@@ -115,6 +121,30 @@ struct TimelineScreen: View {
         .listRowSeparator(.hidden)
         .listRowBackground(theme.page)
         .listRowInsets(EdgeInsets(top: 0, leading: 24, bottom: 12, trailing: 16))
+    }
+
+    /// Posting is what Blyglet began as, so it's offered once, gently, without guessing which blyg is yours:
+    /// most you follow won't be.
+    private var connectNudge: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Have a blyg of your own? Connect it to post from your phone.")
+                .font(theme.apparatus)
+                .foregroundStyle(theme.soft)
+            HStack(spacing: 20) {
+                Button("Connect my blyg") { addingMine = true }
+                    .accessibilityIdentifier("nudgeConnectButton")
+                Button("Not now") { nudgeDismissed = true }
+                    .foregroundStyle(theme.soft)
+                    .accessibilityIdentifier("nudgeDismissButton")
+            }
+            .buttonStyle(.borderless)
+            .font(theme.apparatus.weight(.semibold))
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("connectNudge")
+        .listRowBackground(theme.page)
+        .listRowSeparatorTint(theme.rule)
+        .listRowInsets(EdgeInsets(top: 10, leading: 24, bottom: 12, trailing: 16))
     }
 
     /// The feed has an end: a line saying so and how far back it goes, then where the older posts are.

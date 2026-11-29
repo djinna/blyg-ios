@@ -1,6 +1,9 @@
 import SwiftUI
 
+/// Adds a blyg to read. With `mine`, it's the person's own blyg, and `added` hands it on to be connected.
 struct AddBlygView: View {
+    var mine = false
+    var added: (URL) -> Void = { _ in }
     @Environment(LibraryModel.self) private var model
     @Environment(\.dismiss) private var dismiss
     @State private var address = ""
@@ -24,7 +27,8 @@ struct AddBlygView: View {
                 } header: {
                     Text("Address")
                 } footer: {
-                    Text("A blyg's address, a link to one of its posts, or its feed.")
+                    Text(mine ? "Your blyg's address. Next, you'll paste a token from its Studio so this phone can post to it."
+                              : "A blyg's address, a link to one of its posts, or its feed. Reading needs no account.")
                 }
                 if let error {
                     Section {
@@ -35,7 +39,7 @@ struct AddBlygView: View {
                     }
                 }
             }
-            .navigationTitle("Add a blyg")
+            .navigationTitle(mine ? "Your blyg" : "Add a blyg")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -62,7 +66,7 @@ struct AddBlygView: View {
         error = nil
         Task {
             do {
-                try await model.add(address)
+                added(try await model.add(address))
                 dismiss()
             } catch {
                 self.error = LibraryModel.describe(error)

@@ -1,12 +1,17 @@
 import SwiftUI
 
-/// One blyg: where it lives, and, if it's yours, connecting this phone so it can post.
+/// One blyg's details: where it lives, and, if it's yours, connecting this phone so it can post.
+/// Its posts are the page before this one (`BlygPostsView`). The connect steps stay folded away until asked for:
+/// most blygs you follow aren't yours.
 struct BlygDetailView: View {
     @Environment(LibraryModel.self) private var model
     @Environment(\.theme) private var theme
     @Environment(\.dismiss) private var dismiss
     let origin: URL
+    /// Opened to connect the person's own blyg: the steps start unfolded.
+    var startConnecting = false
 
+    @State private var connecting = false
     @State private var token = ""
     @State private var busy = false
     @State private var error: String?
@@ -24,15 +29,6 @@ struct BlygDetailView: View {
                     if let generator = blyg.manifest.generator {
                         LabeledContent("Published with", value: generator)
                     }
-                }
-
-                Section {
-                    NavigationLink(value: Route.blygPosts(origin)) {
-                        LabeledContent("All posts", value: "\(blyg.postCount)")
-                    }
-                    .accessibilityIdentifier("allPostsRow")
-                } footer: {
-                    Text("The main feed shows the last \(FeedWindow.days) days. Everything saved from this blyg is here.")
                 }
 
                 Section {
@@ -59,6 +55,9 @@ struct BlygDetailView: View {
                         Link("Open Studio", destination: origin.appending(path: "studio"))
                         Button("Disconnect", role: .destructive) { model.disconnect(origin) }
                             .accessibilityIdentifier("disconnectButton")
+                    } else if !connecting && !startConnecting {
+                        Button("Connect it to post from this phone") { connecting = true }
+                            .accessibilityIdentifier("startConnectButton")
                     } else {
                         connectSteps
                         SecureField("Paste the token", text: $token)
@@ -90,7 +89,11 @@ struct BlygDetailView: View {
                 } header: {
                     Text("Is this your blyg?")
                 } footer: {
-                    Text("The token stays in this phone's Keychain. It's sent only to \(origin.host() ?? "this blyg").")
+                    if model.isConnected(origin) || connecting || startConnecting {
+                        Text("The token stays in this phone's Keychain. It's sent only to \(origin.host() ?? "this blyg").")
+                    } else {
+                        Text("Only for a blyg you own. Reading it needs nothing.")
+                    }
                 }
 
                 Section {

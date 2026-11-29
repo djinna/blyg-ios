@@ -34,6 +34,11 @@ nonisolated enum LaunchFlags {
     /// `-feedNow <ISO 8601 date>`, with -useFixtures: the moment the main feed's window is measured from.
     static let feedNow = "-feedNow"
 
+    /// Open the sheet for adding your own blyg, to connect it.
+    static let openAddMine = "-openAddMine"
+    /// Bring back the feed's "Have a blyg of your own?" note, if it was put away on this simulator before.
+    static let resetConnectNudge = "-resetConnectNudge"
+
     static func value(after flag: String) -> String? {
         let args = ProcessInfo.processInfo.arguments
         guard let i = args.firstIndex(of: flag), i + 1 < args.count else { return nil }

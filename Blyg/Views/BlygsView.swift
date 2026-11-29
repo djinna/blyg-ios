@@ -1,6 +1,8 @@
 import SwiftUI
 
-/// The blygs you follow. Unfollowing deletes the saved copy of that blyg from this phone, nothing else.
+/// The blygs you follow. A row opens that blyg's posts; its details, and connecting it to post, are a tap further
+/// (tester request, build 11: most blygs you follow aren't yours, so a token is the exception, not the way in).
+/// Unfollowing deletes the saved copy of that blyg from this phone, nothing else.
 struct BlygsView: View {
     @Environment(LibraryModel.self) private var model
     @Binding var showingAdd: Bool
@@ -9,7 +11,7 @@ struct BlygsView: View {
         List {
             Section {
             ForEach(model.library.blygs) { blyg in
-                NavigationLink(value: Route.blyg(blyg.origin)) {
+                NavigationLink(value: Route.blygPosts(blyg.origin)) {
                 VStack(alignment: .leading, spacing: 4) {
                     HStack {
                         Text(blyg.title).font(.headline)

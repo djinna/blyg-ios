@@ -42,6 +42,9 @@ final class LibraryModel {
     /// to another process, and views ask on every redraw: once per blyg during a refresh. Only this model
     /// saves or removes tokens (the Share extension just reads them), so it can't go stale while the app runs.
     private var tokenHolders: Set<URL> = []
+    /// Blogrolls being followed (`followBlogroll`), and the blygs unfollowed meanwhile, which they skip.
+    @ObservationIgnored private var blogrollsUnderWay = 0
+    @ObservationIgnored private var unfollowedDuringBlogroll: Set<URL> = []
 
     /// `buildTimeline` is `Library.timeline()` in the app; tests pass their own to count and hold rebuilds,
     /// and their own `timelinePace` so they needn't depend on half a second passing or not.
@@ -131,6 +134,7 @@ final class LibraryModel {
         // A Studio's list may be asking after this very blyg right now: its answer mustn't follow it again.
         // (Or it may be further down a list being worked through, its turn still to come.)
         if studioListsUnderWay > 0 || !followsUnderWay.isEmpty { unfollowedDuringStudioFollow.insert(origin) }
+        if blogrollsUnderWay > 0 { unfollowedDuringBlogroll.insert(origin) }
         // The same rows a rebuild would leave, without rescanning every post on the main actor: taken out in
         // place, and a blyg with no posts showing changes nothing, so views aren't told and no row is copied.
         let shown = rows.count
@@ -543,6 +547,75 @@ final class LibraryModel {
         library.blygs[index].studioFollows = nil
         library.blygs[index].pendingFollows = nil
         save()
+    }
+
+    // MARK: Blogrolls
+
+    /// A blogroll, read and sorted before anything is followed, so the person can be asked first.
+    struct BlogrollPlan: Equatable {
+        /// The entries to try, in the blogroll's order: not this blyg itself, nor one followed already.
+        var toFollow: [Blogroll.Entry] = []
+        var alreadyFollowing = 0
+    }
+
+    /// What following a blogroll did, for the person to read.
+    struct BlogrollResult: Equatable {
+        var added = 0
+        var alreadyFollowing = 0
+        /// Plain RSS feeds, and blygs that couldn't be reached, by host.
+        var notFollowed: [String] = []
+    }
+
+    enum BlogrollFailure: Error, Equatable {
+        case none
+        case unreadable(status: Int?)
+    }
+
+    /// Fetches and reads the blyg's blogroll (§11). Nothing is followed yet.
+    func blogrollPlan(of origin: URL) async throws -> BlogrollPlan {
+        guard let blyg = blyg(origin), let url = Blogroll.url(of: blyg.manifest, origin: origin) else { throw BlogrollFailure.none }
+        let fetched: FetchResult
+        do { fetched = try await fetcher.get(url) } catch { throw BlogrollFailure.unreadable(status: nil) }
+        guard fetched.isOK else { throw BlogrollFailure.unreadable(status: fetched.status) }
+        let entries = await Self.readBlogroll(fetched.data)
+        let followed = Set(library.blygs.map(\.origin))
+        var plan = BlogrollPlan()
+        for entry in entries {
+            // Checked by the addresses it's listed under, without fetching anything. One listed some other way
+            // (a feed kept apart from its blyg) is caught when it resolves.
+            let likely = entry.likelyOrigins
+            if likely.contains(origin) { continue }
+            if !likely.isDisjoint(with: followed) { plan.alreadyFollowing += 1 } else { plan.toFollow.append(entry) }
+        }
+        return plan
+    }
+
+    @concurrent nonisolated private static func readBlogroll(_ data: Data) async -> [Blogroll.Entry] { Blogroll.entries(in: data) }
+
+    /// Follows the blygs a blogroll lists, one at a time, as if each had been added by hand. Once, and add-only:
+    /// nothing about the blogroll is remembered, and later changes to it aren't followed. Plain RSS feeds are
+    /// left out, since this app reads blygs. A blyg unfollowed while this runs isn't followed again by it.
+    func followBlogroll(_ plan: BlogrollPlan, of origin: URL, progress: (Int, Int) -> Void = { _, _ in }) async -> BlogrollResult {
+        var result = BlogrollResult(alreadyFollowing: plan.alreadyFollowing)
+        blogrollsUnderWay += 1
+        defer {
+            blogrollsUnderWay -= 1
+            if blogrollsUnderWay == 0 { unfollowedDuringBlogroll = [] }
+        }
+        for (index, entry) in plan.toFollow.enumerated() {
+            progress(index, plan.toFollow.count)
+            if !entry.likelyOrigins.isDisjoint(with: unfollowedDuringBlogroll) { continue }
+            let before = Set(library.blygs.map(\.origin))
+            do {
+                let followed = try await add(entry.feed.absoluteString)
+                if followed == origin || unfollowedDuringBlogroll.contains(followed) { continue }
+                if before.contains(followed) { result.alreadyFollowing += 1 } else { result.added += 1 }
+            } catch {
+                result.notFollowed.append(entry.feed.host() ?? entry.feed.absoluteString)
+            }
+        }
+        progress(plan.toFollow.count, plan.toFollow.count)
+        return result
     }
 
     /// What following a Studio's subscriptions did, for the person to read.
