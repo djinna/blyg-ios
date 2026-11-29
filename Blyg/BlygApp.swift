@@ -4,6 +4,8 @@ import SwiftUI
 struct BlygApp: App {
     @State private var model = BlygApp.makeModel()
 
+    init() { BundledFonts.register() }
+
     var body: some Scene {
         WindowGroup {
             ThemedRoot()

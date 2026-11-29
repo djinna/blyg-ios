@@ -180,6 +180,7 @@ struct PostWebView: UIViewRepresentable {
         config.websiteDataStore = .nonPersistent()
         config.dataDetectorTypes = []
         config.allowsInlineMediaPlayback = true
+        config.setURLSchemeHandler(BundledFontSchemeHandler(), forURLScheme: BundledFonts.scheme)
         let view = WKWebView(frame: .zero, configuration: config)
         view.navigationDelegate = context.coordinator
         view.isOpaque = false

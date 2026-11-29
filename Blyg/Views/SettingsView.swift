@@ -40,7 +40,7 @@ struct SettingsView: View {
             } header: {
                 Text("Appearance")
             } footer: {
-                Text("The same layout either way; this changes the type. The share sheet always uses the System look.")
+                Text("The same layout in every look; this changes the type. System also keeps iPhone's own colors. The share sheet always uses the System look.")
             }
 
             Section {
@@ -66,7 +66,7 @@ struct SettingsView: View {
             } header: {
                 Text("Color")
             } footer: {
-                Text(appearance == .studio
+                Text(appearance.usesThemeColors
                      ? "Colors for pages, text and links."
                      : "The System look keeps iPhone's colors and takes only the link color from here.")
             }

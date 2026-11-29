@@ -216,6 +216,29 @@ struct ThemeTests {
         #expect(Theme(appearance: .system).css.contains("--pencil: #0a66d6")) // the default keeps iOS's blue
     }
 
+    /// Each look's face is in the app and loads, with a true italic and bold (not slanted or smeared by iOS),
+    /// and the post page gets the same files.
+    @Test(arguments: Appearance.allCases)
+    func everyLooksFaceIsInTheApp(_ look: Appearance) throws {
+        guard let name = look.proseFontName else { return }
+        let font = try #require(UIFont(name: name, size: 17), "\(name) isn't registered")
+        let italic = try #require(font.fontDescriptor.withSymbolicTraits(.traitItalic))
+        #expect(UIFont(descriptor: italic, size: 17).fontName.localizedCaseInsensitiveContains("italic"), "\(look) italic")
+        let bold = try #require(font.fontDescriptor.withSymbolicTraits(.traitBold))
+        #expect(UIFont(descriptor: bold, size: 17).fontName.localizedCaseInsensitiveContains("bold"), "\(look) bold")
+        for face in BundledFonts.faces(for: look) {
+            #expect(Bundle.main.url(forResource: face.file, withExtension: nil) != nil, "\(face.file) not in the app")
+            #expect(Theme(appearance: look).css.contains("\(BundledFonts.scheme):///\(face.file)"))
+        }
+    }
+
+    @Test func aBundledFaceTakesTheColorTheme() {
+        let css = Theme(appearance: .geist, colors: .moss).css
+        #expect(css.contains("font-family: \"Blyglet Prose\", -apple-system, sans-serif; line-height: 1.5"))
+        #expect(css.contains("--pencil: #3a6b3f"))
+        #expect(Theme(appearance: .plexSerif).css.contains("\"Blyglet Prose\", Georgia, serif; line-height: 1.65"))
+    }
+
     /// Every alternate icon the picker offers is in the built app's Info.plist (the asset catalog puts it there).
     @Test func everyIconChoiceIsInTheApp() throws {
         let icons = try #require(Bundle.main.object(forInfoDictionaryKey: "CFBundleIcons") as? [String: Any])

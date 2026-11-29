@@ -46,8 +46,8 @@ struct PassagePickerView: View {
     /// The composer's prose face, scaled with Dynamic Type.
     static func font(_ appearance: Appearance) -> UIFont {
         let body = UIFont.preferredFont(forTextStyle: .body)
-        guard appearance == .studio, let serif = UIFont(name: "Iowan Old Style", size: 17) else { return body }
-        return UIFontMetrics(forTextStyle: .body).scaledFont(for: serif)
+        guard let name = appearance.proseFontName, let face = UIFont(name: name, size: 17) else { return body }
+        return UIFontMetrics(forTextStyle: .body).scaledFont(for: face)
     }
 }
 

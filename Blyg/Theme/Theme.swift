@@ -1,22 +1,52 @@
 import SwiftUI
 import UIKit
 
-/// The app's two looks. Same layout; only type and color change.
+/// The app's looks. Same layout; only type and color change.
 /// Studio follows Blygger Studio's own stylesheet (studio 0.65.0 `style.css`): serif prose, a small sans
 /// "apparatus" for metadata, and an editor's blue pencil for every editorial mark. System is San Francisco
-/// and iOS's own colors, and the default since build 13 (Jenna, 2026-11-29). Chosen in Settings → Appearance;
-/// stored as `appearance` in UserDefaults.
+/// and iOS's own colors, and the default since build 13 (Jenna, 2026-11-29). The three bundled faces
+/// (Plex Sans, Geist, Plex Serif; OFL, in `Blyg/Fonts`, the same as blyglet.com's switcher)
+/// are Studio with another face for posts: they take the color theme too. Chosen in Settings → Appearance;
+/// stored as `appearance` in UserDefaults. A value this build doesn't know falls back to the default.
 nonisolated enum Appearance: String, CaseIterable, Identifiable, Sendable {
-    case system, studio // the default first in Settings
+    case system, studio, plexSans, geist, plexSerif // the default first in Settings
 
     static let defaultValue: Appearance = .system
 
     var id: String { rawValue }
-    var title: String { self == .studio ? "Studio" : "System" }
+    var title: String {
+        switch self {
+        case .system: "System"
+        case .studio: "Studio"
+        case .plexSans: "Plex Sans"
+        case .geist: "Geist"
+        case .plexSerif: "Plex Serif"
+        }
+    }
     var summary: String {
-        self == .studio
-            ? "Blygger Studio's look: a serif for posts, blue for links and marks."
-            : "iPhone's own look: San Francisco and system colors."
+        switch self {
+        case .system: "iPhone's own look: San Francisco and system colors."
+        case .studio: "Blygger Studio's look: Iowan Old Style for posts, in your color theme."
+        case .plexSans: "IBM Plex Sans for posts, in your color theme."
+        case .geist: "Geist for posts, in your color theme."
+        case .plexSerif: "IBM Plex Serif for posts, in your color theme."
+        }
+    }
+
+    /// Every look but System takes all its colors from the color theme.
+    var usesThemeColors: Bool { self != .system }
+    var isSerif: Bool { [.studio, .plexSerif].contains(self) }
+
+    /// The face for posts, by a name UIFont knows; nil for San Francisco. Iowan Old Style ships with iOS;
+    /// the others are registered at launch (`BundledFonts`).
+    var proseFontName: String? {
+        switch self {
+        case .system: nil
+        case .studio: "Iowan Old Style"
+        case .plexSans: "IBMPlexSans-Regular"
+        case .geist: "Geist-Regular"
+        case .plexSerif: "IBMPlexSerif-Regular"
+        }
     }
 
     static let storageKey = "appearance"
@@ -93,20 +123,17 @@ nonisolated struct Theme: Sendable {
 
     // MARK: Type
 
-    /// Post text: Studio's serif (Iowan Old Style ships with iOS), or San Francisco. Scales with Dynamic Type.
+    /// Post text in the look's face, or San Francisco. Scales with Dynamic Type.
     func prose(_ style: Font.TextStyle = .body) -> Font {
-        switch appearance {
-        case .studio: .custom("Iowan Old Style", size: Self.size(style), relativeTo: style)
-        case .system: .system(style)
-        }
+        guard let name = appearance.proseFontName else { return .system(style) }
+        return .custom(name, size: Self.size(style), relativeTo: style)
     }
 
-    /// The masthead ("Blyglet"): display size, regular weight in the serif, bold in San Francisco.
+    /// The masthead ("Blyglet"): display size; regular weight in a serif, heavier in a sans.
     var masthead: Font {
-        switch appearance {
-        case .studio: .custom("Iowan Old Style", size: 34, relativeTo: .largeTitle)
-        case .system: .largeTitle.bold()
-        }
+        guard let name = appearance.proseFontName else { return .largeTitle.bold() }
+        let font = Font.custom(name, size: 34, relativeTo: .largeTitle)
+        return appearance.isSerif ? font : font.weight(.semibold)
     }
 
     /// Metadata about a post rather than the post: one face, one size, one color in both looks.
@@ -114,8 +141,8 @@ nonisolated struct Theme: Sendable {
     /// Small capitals-style labels (THREAD, LINK, PHOTO).
     var label: Font { .caption.weight(.medium) }
 
-    /// Studio's prose is 1.65 line height; San Francisco reads well a little tighter.
-    var proseLineSpacing: CGFloat { appearance == .studio ? 6 : 3 }
+    /// Studio's prose is 1.65 line height, and so are the other serifs; a sans reads well a little tighter.
+    var proseLineSpacing: CGFloat { appearance.isSerif ? 6 : appearance == .system ? 3 : 4 }
 
     // MARK: Color
 
@@ -135,7 +162,7 @@ nonisolated struct Theme: Sendable {
     var onPencil: Color { dynamic(\.onPencil) }
 
     private func pick(_ key: KeyPath<Palette, UInt32>, system: Color) -> Color {
-        appearance == .studio ? dynamic(key) : system
+        appearance.usesThemeColors ? dynamic(key) : system
     }
 
     private func dynamic(_ key: KeyPath<Palette, UInt32>) -> Color {
@@ -171,17 +198,21 @@ nonisolated struct Theme: Sendable {
         let fonts: (prose: String, apparatus: String)
         var light: Colors, dark: Colors
         switch appearance {
-        case .studio:
-            fonts = ("\"Iowan Old Style\", \"Palatino Linotype\", Palatino, Charter, Georgia, serif", "-apple-system, sans-serif")
-            (light, dark) = (css(colors.light), css(colors.dark))
         case .system:
             fonts = ("-apple-system, sans-serif", "-apple-system, sans-serif")
             light = ("#ffffff", "#000000", "#6b6b70", "#d1d1d6", "#0a66d6", "#f2f2f7")
             dark = ("#000000", "#ffffff", "#98989f", "#38383a", "#4ea1ff", "#1c1c1e")
             if colors != .pencilBlue { (light.pencil, dark.pencil) = (css(colors.light).pencil, css(colors.dark).pencil) }
+        case .studio:
+            fonts = ("\"Iowan Old Style\", \"Palatino Linotype\", Palatino, Charter, Georgia, serif", "-apple-system, sans-serif")
+            (light, dark) = (css(colors.light), css(colors.dark))
+        default:
+            // The bundled face comes from the app itself, through `BundledFonts.scheme` (no network).
+            fonts = ("\"\(BundledFonts.cssFamily)\", " + (appearance.isSerif ? "Georgia, serif" : "-apple-system, sans-serif"), "-apple-system, sans-serif")
+            (light, dark) = (css(colors.light), css(colors.dark))
         }
-        let lineHeight = appearance == .studio ? "1.65" : "1.45"
-        return """
+        let lineHeight = appearance.isSerif ? "1.65" : appearance == .system ? "1.45" : "1.5"
+        return BundledFonts.fontFace(for: appearance) + """
         :root { color-scheme: light dark;
           --page: \(light.page); --ink: \(light.ink); --soft: \(light.soft); --rule: \(light.rule); --pencil: \(light.pencil); --sunk: \(light.sunk); }
         @media (prefers-color-scheme: dark) { :root {
