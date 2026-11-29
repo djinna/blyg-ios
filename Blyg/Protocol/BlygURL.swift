@@ -67,6 +67,14 @@ nonisolated enum BlygURL {
         return parts.url
     }
 
+    /// An address as a person would say it: no scheme, no trailing slash. For display and matching, never fetching.
+    static func short(_ text: String) -> String {
+        var short = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        for scheme in ["https://", "http://"] where short.lowercased().hasPrefix(scheme) { short.removeFirst(scheme.count) }
+        if short.hasSuffix("/") { short.removeLast() }
+        return short
+    }
+
     /// The item's permalink (§5.8): its `page`, else the reference client's convention.
     static func page(for document: ItemDocument, origin: URL) -> URL? {
         if let page = document.page, let url = resolve(page, against: origin) { return url }

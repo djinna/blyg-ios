@@ -45,6 +45,9 @@ final class LibraryModel {
     /// Blogrolls being followed (`followBlogroll`), and the blygs unfollowed meanwhile, which they skip.
     @ObservationIgnored private var blogrollsUnderWay = 0
     @ObservationIgnored private var unfollowedDuringBlogroll: Set<URL> = []
+    /// blygger.com's directory, as last fetched, for `directory()`; and the fetch under way, which callers share.
+    @ObservationIgnored private var directoryCopy: (fetched: Date, listings: [Directory.Listing])?
+    @ObservationIgnored private var directoryFetch: Task<[Directory.Listing], Error>?
 
     /// `buildTimeline` is `Library.timeline()` in the app; tests pass their own to count and hold rebuilds,
     /// and their own `timelinePace` so they needn't depend on half a second passing or not.
@@ -84,6 +87,29 @@ final class LibraryModel {
     /// Resolves a URL to a blyg, adds it, then fetches its items. Returns the identity origin.
     @discardableResult
     func add(_ input: String) async throws -> URL { try await add(input, in: nil) }
+
+    /// blygger.com's directory of blygs (`Directory`): fetched when a search first needs it, never at launch, and
+    /// kept in memory for `Directory.freshFor`. A failure isn't kept, so the next search asks again.
+    func directory() async throws -> [Directory.Listing] {
+        if let copy = directoryCopy, Date.now.timeIntervalSince(copy.fetched) < Directory.freshFor { return copy.listings }
+        if let directoryFetch { return try await directoryFetch.value }
+        let fetcher = self.fetcher
+        let task = Task { try await Directory.fetch(with: fetcher) }
+        directoryFetch = task
+        defer { directoryFetch = nil }
+        let listings = try await task.value
+        directoryCopy = (.now, listings)
+        return listings
+    }
+
+    /// The blygs followed already, as directory listings, so a search also finds one that isn't listed there.
+    var followedListings: [Directory.Listing] {
+        library.blygs.map { blyg in
+            let title = blyg.manifest.title?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            return Directory.Listing(origin: blyg.origin, title: title.isEmpty ? BlygURL.short(blyg.origin.absoluteString) : title,
+                                     author: blyg.manifest.author?.name, lastPost: nil)
+        }
+    }
 
     /// After adding `input` failed with `error`: a blyg one domain up to offer instead, if nothing answered at the
     /// address (`Resolver.nearby`). Only Add a blyg asks; a Studio's list or a blogroll never follows a guess.

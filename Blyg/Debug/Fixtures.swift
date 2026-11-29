@@ -19,7 +19,7 @@ nonisolated enum Fixtures {
     static let unknownKind = "5p5p5p5p5p5p5p5p5p5p5p5p5p"
     static let elsewhereOrigin = URL(string: "https://elsewhere.example/blyg/")!
     static let elsewherePost = "7e7e7e7e7e7e7e7e7e7e7e7e7e"
-    static let hosts: Set<String> = ["sample.example", "elsewhere.example"]
+    static let hosts: Set<String> = ["sample.example", "elsewhere.example", "blygger.com"]
 
     struct Response: Sendable {
         var status: Int
@@ -122,7 +122,18 @@ nonisolated enum Fixtures {
     {"items":[{"id":"\(elsewherePost)","kind":"fragment","created":"2026-11-17T14:00:00Z","updated":"2026-11-17T14:00:00Z","version":1}]}
     """
 
+    /// blygger.com's directory (`Directory`), in its real shape: the two fixture blygs, and one whose author is null.
+    static let directory = """
+    {"version":1,"directory":"https://blygger.com/","generated":"2026-11-20T12:00:00.000Z","blygs":[\
+    {"origin":"https://elsewhere.example/blyg/","title":"Elsewhere Journal","home":"https://elsewhere.example/blyg/",\
+    "author":{"name":"Eli Elsewhere","url":"https://elsewhere.example/"},"activity":{"level":"medium","lastPost":"2026-11-17T14:00:00.000Z"}},\
+    {"origin":"https://sample.example/","title":"Sample Notes","author":{"name":"Sam Sample"},\
+    "activity":{"level":"high","lastPost":"2026-11-19T09:00:00.000Z"}},\
+    {"origin":"https://quiet.example/blyg/","title":"Quiet Field","author":null,"activity":{"level":null,"lastPost":null}}]}
+    """
+
     static let responses: [String: Response] = [
+        "https://blygger.com/blygs.json": Response(status: 200, contentType: "application/json", body: directory),
         "https://elsewhere.example/blyg/blyg.json": Response(status: 200, contentType: "application/json", body: elsewhereManifest),
         "https://elsewhere.example/blyg/items/index.json": Response(status: 200, contentType: "application/json", body: elsewhereIndex),
         "https://elsewhere.example/blyg/items/\(elsewherePost).json": Response(status: 200, contentType: "application/json", body: elsewhereDocument),

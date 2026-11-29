@@ -127,6 +127,36 @@ final class BlygUITests: XCTestCase {
 
     /// Before any blyg is connected, the feed offers once to connect your own; "Not now" puts it away for good.
     /// "Connect my blyg" asks for your blyg's address, then opens its connect steps.
+    /// Add a blyg by name from blygger.com's directory (a fixture here), and the offer after a near miss.
+    @MainActor
+    func testFindingABlygByNameAndANearMiss() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["-useFixtures", "-inMemoryLibrary"]
+        app.launch()
+
+        let emptyAdd = app.buttons["emptyAddBlygButton"]
+        XCTAssertTrue(emptyAdd.waitForExistence(timeout: 5))
+        emptyAdd.tap()
+        let field = app.textFields["blygAddressField"]
+        XCTAssertTrue(field.waitForExistence(timeout: 5))
+
+        // A near miss: nothing answers at blyg.elsewhere.example, and there's a blyg at elsewhere.example/blyg/.
+        field.typeText("blyg.elsewhere.example")
+        app.buttons["confirmAddButton"].tap()
+        let nearby = app.buttons["addNearbyButton"]
+        XCTAssertTrue(nearby.waitForExistence(timeout: 10), "the blyg one domain up is offered:\n\(app.debugDescription)")
+        XCTAssertTrue(nearby.label.contains("elsewhere.example/blyg"), nearby.label)
+
+        // A name: "sam" finds Sample Notes by its author, and choosing it adds it.
+        field.clearAndType("sam")
+        let result = app.buttons.matching(identifier: "directoryResult").firstMatch
+        XCTAssertTrue(result.waitForExistence(timeout: 10), "a listing matches:\n\(app.debugDescription)")
+        XCTAssertTrue(result.label.contains("Sample Notes"), result.label)
+        result.tap()
+        XCTAssertTrue(field.waitForNonExistence(timeout: 10), "the sheet closes once it's added")
+        XCTAssertTrue(app.buttons.matching(identifier: "timelineRow").firstMatch.waitForExistence(timeout: 10))
+    }
+
     @MainActor
     func testTheFeedOffersToConnectYourOwnBlyg() throws {
         let app = XCUIApplication()
@@ -217,5 +247,14 @@ extension XCUIElement {
     func waitForSelected(timeout: TimeInterval = 3) -> Bool {
         let expectation = XCTNSPredicateExpectation(predicate: NSPredicate(format: "isSelected == true"), object: self)
         return XCTWaiter.wait(for: [expectation], timeout: timeout) == .completed
+    }
+}
+
+extension XCUIElement {
+    /// Empties a text field and types `text` into it.
+    func clearAndType(_ text: String) {
+        let current = value as? String ?? ""
+        coordinate(withNormalizedOffset: CGVector(dx: 0.97, dy: 0.5)).tap() // the cursor at the end
+        typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: current.count) + text)
     }
 }

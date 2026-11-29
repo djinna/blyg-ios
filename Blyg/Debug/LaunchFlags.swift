@@ -36,6 +36,11 @@ nonisolated enum LaunchFlags {
     /// `-feedNow <ISO 8601 date>`, with -useFixtures: the moment the main feed's window is measured from.
     static let feedNow = "-feedNow"
 
+    /// `-addAddress <text>`, with -openAdd: type this in Add a blyg, for screenshots of its search.
+    static let addAddress = "-addAddress"
+    /// With -addAddress: then tap Add, for a screenshot of what a failed address offers.
+    static let submitAdd = "-submitAdd"
+
     /// Open the sheet for adding your own blyg, to connect it.
     static let openAddMine = "-openAddMine"
     /// Bring back the feed's "Have a blyg of your own?" note, if it was put away on this simulator before.

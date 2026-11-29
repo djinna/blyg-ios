@@ -4,7 +4,7 @@ title: Blyglet privacy policy
 
 # Blyglet privacy policy
 
-*Last updated 2026-11-28: following a blyg's blogroll fetches the blogroll and the blygs it lists (since build 12). Updated 2026-11-27: the blygs the app fetches from include those added by keeping in step with your Studio, and its later tries at any it couldn't reach (since build 11). The app was renamed from Blyg to Blyglet on 2026-11-22.*
+*Last updated 2026-11-29: searching for a blyg by name reads blygger.com's public directory, and an address that doesn't answer leads to a look one domain up (since build 13). Updated 2026-11-28: following a blyg's blogroll fetches the blogroll and the blygs it lists (since build 12). Updated 2026-11-27: the blygs the app fetches from include those added by keeping in step with your Studio, and its later tries at any it couldn't reach (since build 11). The app was renamed from Blyg to Blyglet on 2026-11-22.*
 
 **Blyglet collects nothing about you.** There are no accounts, analytics, advertising or tracking, and no server run by the developer. The developer receives no data from the app.
 
@@ -16,6 +16,8 @@ title: Blyglet privacy policy
 ## What the app sends, and to whom
 
 - **To the blygs you follow,** whether you added them, followed them from a blogroll, or keeping in step with your Studio did (below): requests for their public files (`blyg.json`, their archive index and their posts). A blyg from your Studio's list that can't be reached is tried again on up to two later launches. Like any website, a blyg's server can see your IP address when you fetch from it.
+- **To blygger.com, when you search for a blyg by name:** once you type two characters in **Add a blyg**, the app fetches blygger.com's public list of blygs (`blygs.json`), keeps it for an hour, and searches it on your phone. What you type isn't sent to blygger.com. blygger.com is a directory run by the Blygger project, not by Blyglet's developer; like any website, it can see your IP address.
+- **To the domain above an address you typed, if nothing answers there:** when you add `blyg.example.com` and no server responds, the app looks for a blyg at `example.com`, and asks before adding one it finds. That server, like any website, can see your IP address.
 - **To a blyg whose blogroll you follow:** when you tap **Follow their blogroll** on a blyg's page, the app fetches that blyg's public `blogroll.opml`. Once you confirm, it tries each feed the list names, as if you'd added it by hand; plain RSS feeds are tried and left out. Each of those servers, like any website, can see your IP address.
 - **To blygs that a post links to:** when you open a post that links to a post on another blyg, the app fetches two public files from that blyg (its `blyg.json` and the linked post), to show the linked post's opening words under it. It does this for up to three links per post, and only for links that point to blyg posts. That blyg's server can see your IP address, as when you tap a link.
 - **To other websites that posts point to:** posts can include images or media hosted elsewhere, and the app loads them when you read the post, like a web browser would. Links you tap open in Safari, except links to posts on blygs you follow, which open in the app.
