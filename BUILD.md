@@ -103,6 +103,18 @@
 
 ## Decisions
 
+- **The rules about following (2026-11-29).** Jenna confirmed these, from a scope of the design-grammar suggestion. They gather what the decisions below already say, so a change to following can be checked against one list:
+  1. A blyg you unfollow isn't followed again by a Studio's list or a blogroll that was being worked through, or by a later refresh that keeps in step.
+  2. One try per address per launch, shared by every list that wants it.
+  3. Three tries in all; then it's remembered as seen.
+  4. Per Studio, pending and seen don't overlap; with keeping in step off, nothing is pending.
+  5. A blyg followed by any route, by hand too, is on no pending list and is remembered as seen.
+  6. Closed at any moment and opened again, the saved file never brings back a blyg you unfollowed.
+  7. No save is lost: once refreshes end and writes settle, the file holds the library, or a failed write is tried again.
+  8. The newest library has the last word in the feed, and an unfollowed blyg's rows don't come back from a rebuild that started before the unfollow.
+  9. Keeping in step never unfollows, and never writes to the Studio.
+
+  The tests check what one saved library can show (parts of 3 to 5) in every library they save (`followRuleBreaks`), and rule 1 has a test for each ordering found so far. One known way to break rule 1 is planned for the next pass (`IDEAS.md`).
 - **Follow their blogroll is on a blyg's ⓘ page (2026-11-29).** Jenna looked for it there first. It sits beside the other way of following more, keeping in step with a Studio, and the posts page stays for reading, as build 12 meant it. It has its own section, after the address and before "Is this your blyg?", so it's near the top for anyone's blyg. *Beat:* both pages (two copies of one button drift apart); leaving it above the posts (hard to find, by Jenna's own try).
 - **A reply can quote one passage; anything more is Studio's (2026-11-29).** A tester posting from Blyglet said he needed to quote a passage and put his reply above it. That's the one quoting move a phone reply needs, so it moves into Blyglet; the 2026-11-22 line below still holds for everything else (several quotes, whole-post quotes in a new thread, editing). The scope is in `workdocs/SCOPE_replies_2026-11-29.md` (local).
   - **Studio makes the quote:** `createItem` with `mode: "response"`, the subscription, the post's id and the passage. It checks the passage against its copy, writes the `![[id]]` and `> passage` lines and the `stubOf`, and fills in the citation when it publishes. Blyglet only adds your words, with a blank line between them and the quote, so words below never join the passage (§10.1's lazy continuation). It needs only the draft permission.

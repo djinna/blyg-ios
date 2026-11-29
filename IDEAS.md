@@ -2,6 +2,12 @@
 
 Ideas not yet planned, newest first. When one is built, it moves to `BUILD.md` (a version entry, and a decision if one was made) and leaves this list.
 
+## Next pass: switching keeping in step off and on mid-fetch (Jenna, 2026-11-29)
+
+**The problem:** a refresh asks for the Studio's list; you switch "Follow what this Studio follows" off and on, and the new import fetches a newer list and follows a blyg only it has. Then the old answer arrives and is saved as what's seen, without that blyg. Unfollow it, and the next refresh finds it new and follows it again: rule 1 of "The rules about following" in `BUILD.md`. It needs the Studio to follow that blyg in the seconds between the two fetches, so it's rare. Found by reading on 2026-11-29; not reproduced.
+
+**A likely fix:** a count that goes up each time keeping in step is switched, taken when the list is asked for; an answer whose count is out of date is dropped. About 1–2 hours, with a test that holds the old fetch (`FakeTransport.delay`) across the switch.
+
 ## Keep the followed blygs in step with your own blyg's Studio (Jenna, 2026-11-23)
 
 **The idea:** follow a blyg once, in Studio or in Blyglet, and it's followed in both. Today you add feeds in both places.
