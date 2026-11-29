@@ -17,6 +17,7 @@
 - **Keeping in step and Follow their blogroll follow plain feeds too.** A Studio's 14-entry blogroll used to lose 3 entries this way. Hopper subscriptions are skipped and counted. What can't be followed is now named, each name linking to its site, not listed by host or counted.
 - **The Add hint** says "an RSS or Atom feed", not "its feed", which worked only for a blyg's own.
 - **Refreshing a feed asks whether it has changed** (If-None-Match, If-Modified-Since), and a 304 costs nothing.
+- **Follow their blogroll is on a blyg's ⓘ page now,** not above its posts (decision below).
 - **A blyg unfollowed during Follow their blogroll stays unfollowed,** even when the unfollow comes while its own entry is being looked up. Only a Studio's list used to check again once the address had resolved, so the blogroll's answer followed it again, against the blogroll decision below. Found by reading the code for a scope of the design-grammar suggestion; a test reproduced it before the fix. The tests now also check the rules about following in every library they save: nothing pending twice, both pending and seen, or still pending once followed; fewer than three tries on anything pending; and nothing pending while keeping in step is off.
 
 ### v0.1, build 12: reading first on a blyg's page, and blogrolls (2026-11-28)
@@ -102,6 +103,7 @@
 
 ## Decisions
 
+- **Follow their blogroll is on a blyg's ⓘ page (2026-11-29).** Jenna looked for it there first. It sits beside the other way of following more, keeping in step with a Studio, and the posts page stays for reading, as build 12 meant it. It has its own section, after the address and before "Is this your blyg?", so it's near the top for anyone's blyg. *Beat:* both pages (two copies of one button drift apart); leaving it above the posts (hard to find, by Jenna's own try).
 - **A reply can quote one passage; anything more is Studio's (2026-11-29).** A tester posting from Blyglet said he needed to quote a passage and put his reply above it. That's the one quoting move a phone reply needs, so it moves into Blyglet; the 2026-11-22 line below still holds for everything else (several quotes, whole-post quotes in a new thread, editing). The scope is in `workdocs/SCOPE_replies_2026-11-29.md` (local).
   - **Studio makes the quote:** `createItem` with `mode: "response"`, the subscription, the post's id and the passage. It checks the passage against its copy, writes the `![[id]]` and `> passage` lines and the `stubOf`, and fills in the citation when it publishes. Blyglet only adds your words, with a blank line between them and the quote, so words below never join the passage (§10.1's lazy continuation). It needs only the draft permission.
   - **The picker shows §2's text content,** one line per block, so a selection is words Studio can find. A selection across two paragraphs is one Studio can't, so it's refused before anything is made.

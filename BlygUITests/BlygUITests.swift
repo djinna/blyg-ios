@@ -112,8 +112,13 @@ final class BlygUITests: XCTestCase {
         let app = XCUIApplication()
         app.launchArguments = ["-useFixtures", "-inMemoryLibrary", "-seedBlyg", "sample.example", "-openBlygPosts"]
         app.launch()
+        // It's with the blyg's details, behind ⓘ, not above its posts.
+        let info = app.buttons["blygInfoButton"]
+        XCTAssertTrue(info.waitForExistence(timeout: 10), "the blyg's posts have an ⓘ button")
+        XCTAssertFalse(app.buttons["blogrollButton"].exists, "the posts page is for reading")
+        info.tap()
         let button = app.buttons["blogrollButton"]
-        XCTAssertTrue(button.waitForExistence(timeout: 10), "the blyg's page offers its blogroll")
+        XCTAssertTrue(button.waitForExistence(timeout: 10), "the blyg's details offer its blogroll")
         button.tap()
         let confirm = app.buttons["Follow up to 3"].firstMatch
         XCTAssertTrue(confirm.waitForExistence(timeout: 5), "it asks first, counting the new ones:\n\(app.debugDescription)")
