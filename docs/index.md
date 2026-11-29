@@ -28,15 +28,15 @@ title: Blyglet
 </div>
 </div>
 
-Blyglet is for [Blygger](https://blygger.org) blygs. It does two things, quick posts to your own blyg and reading the ones you follow, so you can post from anywhere, catch up and get back to your day:
+Blyglet is for [Blygger](https://blygger.org) blygs, and reads plain RSS and Atom feeds too. It does two things, quick posts to your own blyg and reading the ones you follow, so you can post from anywhere, catch up and get back to your day:
 
 - **Post** text, a link or a photo to your blyg in a couple of taps.
 - **Share** from any app, with "Post to blyg" in the Share sheet.
 - **Reply** to any blyg post, from whichever of your blygs you choose.
-- **Read** the blygs you follow, with the posts they quote and link to. Refreshing runs in the background, and posts come in blyg by blyg.
-- **Follow a blogroll:** when a blyg publishes the list of blygs it reads, follow them all from that blyg's page, in one go. No token needed.
+- **Read** the blygs you follow, with the posts they quote and link to, and plain feeds as summaries that open in Safari. Refreshing runs in the background, and posts come in blyg by blyg.
+- **Follow a blogroll:** when a blyg publishes the list of blygs and feeds it reads, follow them all from that blyg's page, in one go. No token needed.
 - **Catch up** on the last two weeks: the feed shows up to 200 posts, and tapping a blyg in Your blygs shows all its posts.
-- **Keep in step** with the blygs your Studio follows. It's one way: following in Blyglet doesn't add to your Studio. One that can't be reached gets two more tries, on later launches.
+- **Keep in step** with the blygs and feeds your Studio follows. It's one way: following in Blyglet doesn't add to your Studio. One that can't be reached gets two more tries, on later launches.
 - **Make it yours** with color themes and icons. Try them: tap a sticker at the top.
 
 <p class="apparatus icon-note">Pencil blue is the default, and the only one with dark and tinted versions.</p>
@@ -45,7 +45,7 @@ Blyglet does quick posts and replies. For editing, threads with quotes, pins and
 
 ## What you need
 
-- **To read:** nothing. Add any blyg by its address; Blyglet reads its public files.
+- **To read:** nothing. Add any blyg, or any RSS or Atom feed, by its address; Blyglet reads its public files.
 - **To post:** a blyg run on [Blygger Studio](https://github.com/blygger/blygger-studio), at an https address. In its Studio, go to **More → Client access**, create a **REST API** token with the read, draft and publish permissions, and paste it into Blyglet: tap **Connect my blyg**, or open your blyg's page from Your blygs and tap ⓘ. The token stays in your phone's Keychain and goes only to your blyg, never in the clear. Tokens last 30 days.
 
 Blyglet collects nothing about you and runs no servers. See the [privacy policy](privacy.html).
