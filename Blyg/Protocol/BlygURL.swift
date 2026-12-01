@@ -75,6 +75,11 @@ nonisolated enum BlygURL {
         return short
     }
 
+    /// Studio's editor for one post, a route of Studio's own web app under the blyg's mount.
+    static func studioEditor(id: String, origin: URL) -> URL {
+        origin.appending(path: "studio/edit/\(id)")
+    }
+
     /// The item's permalink (§5.8): its `page`, else the reference client's convention.
     static func page(for document: ItemDocument, origin: URL) -> URL? {
         if let page = document.page, let url = resolve(page, against: origin) { return url }

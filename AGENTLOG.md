@@ -1,5 +1,8 @@
 # AGENTLOG
 
+- 2026-12-01 12:34 ET · claude-code (in Infinitary) · anthropic/claude-sonnet-5-5 · session dcb0f458-86e2-4725-a6f0-d2c7d3a5ba27
+  Fixed three links from a TestFlight report: Edit in Studio opens the post's editor, "Replying to" opens the answered post's page, and a post's own address and Open in Safari open Safari (version entry and decisions in `BUILD.md`; README and privacy page say what's now fetched). This computer has Xcode 26.3, which can't open the Xcode 27 project, so builds and tests ran in a copy with a generated project file, on an iOS 26.3 simulator made under the name `Blyglet-agent`; the copy alone also changed two expressions in `Support.swift` and `ProtocolTests.swift` that the older compiler rejects. 218 unit tests and 12 UI tests pass. The two new UI tests failed on the old code, each new unit test failed with its behavior broken, and the new tests passed ten times each. Tapped through before and after on fixtures and on the sandbox blyg (public reads only). Not run on Xcode 27.2, iOS 27.2 or a phone. Build number unchanged, nothing uploaded, `backup.sh` not run.
+
 - 2026-11-29 17:51 ET · claude-code (in T3 Code) · anthropic/claude-opus-5-5 · session 92f1f09b-af38-41d1-acc6-36b77b3e1dc2
   Drafted build 13's TestFlight "What to Test" for the external group from `BUILD.md` and today's sessions (local, `workdocs/WHAT-TO-TEST_build13_2026-11-29.md`). From Jenna's App Store Connect screenshots, the status now says builds 12 and 13 are in the external group. No app code changed.
 

@@ -5,7 +5,8 @@ import Foundation
 /// It reproduces the shapes met on live blygs, not their content: URLs with a leading space,
 /// several versions of one item, a thread with a baked quote, a withdrawn item, an unknown kind,
 /// and an index entry that doesn't parse. A second, unfollowed blyg at https://elsewhere.example/blyg/ (path-mounted)
-/// holds one post the thread links to, for quote cards. A plain RSS feed at https://feeds.example/feed.xml (not a
+/// holds one post the thread links to, for quote cards. A third, at https://replies.example/, holds one reply to
+/// that post. A plain RSS feed at https://feeds.example/feed.xml (not a
 /// blyg, spec §13.6) is on Sample Notes' blogroll, for following plain feeds.
 nonisolated enum Fixtures {
     static let origin = URL(string: "https://sample.example/")!
@@ -21,7 +22,9 @@ nonisolated enum Fixtures {
     static let elsewhereOrigin = URL(string: "https://elsewhere.example/blyg/")!
     static let elsewherePost = "7e7e7e7e7e7e7e7e7e7e7e7e7e"
     static let plainFeedURL = URL(string: "https://feeds.example/feed.xml")!
-    static let hosts: Set<String> = ["sample.example", "elsewhere.example", "blygger.com", "feeds.example"]
+    static let repliesOrigin = URL(string: "https://replies.example/")!
+    static let reply = "8r8r8r8r8r8r8r8r8r8r8r8r8r"
+    static let hosts: Set<String> = ["sample.example", "elsewhere.example", "replies.example", "blygger.com", "feeds.example"]
 
     struct Response: Sendable {
         var status: Int
@@ -141,6 +144,25 @@ nonisolated enum Fixtures {
     {"items":[{"id":"\(elsewherePost)","kind":"fragment","created":"2026-11-17T14:00:00Z","updated":"2026-11-17T14:00:00Z","version":1}]}
     """
 
+    static let repliesManifest = """
+    {"blyg":"0.4","title":"Reply Notes","author":{"name":"Rae Reply"},"items":"items/index.json"}
+    """
+
+    static let repliesIndex = """
+    {"items":[{"id":"\(reply)","kind":"thread","created":"2026-11-19T12:00:00Z","updated":"2026-11-19T12:00:00Z","version":1}]}
+    """
+
+    /// A reply as Studio publishes one when it doesn't hold the post it answers: `cited.url` is that post's data
+    /// document, not its page, and there's no excerpt. Shape read from a reply on the sandbox blyg.
+    static let replyDocument = """
+    {"blyg":"0.4","id":"\(reply)","kind":"thread","origin":"https://replies.example/","page":"t/\(reply)/",\
+    "author":{"name":"Rae Reply"},"created":"2026-11-19T12:00:00Z","updated":"2026-11-19T12:00:00Z","version":1,\
+    "content_md":"And you can see where it ends.","content_html":"<p>And you can see where it ends.</p>\\n","media":[],\
+    "stub_of":{"origin":"https://elsewhere.example/blyg/","id":"\(elsewherePost)","version":1,\
+    "cited":{"source":"Elsewhere Journal","url":"https://elsewhere.example/blyg/items/\(elsewherePost).json","retrieved":"2026-11-19T12:00:00Z"}},\
+    "changelog":[{"version":1,"at":"2026-11-19T12:00:00Z","note":null}]}
+    """
+
     /// blygger.com's directory (`Directory`), in its real shape: the two fixture blygs, and one whose author is null.
     static let directory = """
     {"version":1,"directory":"https://blygger.com/","generated":"2026-11-20T12:00:00.000Z","blygs":[\
@@ -157,6 +179,9 @@ nonisolated enum Fixtures {
         "https://elsewhere.example/blyg/items/index.json": Response(status: 200, contentType: "application/json", body: elsewhereIndex),
         "https://elsewhere.example/blyg/items/\(elsewherePost).json": Response(status: 200, contentType: "application/json", body: elsewhereDocument),
         "https://feeds.example/feed.xml": Response(status: 200, contentType: "application/rss+xml", body: plainFeed),
+        "https://replies.example/blyg.json": Response(status: 200, contentType: "application/json", body: repliesManifest),
+        "https://replies.example/items/index.json": Response(status: 200, contentType: "application/json", body: repliesIndex),
+        "https://replies.example/items/\(reply).json": Response(status: 200, contentType: "application/json", body: replyDocument),
         "https://sample.example/blyg.json": Response(status: 200, contentType: "application/json", body: manifest),
         "https://sample.example/blogroll.opml": Response(status: 200, contentType: "text/x-opml", body: blogroll),
         "https://sample.example/feed.xml": Response(status: 200, contentType: "application/rss+xml", body: feed),

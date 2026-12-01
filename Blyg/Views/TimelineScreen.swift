@@ -226,7 +226,7 @@ struct PostLink: View {
                         .accessibilityIdentifier("feedReplyButton")
                     }
                     ShareLink(item: link)
-                    Button { openURL(link) } label: { Label("Open in Safari", systemImage: "safari") }
+                    Button { openInSafari(link) } label: { Label("Open in Safari", systemImage: "safari") }
                 }
             } else {
                 NavigationLink(value: Route.post(entry)) {

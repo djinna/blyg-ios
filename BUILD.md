@@ -4,6 +4,12 @@
 
 ## Versions
 
+### Not uploaded yet: three link fixes (2026-12-01)
+- **Edit in Studio** opens the post's own editor (`{blyg}/studio/edit/{id}`), not Studio's home. Safari has to be signed in to Studio: signed out, Studio asks for the password and then shows its home, not the post (read in Studio's `spa.ts`: its sign-in returns only to its own authorization pages).
+- **"Replying to"** opens the answered post's page. It opened `items/{id}.json`, raw data, when the replying Studio didn't hold that post. A post on a blyg you follow opens in the app.
+- **A post's own address, and Open in Safari,** open Safari. Both opened the same post again inside the app, and so did Open in Safari on a plain-feed row that linked to a followed post.
+- All three came from one TestFlight report. Verified on Xcode 26.3 with an iOS 26.3 simulator, through a temporary project file: not yet on Xcode 27.2 or a phone.
+
 ### v0.1, build 13: quoting a passage, finding blygs by name, new looks, plain feeds (2026-11-29)
 - **Quote a passage in a reply** (a tester's request). In the reply composer, "Quote a passage" opens the post's text to select in; the words chosen show as a quote with the blue rule, with "Change passage" and "Remove quote". "Your words: Above the quote · Below the quote" sets which side your text, link and photo go on. It starts at Above and remembers your last choice. Studio writes the quote and checks the words are in the post before anything is made; if it can't find them, nothing is posted. Tried on the sandbox with Studio's SDK first: a quoting reply was published there with the words above and below, and one quoting the post of a blyg the sandbox follows was made, previewed and deleted unpublished.
 - **When your Studio doesn't follow the blyg,** the reply says "To quote from X, follow it in Y's Studio first", with Open Studio. Following in Blyglet doesn't reach Studio (decision below).
@@ -103,6 +109,11 @@
 
 ## Decisions
 
+- **"Replying to" never guesses a page (2026-12-01).** Studio cites the answered post's data document when it doesn't hold the post (its decision #85), so a cited `.json` address isn't linked.
+  - The page is, in order: the saved post's; one fetched earlier this session; the cited page; else the one the post itself names, read from its blyg (`blyg.json` and the item) when the reply is opened, with the checks quote cards use.
+  - When the post can't be read, the link goes to the blyg's front page.
+  - *Beat:* Studio's `f/{id}/` convention, which is wrong for a thread; fetching at the tap, which makes the tap wait.
+- **The ways out go round the app's link handler (2026-12-01).** The handler keeps links to followed posts in the app, which turned a post's own address and Open in Safari into the same post again. Those call `openInSafari`; every other link still goes through the handler.
 - **The rules about following (2026-11-29).** Jenna confirmed these, from a scope of the design-grammar suggestion. They gather what the decisions below already say, so a change to following can be checked against one list:
   1. A blyg you unfollow isn't followed again by a Studio's list or a blogroll that was being worked through, or by a later refresh that keeps in step.
   2. One try per address per launch, shared by every list that wants it.
