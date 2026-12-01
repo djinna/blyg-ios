@@ -148,13 +148,25 @@ nonisolated struct ItemDocument: Codable, Sendable, Hashable {
             return URL(string: address)?.host() ?? address
         }
 
-        /// Where tapping the target goes: the cited page, else the item's conventional page, else the URL.
+        /// The blyg post answered; nil for a `{url}` stub, which answers a plain web page.
+        var item: LinkedPosts.Candidate? {
+            guard let id, let text = origin?.trimmingCharacters(in: .whitespaces), let origin = URL(string: text),
+                  ["http", "https"].contains(origin.scheme?.lowercased()) else { return nil }
+            return LinkedPosts.Candidate(origin: origin, id: id, href: nil)
+        }
+
+        /// The cited address, when it's a page. For a blyg post the replying Studio doesn't hold, Studio cites the
+        /// post's data document (`items/{id}.json`, its decision #85), which a browser shows as raw text.
+        var citedPage: URL? {
+            guard let text = cited?.url?.trimmingCharacters(in: .whitespaces), let page = URL(string: text) else { return nil }
+            return page.pathExtension.lowercased() == "json" ? nil : page
+        }
+
+        /// Where tapping the target goes when nothing better is known (see `LibraryModel.replyPage`): the cited
+        /// page, else the blyg's front page, else the URL answered. A post's address is never guessed from its id:
+        /// a thread's differs from a fragment's, and only the post says which it is.
         var link: URL? {
-            if let page = cited?.url, let url = URL(string: page.trimmingCharacters(in: .whitespaces)) { return url }
-            if let origin, let id, let base = URL(string: origin.trimmingCharacters(in: .whitespaces)) {
-                return BlygURL.resolve("f/\(id)/", against: base)
-            }
-            return url.flatMap { URL(string: $0) }
+            citedPage ?? item?.origin ?? url.flatMap { URL(string: $0) }
         }
     }
 

@@ -495,7 +495,8 @@ final class LibraryModel {
 
     // MARK: Quote cards
 
-    /// Cards fetched this session, by origin#id. Only successes are kept, so a failure is retried next time.
+    /// Linked posts fetched this session, by origin#id, for cards and "Replying to". Only successes are kept, so a
+    /// failure is retried next time.
     @ObservationIgnored private var linkedCache: [String: LinkedPost] = [:]
 
     /// The cards that can be drawn now, from what's saved and fetched before: no network.
@@ -524,6 +525,25 @@ final class LibraryModel {
             if let post { linkedCache[Self.cacheKey(candidates[index])] = post }
         }
         return results.compactMap { $0 }
+    }
+
+    /// Where "Replying to" goes, as far as this phone can tell without the network: the answered post's own page,
+    /// from the saved post, an earlier fetch or the citation. Nil when only the post's data can say.
+    func knownReplyPage(for document: ItemDocument) -> URL? {
+        guard let stub = document.stubOf else { return nil }
+        guard let target = stub.item else { return stub.link }
+        if let saved = blyg(target.origin)?.items[target.id]?.document { return BlygURL.page(for: saved, origin: target.origin) }
+        return linkedCache[Self.cacheKey(target)]?.link ?? stub.citedPage
+    }
+
+    /// The same, fetching the answered post's `blyg.json` and data when that's what it takes. When they can't be
+    /// read, the blyg's front page.
+    func replyPage(for document: ItemDocument) async -> URL? {
+        if let known = knownReplyPage(for: document) { return known }
+        guard let stub = document.stubOf else { return nil }
+        guard let target = stub.item, let post = await LinkedPostLoader(fetcher: fetcher).load(target) else { return stub.link }
+        linkedCache[Self.cacheKey(target)] = post
+        return post.link
     }
 
     /// `.some(card)` or `.some(nil)` (known not to be a card) when the answer is already here; nil when it needs a fetch.

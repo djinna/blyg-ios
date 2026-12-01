@@ -109,7 +109,7 @@ nonisolated struct LinkedPost: Sendable, Hashable, Identifiable {
 }
 
 /// Fetches what a quote card needs from a blyg the reader doesn't follow: its `blyg.json` and the one item document.
-/// Two public GETs per card, JSON only; no images, no pages.
+/// Two public GETs per card, JSON only; no images, no pages. "Replying to" reads a post's page the same way.
 nonisolated struct LinkedPostLoader: Sendable {
     let fetcher: any Fetching
 

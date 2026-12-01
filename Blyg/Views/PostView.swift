@@ -8,6 +8,7 @@ struct PostView: View {
     @Environment(\.theme) private var theme
     @State private var replying = false
     @State private var linked: [LinkedPost]?
+    @State private var replyPage: URL?
 
     /// The post as a reply target: what Reply sends as `stubOf`.
     private var replyTarget: ReplyTarget {
@@ -26,6 +27,12 @@ struct PostView: View {
 
     private var pageURL: URL? { BlygURL.page(for: entry.document, origin: entry.origin) }
 
+    /// A tapped link. The post's own address, under the post, leads out to the web: the app's link handler would
+    /// only open this same post again.
+    private func follow(_ url: URL) {
+        if let pageURL, LinkedPosts.samePage(url, pageURL) { openInSafari(url) } else { openURL(url) }
+    }
+
     /// Names a quoted post from what's already saved; nothing is fetched. A blyg you don't follow is named by its host,
     /// and its post is linked by Studio's page convention, as Studio itself does.
     private func quoteSource(origin: URL, id: String) -> QuoteSources.Source {
@@ -37,13 +44,13 @@ struct PostView: View {
 
     var body: some View {
         PostWebView(html: PostPage.html(for: entry, pageURL: pageURL, theme: theme, quoteSource: quoteSource,
-                                        linked: entry.isFeed ? [] : linked ?? model.savedLinkedPosts(for: entry.document, origin: entry.origin)),
-                    baseURL: entry.origin) { url in
-            openURL(url)
-        }
+                                        linked: entry.isFeed ? [] : linked ?? model.savedLinkedPosts(for: entry.document, origin: entry.origin),
+                                        replyPage: replyPage ?? model.knownReplyPage(for: entry.document)),
+                    baseURL: entry.origin, open: follow)
         // Cards from blygs this phone doesn't hold arrive a moment later; the web view keeps its scroll position.
         // A feed entry is never a source of cards (§13.6): its links are the feed's own, not blyg posts.
         .task(id: entry.id) { if !entry.isFeed { linked = await model.linkedPosts(for: entry.document, origin: entry.origin) } }
+        .task(id: entry.id) { replyPage = await model.replyPage(for: entry.document) }
         .accessibilityIdentifier("postWebView")
         .background(theme.page.ignoresSafeArea())
         .sheet(isPresented: $replying) {
@@ -69,11 +76,11 @@ struct PostView: View {
                 Menu {
                     if let pageURL {
                         ShareLink(item: pageURL)
-                        Button { openURL(pageURL) } label: { Label("Open in Safari", systemImage: "safari") }
+                        Button { openInSafari(pageURL) } label: { Label("Open in Safari", systemImage: "safari") }
                     }
                     if model.isConnected(entry.origin) {
                         // Studio's own editor does what this app doesn't: edits, threads, pins, withdrawal.
-                        Button { openURL(entry.origin.appending(path: "studio")) } label: {
+                        Button { openURL(BlygURL.studioEditor(id: entry.document.id, origin: entry.origin)) } label: {
                             Label("Edit in Studio", systemImage: "slider.horizontal.3")
                         }
                     }
@@ -92,7 +99,7 @@ struct PostView: View {
 nonisolated enum PostPage {
     static func html(for entry: TimelineEntry, pageURL: URL?, theme: Theme,
                      quoteSource: (URL, String) -> QuoteSources.Source = { origin, _ in .init(title: origin.host() ?? "") },
-                     linked: [LinkedPost] = []) -> String {
+                     linked: [LinkedPost] = [], replyPage: URL? = nil) -> String {
         let document = entry.document
         let posted = formatted(document.created)
         let updated = formatted(document.updated)
@@ -107,7 +114,7 @@ nonisolated enum PostPage {
         if let reply = document.stubOf {
             // The citation is the replier's own label, frozen when they replied (§5.9): shown as theirs, never as verified.
             let label = HTMLText.escape(reply.label)
-            let target = reply.link.map { "<a href=\"\(HTMLText.escape($0.absoluteString))\">\(label)</a>" } ?? label
+            let target = (replyPage ?? reply.link).map { "<a href=\"\(HTMLText.escape($0.absoluteString))\">\(label)</a>" } ?? label
             let excerpt = reply.cited?.excerpt?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             replying = "<p class=\"replying\">Replying to \(target)</p>" + (excerpt.isEmpty ? "" : "<p class=\"cited\">\(HTMLText.escape(excerpt))</p>")
         }
@@ -168,7 +175,7 @@ nonisolated enum PostPage {
     }
 }
 
-/// A locked-down web view: no JavaScript, no frames, no stored cookies. Tapping a link hands it to the system.
+/// A locked-down web view: no JavaScript, no frames, no stored cookies. Tapping a link hands it to `open`.
 struct PostWebView: UIViewRepresentable {
     let html: String
     let baseURL: URL

@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 enum Route: Hashable {
     case post(TimelineEntry)
@@ -9,6 +10,12 @@ enum Route: Hashable {
     /// A blyg's own page with its connect steps open: the way in for someone connecting their own blyg.
     case connect(URL)
     case settings
+}
+
+/// Hands an address to the system. SwiftUI's `openURL` inside `RootView` is the app's own link handler, which keeps
+/// posts you follow in the app; this is for the taps that promise the web.
+func openInSafari(_ url: URL) {
+    UIApplication.shared.open(url)
 }
 
 struct RootView: View {
@@ -36,7 +43,7 @@ struct RootView: View {
                     }
                 }
         }
-        // A link to a post on a blyg you follow opens here, not in Safari.
+        // A link to a post on a blyg you follow opens here, not in Safari (`openInSafari` is for the ways out).
         .environment(\.openURL, OpenURLAction { url in
             guard let entry = model.entry(forPage: url) else { return .systemAction }
             path.append(.post(entry))
