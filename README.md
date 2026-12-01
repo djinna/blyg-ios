@@ -7,7 +7,7 @@ Blyglet was called Blyg until 2026-11-22. The app's name is Blyglet, but the rep
 Built during the Blygger hackathon (2026-11-20 to 11-27). Work in progress: reading, posting and the Share extension work; testing on TestFlight. See `BUILD.md` for status and decisions.
 
 - SwiftUI, Swift 6, iOS 18+, Apple frameworks only.
-- No accounts, analytics or servers of its own. It fetches the blygs and feeds you add, plus any images or media their posts link to, which may be hosted elsewhere. When a post links to a post on another blyg, it also fetches that blyg's `blyg.json` and the linked post, to show the linked post under it. When you follow a blyg's blogroll, it fetches that blyg's `blogroll.opml` and then each blyg or feed it lists, as if you'd added them by hand. Searching for a blyg by name fetches blygger.com's public directory (`blygs.json`) and searches it on the phone; what you type isn't sent.
+- No accounts, analytics or servers of its own. It fetches the blygs and feeds you add, plus any images or media their posts link to, which may be hosted elsewhere. When a post links to a post on another blyg, it also fetches that blyg's `blyg.json` and the linked post, to show the linked post under it. When a reply doesn't give the page of the post it answers, opening it fetches the same two files, so "Replying to" can open that page. When you follow a blyg's blogroll, it fetches that blyg's `blogroll.opml` and then each blyg or feed it lists, as if you'd added them by hand. Searching for a blyg by name fetches blygger.com's public directory (`blygs.json`) and searches it on the phone; what you type isn't sent.
 - Posting uses Blygger Studio's owner API. Tokens stay in the iOS Keychain.
 
 ## Build it yourself
