@@ -3,7 +3,7 @@
 //   BLYG_SANDBOX_TOKEN=... node scripts/live-sandbox-sweep.mjs <journal> --apply  removes it
 // Only items named by the journal's "item" lines are touched: each was made by that run and its create reply was read.
 // A "create-attempt" with no matching "item" line is a create whose reply was lost; the sweeper reports it as unresolved
-// and never guesses at an owner. A journal must start with one "mode draft|publish run <id>" line and hold no second one.
+// and never guesses at an owner. A journal is one "mode draft|publish run <id>" line, then at most one create-attempt and its item line.
 // Exit status is non-zero unless every item is confirmed removed: a draft discarded then 404, a public item withdrawn then "withdrawn".
 import fs from "node:fs";
 const base = "https://blyg-sandbox.exe.xyz/api";
@@ -16,10 +16,14 @@ const heads = lines.filter((l) => l.startsWith("mode "));
 const m = /^mode (draft|publish) run [0-9A-F-]{36}$/.exec(heads[0] ?? "");
 if (heads.length !== 1 || lines[0] !== heads[0] || !m) fail("journal is not one run's: expected exactly one leading mode line");
 const mode = m[1];
-const known = /^(item [A-Za-z0-9_-]+|create-attempt)$/;
-if (lines.slice(1).some((l) => !known.test(l))) fail("journal has lines this sweeper does not know");
-const items = [...new Set(lines.filter((l) => l.startsWith("item ")).map((l) => l.slice(5)))];
-const attempts = lines.filter((l) => l === "create-attempt").length;
+// The only sequences one run can write: nothing, "create-attempt", or "create-attempt" then "item <id>". Checked in full,
+// and the file must end in a newline (a torn last record is refused), before any request is sent.
+const rest = lines.slice(1);
+const id = /^item ([A-Za-z0-9_-]+)$/.exec(rest[1] ?? "");
+const valid = rest.length === 0 || (rest[0] === "create-attempt" && (rest.length === 1 || (rest.length === 2 && id)));
+if (!valid || !fs.readFileSync(process.argv[2], "utf8").endsWith("\n")) fail("journal is not a complete record of one run");
+const items = id ? [id[1]] : [];
+const attempts = rest.filter((l) => l === "create-attempt").length;
 let unconfirmed = 0;
 if (attempts > items.length) { console.log(`unresolved: ${attempts - items.length} create(s) with no readable reply; not adopted, left alone`); unconfirmed++; }
 const get = (id) => fetch(`${base}/items/${id}`, { headers: H, redirect: "manual" });

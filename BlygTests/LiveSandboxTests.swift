@@ -26,8 +26,7 @@ enum LiveSandbox {
     struct Refused: Error { let why: String }
 
     /// The only requests a run may send. `owned` holds the ids of the items this run made.
-    static func allowed(_ mode: Mode, method: String, path: String, owned: Set<String>) -> Bool {
-        let parts = path.split(separator: "/").map(String.init)
+    static func allowed(_ mode: Mode, method: String, parts: [String], owned: Set<String>) -> Bool {
         guard parts.count >= 2, parts[0] == "api" else { return false }
         switch (method, parts.dropFirst().joined(separator: "/")) {
         case ("POST", "items"), ("POST", "media"): return true
@@ -41,11 +40,24 @@ enum LiveSandbox {
         }
     }
 
-    /// The item an upload targets: the multipart body's itemId field.
+    /// The path segments of a request URL, or nil unless the path is already canonical: no query, fragment, empty or dot segment,
+    /// trailing slash or percent-encoding. Authorization, counting and ownership all read this one parse, so they cannot disagree
+    /// with what is sent.
+    static func parts(_ url: URL) -> [String]? {
+        guard let c = URLComponents(url: url, resolvingAgainstBaseURL: false), c.query == nil, c.fragment == nil,
+              c.percentEncodedPath.hasPrefix("/") else { return nil }
+        let parts = c.percentEncodedPath.dropFirst().components(separatedBy: "/")
+        return parts.allSatisfy { !$0.isEmpty && $0.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-" || $0 == "_") } } ? parts : nil
+    }
+
+    /// The item an upload targets: the multipart body's one itemId field. A body with no such field, or with the marker more
+    /// than once (a file's bytes could hold it), has no verified target.
     static func uploadTarget(_ body: Data?) -> String? {
-        guard let text = body.flatMap({ String(decoding: $0, as: UTF8.self) }),
-              let range = text.range(of: "name=\"itemId\"\r\n\r\n") else { return nil }
-        return text[range.upperBound...].components(separatedBy: "\r\n").first
+        guard let text = body.flatMap({ String(data: $0, encoding: .isoLatin1) }) else { return nil }
+        let pieces = text.components(separatedBy: "name=\"itemId\"\r\n\r\n")
+        guard pieces.count == 2, let id = pieces[1].components(separatedBy: "\r\n").first,
+              !id.isEmpty, id.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-" || $0 == "_") }) else { return nil }
+        return id
     }
 
     /// Never follows a redirect: the 3xx comes back as the answer, and the token goes nowhere else.
@@ -101,24 +113,25 @@ enum LiveSandbox {
 
         /// The item is remembered first, then journaled; if the journal can't be written the run still knows to clean it up.
         func adopt(_ id: String) throws {
+            guard !id.isEmpty, id.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-" || $0 == "_") }) else { throw Refused(why: "item id not journalable") }
             lock.withLock { _ = ownedIds.insert(id) }
             try write("item \(id)")
         }
 
         /// One create, two upload attempts and, when publishing is the point, one publish: counted before the request goes out.
         private func admit(method: String, url: URL, body: Data?) throws -> String? {
-            let path = url.path
-            guard url.scheme == "https", url.host() == LiveSandbox.host, url.port == nil, url.user == nil,
-                  LiveSandbox.allowed(mode, method: method, path: path, owned: owned) else { throw Refused(why: "\(method) \(url.absoluteString)") }
+            guard url.scheme == "https", url.host() == LiveSandbox.host, url.port == nil, url.user == nil, url.password == nil,
+                  let parts = LiveSandbox.parts(url),
+                  LiveSandbox.allowed(mode, method: method, parts: parts, owned: owned) else { throw Refused(why: "\(method) \(url.absoluteString)") }
             var target: String?
-            if method == "POST", path == "/api/media" {
+            if method == "POST", parts == ["api", "media"] {
                 target = LiveSandbox.uploadTarget(body)
                 guard let target, owned.contains(target) else { throw Refused(why: "upload to an item this run didn't make") }
             }
             try lock.withLock {
-                if method == "POST", path == "/api/items" { creates += 1; if creates > 1 { throw Refused(why: "second create") } }
-                if method == "POST", path == "/api/media" { uploads += 1; if uploads > 2 { throw Refused(why: "third upload") } }
-                if method == "POST", path.hasSuffix("/publish") { publishes += 1; if publishes > 1 { throw Refused(why: "second publish") } }
+                if method == "POST", parts == ["api", "items"] { creates += 1; if creates > 1 { throw Refused(why: "second create") } }
+                if method == "POST", parts == ["api", "media"] { uploads += 1; if uploads > 2 { throw Refused(why: "third upload") } }
+                if method == "POST", parts.count == 4, parts[3] == "publish" { publishes += 1; if publishes > 1 { throw Refused(why: "second publish") } }
             }
             return target
         }
@@ -235,9 +248,11 @@ struct LiveSandboxPublishTests {
         var status = ""
         do {
             let result = try await Poster(client: LiveSandbox.client(transport), origin: LiveSandbox.origin).post(draft) { await log.add($0) }
-            let item = try await LiveSandbox.call("GET", "items/\(result.id)", via: transport).json
-            body = item["contentMd"] as? String ?? ""
-            status = item["status"] as? String ?? ""
+            let read = try await LiveSandbox.call("GET", "items/\(result.id)", via: transport)
+            if read.status == 200, read.json["id"] as? String == result.id {
+                body = read.json["contentMd"] as? String ?? ""
+                status = read.json["status"] as? String ?? ""
+            }
         } catch { problem = error }
         let left = await LiveSandbox.cleanUp(transport)
         #expect(left.isEmpty, "items left on the sandbox, to sweep from the journal: \(left)")
@@ -265,7 +280,9 @@ struct LiveSandboxDraftTests {
         do { _ = try await Poster(client: LiveSandbox.client(transport), origin: LiveSandbox.origin).post(draft) } catch { failure = error }
         let created = transport.owned
         var status: String?
-        if let id = created.first { status = try? await LiveSandbox.call("GET", "items/\(id)", via: transport).json["status"] as? String }
+        if let id = created.first, let read = try? await LiveSandbox.call("GET", "items/\(id)", via: transport), read.status == 200, read.json["id"] as? String == id {
+            status = read.json["status"] as? String
+        }
         let calls = transport.calls
         let left = await LiveSandbox.cleanUp(transport)
         #expect(left.isEmpty, "items left on the sandbox, to sweep from the journal: \(left)")
@@ -396,6 +413,23 @@ struct LiveSandboxOfflineTests {
         #expect(other.owned.isEmpty && other.unresolvedCreates == 1)
     }
 
+    @Test func noncanonicalRoutesAndAmbiguousUploadBodiesAreRefused() async throws {
+        let spy = Spy()
+        let guardian = try LiveSandbox.Guard(mode: .publish, inner: spy, journal: journal())
+        try guardian.adopt("mine")
+        let base = "https://blyg-sandbox.exe.xyz"
+        for path in ["/api//items/mine", "/api/items/mine/", "/api/items/./mine", "/api/items/other/../mine", "/api/items/mine?x=1",
+                     "/api/items/%6Dine", "/api/items/mine#f", "/api/items/mine/publish/", "/api//media"] {
+            #expect(await refused(guardian, request(base + path, path.contains("media") ? "POST" : "DELETE", body: upload(to: "mine"))), "\(path) was not refused")
+        }
+        let twice = Data("--b\r\nContent-Disposition: form-data; name=\"itemId\"\r\n\r\nmine\r\n--b\r\nContent-Disposition: form-data; name=\"itemId\"\r\n\r\nother\r\n--b--".utf8)
+        #expect(await refused(guardian, request(base + "/api/media", "POST", body: twice)), "two itemId fields")
+        #expect(LiveSandbox.uploadTarget(upload(to: "mine")) == "mine")
+        #expect(LiveSandbox.uploadTarget(Data("no field".utf8)) == nil)
+        #expect(throws: LiveSandbox.Refused.self) { try guardian.adopt("../x") }
+        #expect(spy.sent.isEmpty)
+    }
+
     @Test func aJournalThatAlreadyExistsIsRefused() throws {
         let file = journal()
         _ = try LiveSandbox.Guard(mode: .draft, inner: Spy(), journal: file)
@@ -411,8 +445,9 @@ struct LiveSandboxOfflineTests {
         _ = try await guardian.send(request("https://blyg-sandbox.exe.xyz/api/items", "POST"))
         #expect(await LiveSandbox.cleanUp(guardian) == ["d1"], "a draft that still reads back after discard is not cleaned up")
         spy.replies["GET /api/items/d1"] = (200, #"{"id":"d1","revision":3,"status":"public"}"#)
+        let before = spy.sent.count
         #expect(await LiveSandbox.cleanUp(guardian) == ["d1"], "a public item in a draft run is left alone")
-        #expect(!spy.sent.contains { $0.url!.path.hasSuffix("/withdraw") })
+        #expect(!spy.sent.dropFirst(before).contains { $0.httpMethod == "DELETE" || $0.url!.path.hasSuffix("/withdraw") }, "a public item in a draft run must receive no write")
     }
 
     @Test func theBodyCheckRejectsWrongSwappedDuplicateAndExtraImages() {
