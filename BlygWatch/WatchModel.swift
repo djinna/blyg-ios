@@ -23,6 +23,14 @@ final class WatchModel {
         WatchLink.shared.onBlygs = { [weak self] list in self?.setBlygs(list) }
         WatchLink.shared.start()
         setBlygs(WatchLink.shared.blygs())
+        #if DEBUG
+        // Simulators can't tap or dictate: `-draft <words>` opens the check screen; `-autoPost` then posts it.
+        let arguments = ProcessInfo.processInfo.arguments
+        if let at = arguments.firstIndex(of: "-draft"), at + 1 < arguments.count {
+            submit(arguments[at + 1])
+            if arguments.contains("-autoPost") { Task { try? await Task.sleep(for: .seconds(4)); post() } }
+        }
+        #endif
     }
 
     var targetBlyg: WatchBlyg? { blygs.first { $0.origin == target } }

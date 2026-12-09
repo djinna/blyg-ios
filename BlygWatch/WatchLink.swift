@@ -22,10 +22,19 @@ nonisolated final class WatchLink: NSObject, WCSessionDelegate, @unchecked Senda
         if session.activationState != .activated { session.activate() } else { activated.open() }
     }
 
-    /// The last list the iPhone sent; the system keeps it, so it is here before the phone is reachable.
+    private static let savedKey = "blygsFromPhone"
+
+    /// The last list the iPhone sent, or the last non-empty one this watch kept (origins and titles, never a token).
+    /// The system's copy can read empty before activation or while the iPhone app isn't running. If the iPhone has
+    /// really disconnected every blyg, a post still gets its plain answer from the iPhone: not connected.
     func blygs() -> [WatchBlyg] {
         guard WCSession.isSupported() else { return [] }
-        return WatchBlyg.read(context: WCSession.default.receivedApplicationContext)
+        let fromPhone = WatchBlyg.read(context: WCSession.default.receivedApplicationContext)
+        if !fromPhone.isEmpty {
+            UserDefaults.standard.set(WatchBlyg.context(fromPhone), forKey: Self.savedKey)
+            return fromPhone
+        }
+        return WatchBlyg.read(context: UserDefaults.standard.dictionary(forKey: Self.savedKey) ?? [:])
     }
 
     func send(_ post: WatchPost) async throws(WatchLinkError) -> Void {
@@ -35,12 +44,16 @@ nonisolated final class WatchLink: NSObject, WCSessionDelegate, @unchecked Senda
         let session = WCSession.default
         guard session.isReachable else { throw .unreachable }
         let message = post.message
+        // A phone that never answers (out of range, or Blyglet can't start) must not leave "Posting…" up forever.
+        // Trying again is safe: the iPhone posts each draft id once.
         let reply: WatchReply? = await withCheckedContinuation { continuation in
+            let once = Once(continuation)
             nonisolated(unsafe) let message = message
             session.sendMessage(message, replyHandler: { answer in
                 nonisolated(unsafe) let answer = answer
-                continuation.resume(returning: WatchReply(message: answer))
-            }, errorHandler: { _ in continuation.resume(returning: nil) })
+                once.resume(WatchReply(message: answer))
+            }, errorHandler: { _ in once.resume(nil) })
+            DispatchQueue.global().asyncAfter(deadline: .now() + 30) { once.resume(nil) }
         }
         switch reply {
         case .posted: return
@@ -86,5 +99,21 @@ nonisolated final class AsyncGate: @unchecked Sendable {
             }
             if resumeNow { continuation.resume() }
         }
+    }
+}
+
+/// Resumes a continuation the first time it is asked to, however many answers arrive.
+nonisolated final class Once: @unchecked Sendable {
+    private let lock = NSLock()
+    private var continuation: CheckedContinuation<WatchReply?, Never>?
+
+    init(_ continuation: CheckedContinuation<WatchReply?, Never>) { self.continuation = continuation }
+
+    func resume(_ value: WatchReply?) {
+        let taken = lock.withLock { () -> CheckedContinuation<WatchReply?, Never>? in
+            defer { continuation = nil }
+            return continuation
+        }
+        taken?.resume(returning: value)
     }
 }
