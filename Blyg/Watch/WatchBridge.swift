@@ -2,7 +2,7 @@ import Foundation
 import WatchConnectivity
 
 /// Posts what the Apple Watch app sends, with the token in this phone's Keychain. The watch holds no token.
-nonisolated actor WatchPostHandler {
+actor WatchPostHandler {
     private let tokens: any TokenStore
     private let transport: any HTTPTransport
     private var finished: Set<String> = []
@@ -65,7 +65,7 @@ nonisolated final class WatchBridge: NSObject, WCSessionDelegate, @unchecked Sen
 
     /// Sends the connected blygs' origins and titles, never a token. The watch keeps the latest.
     func publish() {
-        guard WCSession.isSupported(), WCSession.default.activationState == .activated, WCSession.default.isWatchAppInstalled else { return }
+        guard WCSession.isSupported(), WCSession.default.activationState == .activated else { return }
         try? WCSession.default.updateApplicationContext(WatchBlyg.context(handler.blygs()))
     }
 
