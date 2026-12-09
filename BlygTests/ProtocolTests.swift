@@ -213,6 +213,23 @@ struct HTMLTextTests {
         #expect(underlined("Fish &<a href='/c'>chips</a> and &am<a href='/split'>p;</a> <a href='/d'>done</a>") == ["chips", "done"])
     }
 
+    // Intent: a row's links are found, and quickly, in a post with a huge run of combining marks, a very long
+    // attribute and many empty anchors after an ampersand.
+    @Test func linksSurviveLongMarksLongTagsAndEmptyAnchorsAfterAnAmpersand() {
+        func underlined(_ html: String) -> [String] {
+            let text = HTMLText.plainText(from: html)
+            return HTMLText.links(in: html, text: text).map { String(Array(text)[$0.range]) }
+        }
+        let clock = ContinuousClock()
+        let marks = String(repeating: "\u{0301}", count: 20_000)
+        let took = clock.measure { #expect(underlined("x\(marks)<a href='/ok'>OK</a>") == ["OK"]) }
+        #expect(took < .seconds(3))
+        let longTitle = String(repeating: "t", count: 6000) + " <a href='/fake'>fake</a> "
+        #expect(underlined("<a title=\"\(longTitle)\" href='/ok'>OK</a> <b>plain</b>") == ["OK"])
+        let empties = String(repeating: "<a href=\"/e\"></a>", count: 5000)
+        #expect(underlined("a &\(empties)x <a href='/r'>real</a>") == ["real"])
+    }
+
     // Intent: the main feed's thread row underlines its three links and nothing else; replies quote the plain text.
     @Test func aFeedRowUnderlinesTheAuthorsLinksOnly() throws {
         let doc = try decode(ItemDocument.self, Fixtures.threadDocument)

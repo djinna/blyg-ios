@@ -112,6 +112,7 @@ nonisolated enum HTMLText {
         // an opening edge (nil for a closing one). They're placed once it's known whether it was an entity.
         private var edges: [(after: Int, href: String?)] = []
         private var held = "" // the decoded scalars of the character being built, which later scalars may join
+        private var heldScalars = 0
         private var lineHasWords = false
         private var pendingSpace = false
         private var started: (at: Int?, href: String)?
@@ -125,7 +126,7 @@ nonisolated enum HTMLText {
             guard pending == nil else { return nil }
             guard let first = held.first, !LinkTracker.separates(first) else { return count }
             let lead = lineHasWords ? (pendingSpace ? 1 : 0) : (count > 0 ? 1 : 0)
-            return count + lead + held.unicodeScalars.count
+            return count + lead + heldScalars
         }
 
         private static func separates(_ char: Character) -> Bool {
@@ -138,7 +139,12 @@ nonisolated enum HTMLText {
         }
 
         func close() {
-            if let pending { edges.append((pending.count, nil)); return }
+            if let pending {
+                // An opening edge straight before this closing one is an empty link: drop both, so what's held
+                // stays small however many empty anchors follow an "&".
+                if let last = edges.last, last.href != nil, last.after == pending.count { edges.removeLast() } else { edges.append((pending.count, nil)) }
+                return
+            }
             defer { started = nil }
             // A link with no visible words is dropped here, so what's kept grows with the excerpt, not the post.
             if let started, let from = started.at, let to = place, to > from { links.append((from..<to, started.href)) }
@@ -190,21 +196,26 @@ nonisolated enum HTMLText {
         /// Gathers decoded scalars into the characters the finished text will hold, so whitespace and line breaks
         /// are told apart as `normalize` does (a decoded CRLF is one character, and not a separator).
         private func emit(_ scalar: Unicode.Scalar) {
-            if !held.isEmpty {
+            // A character built from more than 32 scalars is cut there, so each scalar costs a bounded amount; the
+            // finished text is the same scalars, and its characters are what `links(in:text:)` maps onto.
+            if !held.isEmpty, heldScalars < 32 {
                 var joined = held
                 joined.unicodeScalars.append(scalar)
                 if joined.count == 1 {
                     held = joined
+                    heldScalars += 1
                     return
                 }
-                flush()
             }
+            flush()
             held = String(scalar)
+            heldScalars = 1
         }
 
         private func flush() {
             guard let char = held.first else { return }
             held = ""
+            heldScalars = 0
             if char == "\n" {
                 lineHasWords = false
                 pendingSpace = false
@@ -270,17 +281,16 @@ nonisolated enum HTMLText {
         return (anchorHref(html[html.index(after: tagStart)..<end]), ())
     }
 
-    /// Where the tag starting at `tagStart` really ends: its first `>` outside quotes within 4096 characters. A tag
-    /// with none there isn't closed: it's taken to run to where the search stopped, never to a `>` inside a quote.
+    /// Where the tag starting at `tagStart` really ends: its first `>` outside quotes, however long its attributes
+    /// are. A tag never closed runs to the end of the post. Each tag is measured once, since the scan skips what
+    /// the tag covers, so this costs the length of the post in all.
     private static func quoteAwareEnd(in html: String, tagStart: String.Index) -> (end: String.Index, closed: Bool) {
         var quote: Character?
-        var scanned = 0
         var i = html.index(after: tagStart)
-        while i < html.endIndex, scanned < 4096 {
+        while i < html.endIndex {
             let c = html[i]
             if let q = quote { if c == q { quote = nil } } else if c == "\"" || c == "'" { quote = c } else if c == ">" { return (i, true) }
             i = html.index(after: i)
-            scanned += 1
         }
         return (i, false)
     }
