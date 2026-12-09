@@ -46,10 +46,11 @@ final class FeedLinkUITests: XCTestCase {
         keep(app, as: "largest-text-thread-links")
     }
 
-    /// Other looks and color themes, kept as pictures: each takes its own link color.
+    /// Other looks and color themes, kept as pictures: each takes its own link color. System with Pencil blue takes
+    /// iOS's link color, a different code path from the themed ones.
     @MainActor
     func testLinksInOtherLooksAndPalettes() throws {
-        for (look, palette) in [("studio", "moss"), ("plexSans", "pigletPink"), ("geist", "ink")] {
+        for (look, palette) in [("system", "pencilBlue"), ("studio", "moss"), ("plexSans", "pigletPink"), ("geist", "ink")] {
             let app = launch(["-appearance", look, "-colorTheme", palette])
             XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Elsewhere someone")).firstMatch
                 .waitForExistence(timeout: 30), "the thread row is in the feed:\n\(app.debugDescription)")

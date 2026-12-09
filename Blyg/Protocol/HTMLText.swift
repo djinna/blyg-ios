@@ -10,7 +10,41 @@ nonisolated enum HTMLText {
     private static let skippedTags: Set<String> = ["script", "style", "template", "annotation"]
 
     static func plainText(from html: String) -> String {
+        normalize(decodeEntities(scan(html, trackLinks: false).segments.joined()))
+    }
+
+    /// One `<a href>` in the text of a row.
+    nonisolated struct Link: Sendable, Hashable {
+        /// Character offsets into the row's text, `plainText` of the same HTML cut to some length; always inside it.
+        var range: Range<Int>
+        /// The href as written, entities decoded, possibly empty; it isn't resolved against the post's blyg.
+        var href: String
+    }
+
+    /// An anchor's text is `segments[from..<to]` of a `scan`.
+    private struct Span {
+        var from: Int
+        var to: Int
+        var href: String
+    }
+
+    /// The tag loop `plainText` always ran: the text of `html` before entities and whitespace are dealt with.
+    /// With `trackLinks`, the text is cut into segments at each `<a>` and `</a>`, and the anchors that have an
+    /// href say which segments they hold. Where a tag ends for the text is unchanged (its first `>`), so the
+    /// words are the same either way.
+    private static func scan(_ html: String, trackLinks: Bool) -> (segments: [String], spans: [Span]) {
+        var segments: [String] = []
+        var spans: [Span] = []
         var out = ""
+        var open: (from: Int, href: String)?
+        func boundary() {
+            segments.append(out)
+            out = ""
+        }
+        func closeAnchor() {
+            if let anchor = open { spans.append(Span(from: anchor.from, to: segments.count, href: anchor.href)) }
+            open = nil
+        }
         var index = html.startIndex
         while index < html.endIndex {
             let char = html[index]
@@ -21,6 +55,7 @@ nonisolated enum HTMLText {
             }
             let tag = html[html.index(after: index)..<close]
             let name = tagName(tag)
+            let tagStart = index
             index = html.index(after: close)
             if skippedTags.contains(name), !tag.hasPrefix("/") {
                 // Skip to the matching close tag.
@@ -30,70 +65,121 @@ nonisolated enum HTMLText {
                 }
                 continue
             }
+            if trackLinks, let anchor = anchorTag(in: html, tagStart: tagStart, textEnd: close) {
+                boundary()
+                closeAnchor()
+                if let href = anchor.href { open = (segments.count, href) }
+            }
             if blockTags.contains(name) { out.append("\n") }
         }
-        let decoded = decodeEntities(out)
+        boundary()
+        closeAnchor()
+        return (segments, spans)
+    }
+
+    /// What `plainText` makes of decoded text: one line per block, whitespace collapsed within a line, empty lines gone.
+    private static func normalize(_ decoded: String) -> String {
         let lines = decoded.split(separator: "\n", omittingEmptySubsequences: true).map { line in
             line.split(whereSeparator: { $0 == " " || $0 == "\t" || $0 == "\r" || $0 == "\u{00A0}" }).joined(separator: " ")
         }
         return lines.filter { !$0.isEmpty }.joined(separator: "\n")
     }
 
-    /// One `<a href>` in the text of a row.
-    nonisolated struct Link: Sendable, Hashable {
-        /// Character offsets into the row's text, `plainText` of the same HTML cut to `limit`; always inside it.
-        var range: Range<Int>
-        /// The href as written, entities decoded; it isn't resolved against the post's blyg.
-        var href: String
-    }
-
-    private static let maxLinks = 50
-
-    /// Where each `<a href>` of `html` sits in `text`, which is `plainText(from: html)` cut to some length.
-    /// The text is never touched, so what a row says and what a reply quotes stay what `plainText` gives: a link's
-    /// place is found by asking `plainText` for the HTML before it and through it, and measuring the two on the
-    /// text itself. A link the cut runs through is shortened and one past the cut is left out.
+    /// Where each `<a href>` of `html` sits in `text`, which is `plainText(from: html)` cut to some length. The
+    /// text is never touched, so what a row says and what a reply quotes stay what `plainText` gives. One pass over
+    /// the HTML, then one over its decoded text, which `normalize`'s rules are replayed on to see where each
+    /// anchor's edges land. A link the cut runs through is shortened and one past the cut is left out. When the
+    /// replay doesn't reproduce `text`, or an edge falls inside a composed character, that link is left unstyled.
     static func links(in html: String, text: String) -> [Link] {
-        guard html.contains("<a") || html.contains("<A") else { return [] }
-        let limit = text.count
-        var links: [Link] = []
-        var index = html.startIndex
-        while links.count < maxLinks, let open = html[index...].firstIndex(of: "<"), let gt = html[open...].firstIndex(of: ">") {
-            let tag = html[html.index(after: open)..<gt]
-            index = html.index(after: gt)
-            if skippedTags.contains(tagName(tag)), !tag.hasPrefix("/") {
-                if let end = html.range(of: "</\(tagName(tag))", options: .caseInsensitive, range: index..<html.endIndex) { index = end.upperBound }
-                continue
+        guard html.range(of: "<a", options: .caseInsensitive) != nil else { return [] }
+        let scanned = scan(html, trackLinks: true)
+        guard !scanned.spans.isEmpty else { return [] }
+
+        var decoded = ""
+        var scalarAt = [0] // where each segment boundary falls, in the decoded text's unicode scalars
+        for segment in scanned.segments {
+            let piece = decodeEntities(segment)
+            decoded += piece
+            scalarAt.append(scalarAt[scalarAt.count - 1] + piece.unicodeScalars.count)
+        }
+        let chars = Array(decoded)
+        var charAtScalar: [Int: Int] = [:]
+        var scalars = 0
+        for (i, char) in chars.enumerated() {
+            charAtScalar[scalars] = i
+            scalars += char.unicodeScalars.count
+        }
+        charAtScalar[scalars] = chars.count
+        let marks = scalarAt.map { charAtScalar[$0] } // nil: inside a composed character
+
+        var out = ""
+        var outCount = 0
+        var lineHasWords = false
+        var pendingSpace = false
+        var mapped = [Int?](repeating: nil, count: marks.count)
+        var next = 0
+        func mapMarks(upTo i: Int) {
+            while next < marks.count, marks[next] == nil || marks[next]! <= i {
+                if marks[next] != nil { mapped[next] = outCount }
+                next += 1
             }
-            guard let href = anchorHref(tag), let close = closingAnchor(in: html, from: index) else { continue }
-            let before = plainText(from: String(html[..<open]))
-            let through = plainText(from: String(html[..<close]))
-            guard through.hasPrefix(before), through.hasPrefix(text) || text.hasPrefix(through) else { continue }
-            let chars = Array(through)
-            var start = before.count
-            let end = min(through.count, limit)
-            while start < end, chars[start].isWhitespace { start += 1 }
-            if start >= end { if start >= limit { break } else { continue } }
-            links.append(Link(range: start..<end, href: href))
         }
-        return links
+        for (i, char) in chars.enumerated() {
+            mapMarks(upTo: i)
+            if char == "\n" {
+                lineHasWords = false
+                pendingSpace = false
+            } else if char == " " || char == "\t" || char == "\r" || char == "\u{00A0}" {
+                if lineHasWords { pendingSpace = true }
+            } else {
+                if lineHasWords {
+                    if pendingSpace { out.append(" "); outCount += 1 }
+                } else if outCount > 0 {
+                    out.append("\n"); outCount += 1
+                }
+                out.append(char)
+                outCount += 1
+                lineHasWords = true
+                pendingSpace = false
+            }
+        }
+        mapMarks(upTo: chars.count)
+        guard out.count == outCount, out.hasPrefix(text) else { return [] }
+
+        let shown = Array(text)
+        return scanned.spans.compactMap { span in
+            guard var start = mapped[span.from], let end = mapped[span.to].map({ min($0, shown.count) }) else { return nil }
+            while start < end, shown[start].isWhitespace { start += 1 }
+            return start < end ? Link(range: start..<end, href: span.href) : nil
+        }
     }
 
-    /// The `</a>` that closes an anchor opened before `from`: not `</abbr>` and the like.
-    private static func closingAnchor(in html: String, from: String.Index) -> String.Index? {
-        var search = from
-        while let found = html.range(of: "</a", options: .caseInsensitive, range: search..<html.endIndex) {
-            let next = html[found.upperBound...].first
-            if next == ">" || next?.isWhitespace == true { return found.lowerBound }
-            search = found.upperBound
+    /// For the tag starting at `tagStart` (whose text-wise end is `textEnd`): nil unless it opens or closes an `<a>`;
+    /// else the href of an opening one, nil for a closing one or one without. `<a-b>` and `</abbr>` are other
+    /// elements. Attributes are read to the first `>` outside quotes, though the text goes on from the first `>`.
+    private static func anchorTag(in html: String, tagStart: String.Index, textEnd: String.Index) -> (href: String?, closing: Bool)? {
+        let inner = html[html.index(after: tagStart)..<textEnd]
+        let closing = inner.first == "/"
+        let body = closing ? inner.drop(while: { $0 == "/" || $0 == " " }) : inner
+        guard let first = body.first, first == "a" || first == "A",
+              body.dropFirst().first.map({ $0.isWhitespace || $0 == "/" }) ?? true else { return nil }
+        if closing { return (nil, true) }
+        var end = textEnd
+        var quote: Character?
+        var scanned = 0
+        var i = html.index(after: tagStart)
+        while i < html.endIndex, scanned < 4096 {
+            let c = html[i]
+            if let q = quote { if c == q { quote = nil } } else if c == "\"" || c == "'" { quote = c } else if c == ">" { end = i; break }
+            i = html.index(after: i)
+            scanned += 1
         }
-        return nil
+        return (anchorHref(html[html.index(after: tagStart)..<max(end, textEnd)]), false)
     }
 
-    /// The href of an `<a ...>` tag's contents (what's between the angle brackets), or nil when it isn't an anchor
-    /// with one: `<a-b href>` is another element, and `title="x href=y"` holds no attribute.
+    /// The href of an `<a ...>` tag's contents (what's between the angle brackets), or nil when it has none:
+    /// `title="x href=y"` holds no attribute. An empty href is still one.
     private static func anchorHref(_ tag: Substring) -> String? {
-        guard let first = tag.first, first == "a" || first == "A", tag.dropFirst().first?.isWhitespace == true else { return nil }
         var rest = tag.dropFirst()
         while true {
             rest = rest.drop(while: { $0.isWhitespace || $0 == "/" })
@@ -111,10 +197,7 @@ nonisolated enum HTMLText {
                 value = rest.prefix(while: { !$0.isWhitespace })
                 rest = rest.dropFirst(value.count)
             }
-            if name.lowercased() == "href" {
-                let href = decodeEntities(String(value)).trimmingCharacters(in: .whitespacesAndNewlines)
-                return href.isEmpty ? nil : href
-            }
+            if name.lowercased() == "href" { return decodeEntities(String(value)).trimmingCharacters(in: .whitespacesAndNewlines) }
         }
     }
 

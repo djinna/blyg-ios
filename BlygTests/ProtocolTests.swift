@@ -133,24 +133,38 @@ struct HTMLTextTests {
         #expect(links.map { String(Array(text)[$0.range]) } == ["the \"print\" guide", "this", "last"])
     }
 
-    // Intent: the 600-character cut of a row. A link the cut runs through is shortened; one past it is left out.
-    @Test func aLinkAtTheCutIsShortenedAndOnePastItIsDropped() {
-        let html = "<p>" + String(repeating: "a", count: 590) + " <a href=\"https://example.org/x\">linked words</a> <a href=\"https://example.org/y\">later</a></p>"
+    // Intent: the 600-character cut of a main-feed row. A link the cut runs through is shortened; one past it is dropped.
+    @Test func aLinkAtTheRowsCutIsShortenedAndOnePastItIsDropped() throws {
+        let html = "<p>" + String(repeating: "a", count: 590) + " <a href=\\\"https://example.org/x\\\">linked words</a> <a href=\\\"https://example.org/y\\\">later</a></p>"
+        let json = """
+        {"blyg":"0.4","id":"\(Fixtures.fragmentPlain)","kind":"fragment","origin":"https://sample.example/","created":"2026-11-15T07:30:00Z","updated":"2026-11-15T07:30:00Z","version":1,"content_md":"x","content_html":"\(html)","media":[]}
+        """
+        let doc = try decode(ItemDocument.self, json)
+        var blyg = SavedBlyg(origin: URL(string: "https://sample.example/")!, manifest: Manifest(blyg: "0.4"), addedAt: .now)
+        blyg.items[doc.id] = SavedItem(id: doc.id, kind: doc.kind, version: doc.version, versionSeenAt: .now, document: doc)
+        let row = try #require(Library(blygs: [blyg]).timeline(now: feedNow).first)
+        #expect(row.excerpt == String(repeating: "a", count: 590) + " linked wo")
+        let styled = try #require(row.styledExcerpt)
+        let underlined = styled.runs.filter { $0.underlineStyle == .single }.map { String(styled[$0.range].characters) }
+        #expect(underlined == ["linked wo"])
+    }
+
+    // Intent: every link inside the excerpt is found, however many.
+    @Test func everyLinkInTheExcerptIsFound() {
+        let html = "<p>" + (1...80).map { "<a href=\"/\($0)\">w\($0)</a>" }.joined(separator: " ") + "</p>"
         let text = String(HTMLText.plainText(from: html).prefix(600))
-        #expect(text.count == 600)
         let links = HTMLText.links(in: html, text: text)
-        #expect(links.map(\.range) == [591..<600])
-        #expect(links.map(\.href) == ["https://example.org/x"])
-        #expect(String(Array(text)[591..<600]) == "linked wo")
+        #expect(links.count == 80)
+        #expect(links.last.map { String(Array(text)[$0.range]) } == "w80")
     }
 
     // Intent: only real links are styled, and a letter joined across a link's edge can't push a range past the text.
     @Test func onlyRealAnchorsCountAndRangesStayInsideTheText() {
-        let html = "<p><a-b href=\"https://x.example/\">custom</a-b> <a title=\"x href=https://y.example/\">bare</a> <abbr>abbr</abbr> <a href=\"/ok\">fine</a> e<a href=\"/z\">\u{0301}x</a></p>"
+        let html = "<p><a-b href=\"https://x.example/\">custom</a-b> <a title=\"x href=https://y.example/\">bare</a> <abbr>abbr</abbr> <a href=\"/ok\">fine</a> <a title=\"a>b\" href=\"/quoted\">q</a> <a href=\"\">empty</a> <!-- </a> --> e<a href=\"/z\">\u{0301}x</a></p>"
         let text = HTMLText.plainText(from: html)
         let links = HTMLText.links(in: html, text: text)
         // "/z" starts inside a composed character, so it is left unstyled rather than cut through.
-        #expect(links.map(\.href) == ["/ok"])
+        #expect(links.map(\.href) == ["/ok", "/quoted", ""])
         #expect(links.allSatisfy { $0.range.upperBound <= text.count && !$0.range.isEmpty })
         let styled = HTMLText.styled(text, links: [.init(range: 3..<(text.count + 5), href: "/bad")])
         #expect(styled?.runs.contains { $0.underlineStyle == .single } == false)
