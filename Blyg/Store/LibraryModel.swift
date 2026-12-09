@@ -547,7 +547,7 @@ final class LibraryModel {
     /// The replies each post's walk has already tried to read, kept or not, so Show more reads only new ones. A fresh
     /// opening starts again, so a reply that failed once is retried then.
     @ObservationIgnored private var tried: [String: Set<String>] = [:]
-    /// The largest batch last asked for, per post.
+    /// The batch size last asked for, per post: asking for more than that is Show more.
     @ObservationIgnored private var asked: [String: Int] = [:]
 
     /// The saved blyg and item for a post named by an origin and id, the origin compared as the app compares addresses.
@@ -599,23 +599,29 @@ final class LibraryModel {
         let shown = Array(all.prefix(limit))
         let loader = LinkedPostLoader(fetcher: fetcher)
         let (origin, id) = (entry.origin, entry.document.id)
-        let read = await withTaskGroup(of: (String, Responses.Fetched)?.self) { group in
+        // A read counts as tried only if it ran to its end: a Show more tap cancels the batch still loading, and the
+        // replies it hadn't finished must be read by the next call.
+        let read = await withTaskGroup(of: (key: String, reply: Responses.Fetched?, finished: Bool).self) { group in
             for candidate in shown {
                 let key = Self.replyKey(to: entry, origin: candidate.origin, id: candidate.id)
                 if fetchedReplies[key] != nil || tried[post, default: []].contains(key) { continue }
-                tried[post, default: []].insert(key)
                 group.addTask {
-                    guard let post = await loader.fetch(candidate), Responses.names(post.document.stubOf, origin: origin, id: id) else { return nil }
-                    let held = SavedBlyg(origin: post.origin, manifest: post.manifest, addedAt: .now)
-                    let reply = TimelineEntry(blyg: held, document: post.document, sortDate: BlygDate.parse(post.document.created) ?? .now)
-                    return Response.make(reply).map { (key, Responses.Fetched(response: $0, entry: reply)) }
+                    let fetched = await loader.fetch(candidate)
+                    guard !Task.isCancelled else { return (key, nil, false) }
+                    guard let fetched, Responses.names(fetched.document.stubOf, origin: origin, id: id) else { return (key, nil, true) }
+                    let held = SavedBlyg(origin: fetched.origin, manifest: fetched.manifest, addedAt: .now)
+                    let reply = TimelineEntry(blyg: held, document: fetched.document, sortDate: BlygDate.parse(fetched.document.created) ?? .now)
+                    return (key, Response.make(reply).map { Responses.Fetched(response: $0, entry: reply) }, true)
                 }
             }
-            var out: [(String, Responses.Fetched)] = []
-            for await result in group { if let result { out.append(result) } }
+            var out: [(key: String, reply: Responses.Fetched?, finished: Bool)] = []
+            for await result in group { out.append(result) }
             return out
         }
-        for (key, reply) in read { fetchedReplies[key] = reply }
+        for result in read {
+            if result.finished { tried[post, default: []].insert(result.key) }
+            if let reply = result.reply { fetchedReplies[result.key] = reply }
+        }
         // The library may have changed while those were read: a saved copy decides, so a reply saved or withdrawn in the
         // meantime follows it.
         var merged = saved.filter { reply in savedItem(origin: reply.origin, id: reply.itemID)?.item.isShowable ?? true }

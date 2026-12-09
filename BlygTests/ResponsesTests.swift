@@ -293,6 +293,20 @@ struct ResponsesTests {
         #expect(goneReads() > firstTry, "a fresh opening, asking for no more than before, tries it again")
     }
 
+    @Test func aBatchCancelledByAnotherShowMoreTapIsReadAgain() async throws {
+        let fetcher = FakeFetcher.sample()
+        let gate = fetcher.delayNext("https://replies.example/items/\(Fixtures.reply).json")
+        let (model, _) = try await connectedElsewhere(mentions: (200, mentions()), fetcher: fetcher)
+        let entry = try entry(model)
+        let batch = Task { await model.responses(to: entry) }
+        await until { gate.wasReached }
+        batch.cancel()
+        gate.release()
+        _ = await batch.value
+        let next = await model.responses(to: entry, limit: Responses.batch * 2)
+        #expect(next.replies.map(\.itemID) == [Fixtures.reply], "a reply whose read was cancelled is read by the next batch")
+    }
+
     @Test func aWithdrawnParentsPageFetchedOnceIsReusedForTheSession() async throws {
         let fetcher = FakeFetcher.sample()
         let model = try await model(following: ["https://sample.example/"], fetcher: fetcher)

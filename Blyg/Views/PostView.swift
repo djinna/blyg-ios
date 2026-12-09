@@ -201,8 +201,8 @@ nonisolated enum PostPage {
     /// The fragment of the "Show more" link: it reads another batch of replies instead of leaving the page.
     static let showMoreAnchor = "show-more-responses"
 
-    /// Each row links to its own position in the list, not to the reply's page: two rows can share a permalink, and
-    /// the app opens a row's reply by its origin and id (see `PostView.follow`).
+    /// A row links to its reply's identity, not to the reply's page: two rows can share a permalink, and the app opens
+    /// a row's reply by its origin and id (see `PostView.follow`).
     static let responseAnchorPrefix = "blyglet-response-"
     /// The row's own identity (its `Response.id`, percent-encoded), not its position: the list can re-sort between a tap
     /// and the page it was drawn from.
