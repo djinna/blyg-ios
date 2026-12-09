@@ -3,7 +3,8 @@ import os
 
 // A small hand-written client for the Blygger Studio owner API: only the calls this app makes.
 // Names follow Studio's OpenAPI operationIds (contract 5.14.0, Studio 0.65.0). Checked against the
-// sandbox with Studio's own JS SDK before being written here.
+// sandbox with Studio's own JS SDK before being written here, except `inboundReplies` (`GET /mentions`), whose
+// shape comes from Studio 5.14's openapi.json and has not yet been read from a real answer.
 
 nonisolated struct StudioCapabilities: Decodable, Sendable, Equatable {
     var contractVersion: String
@@ -55,7 +56,7 @@ nonisolated struct StudioSubscriptionPage: Decodable, Sendable, Equatable {
     nonisolated struct Page: Decodable, Sendable, Equatable { var nextCursor: String? }
 }
 
-/// One inbound receipt from `GET /mentions` (Studio API 5.14): another blyg's post that names one of this blyg's,
+/// One inbound receipt from `GET /mentions` (Studio API 5.14, as its openapi.json documents it): another blyg's post that names one of this blyg's,
 /// as this Studio checked it (§15.5). Only the members a reader needs; everything is optional so an answer
 /// with a member of another shape still reads.
 nonisolated struct StudioMention: Decodable, Sendable, Equatable {
@@ -300,15 +301,21 @@ nonisolated struct StudioClient: Sendable {
         return all
     }
 
-    /// The replies this Studio has checked for one of its blyg's posts (`GET /mentions`, inbound), following the cursor.
+    /// The replies this Studio has checked for one of its blyg's posts (`GET /mentions`, inbound), following the
+    /// cursor. At most `maxMentionPages` requests are made, and a cursor seen twice ends the walk, so a Studio that
+    /// answers with the same page again can't keep this reading.
+    static let maxMentionPages = 20
+
     func inboundReplies(toItem itemID: String) async throws -> [StudioMention] {
         var all: [StudioMention] = []
         var cursor: String?
-        repeat {
+        var seen: Set<String> = []
+        for _ in 0..<Self.maxMentionPages {
             let page: StudioMentionPage = try await send(Requests.listInboundMentions(api: api, token: token, targetItemId: itemID, cursor: cursor))
             all += page.items.filter(\.isShownReply)
-            cursor = page.page.nextCursor
-        } while cursor != nil && all.count < 200
+            guard let next = page.page.nextCursor, seen.insert(next).inserted else { break }
+            cursor = next
+        }
         return all
     }
 

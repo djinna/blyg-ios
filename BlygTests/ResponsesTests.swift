@@ -103,7 +103,7 @@ struct ResponsesTests {
 
     /// `GET /mentions?direction=inbound` as Studio 5.14's openapi.json describes it (members trimmed to the ones named
     /// there; not recorded from the sandbox). Four receipts: a verified reply, a hidden one, a failed one, and a link.
-    private func mentions(source: String = "https://replies.example/", id: String = Fixtures.reply) -> String {
+    private func mentions(source: String = "https://replies.example/", id: String = Fixtures.reply, leading: [(String, String)] = [], next: String? = nil) -> String {
         func receipt(_ n: Int, relation: String, status: String, hidden: Bool, source: String, id: String) -> String {
             """
             {"id":"m\(n)","source":"\(source)items/\(id).json","target":"https://elsewhere.example/blyg/f/\(Fixtures.elsewherePost)/",\
@@ -113,11 +113,12 @@ struct ResponsesTests {
             "sourceAuthor":{"name":"Rae Reply"}}
             """
         }
-        let items = [receipt(1, relation: "stub", status: "verified", hidden: false, source: source, id: id),
+        let earlier = leading.enumerated().map { receipt(10 + $0.offset, relation: "stub", status: "verified", hidden: false, source: $0.element.0, id: $0.element.1) }
+        let items = earlier + [receipt(1, relation: "stub", status: "verified", hidden: false, source: source, id: id),
                      receipt(2, relation: "stub", status: "verified", hidden: true, source: "https://hidden.example/", id: "h1"),
                      receipt(3, relation: "stub", status: "failed", hidden: false, source: "https://failed.example/", id: "f1"),
                      receipt(4, relation: "link", status: "verified", hidden: false, source: "https://links.example/", id: "l1")]
-        return #"{"items":[\#(items.joined(separator: ","))],"page":{"limit":100,"nextCursor":null},"direction":"inbound"}"#
+        return #"{"items":[\#(items.joined(separator: ","))],"page":{"limit":100,"nextCursor":\#(next.map { "\"\($0)\"" } ?? "null")},"direction":"inbound"}"#
     }
 
     private var mentionsKey: String {
@@ -139,7 +140,7 @@ struct ResponsesTests {
         let fetcher = FakeFetcher.sample()
         let (model, transport) = try await connectedElsewhere(mentions: (200, mentions()), fetcher: fetcher)
         let entry = try entry(model)
-        let list = await model.responses(to: entry, saved: await model.savedResponses(to: entry))
+        let list = await model.responses(to: entry).replies
         #expect(list.map(\.itemID) == [Fixtures.reply], "hidden, failed and link receipts are not replies")
         #expect(list.first?.excerpt == "And you can see where it ends.")
         let request = try #require(transport.sent.last)
@@ -150,8 +151,10 @@ struct ResponsesTests {
                 "a hidden, unverified or link receipt costs no fetch")
 
         let link = try #require(list.first?.link)
-        let opened = try #require(model.entry(forPage: link))
+        let row = try #require(list.first)
+        let opened = try #require(model.entry(for: row))
         #expect(opened.document.id == Fixtures.reply && opened.origin == Fixtures.repliesOrigin)
+        #expect(PostPage.responseList(list).contains("href=\"\(link.absoluteString)\""))
     }
 
     @Test func aFollowedRepliersSavedCopyIsUsedAndFetchesNothingMore() async throws {
@@ -160,31 +163,75 @@ struct ResponsesTests {
         try await model.add("https://replies.example/")
         let before = fetcher.requestCount
         let entry = try entry(model)
-        let list = await model.responses(to: entry, saved: await model.savedResponses(to: entry))
+        let list = await model.responses(to: entry).replies
         #expect(list.map(\.itemID) == [Fixtures.reply], "listed once, not twice")
         #expect(fetcher.requestCount == before)
+        let row = try #require(list.first)
+        #expect(model.entry(for: row)?.origin == Fixtures.repliesOrigin, "opens the saved copy")
     }
 
     @Test func aReceiptWhoseItemDoesNotNameThePostIsNotShown() async throws {
         // Studio says "replies.example/<id>" replied, but that item answers another post: believe the item, not the receipt.
         let (model, _) = try await connectedElsewhere(mentions: (200, mentions(id: Fixtures.fragmentPlain)))
-        let list = await model.responses(to: try entry(model), saved: [])
-        #expect(list.isEmpty)
+        #expect(await model.responses(to: try entry(model)).replies.isEmpty)
     }
 
     @Test func whenYourStudioCannotBeReadTheSavedRepliesStandAlone() async throws {
         let (model, _) = try await connectedElsewhere(mentions: (500, #"{"code":"boom","message":"boom"}"#))
-        let saved = [Response(origin: Fixtures.repliesOrigin, itemID: "r", link: URL(string: "https://replies.example/t/r/")!,
-                              blygTitle: "Reply Notes", author: nil, created: Fixtures.now, excerpt: "kept")]
-        #expect(await model.responses(to: try entry(model), saved: saved) == saved)
+        try await model.add("https://replies.example/")
+        let result = await model.responses(to: try entry(model))
+        #expect(result.replies.map(\.itemID) == [Fixtures.reply])
+        #expect(!result.hasMore)
     }
 
     @Test func aPostOnABlygYouAreNotConnectedToAsksNoStudio() async throws {
         let transport = FakeTransport([:])
         let model = LibraryModel(store: nil, fetcher: FakeFetcher.sample(), tokens: MemoryTokenStore(), transport: transport)
         try await model.add("https://elsewhere.example/blyg/")
-        #expect(await model.responses(to: try entry(model), saved: []).isEmpty)
+        #expect(await model.responses(to: try entry(model)).replies.isEmpty)
         #expect(transport.sent.isEmpty)
+    }
+
+    @Test func checkedRepliesBeyondTheFirstBatchWaitForShowMore() async throws {
+        // One unreadable receipt ahead of the real reply, with a batch of one: the reply is the second candidate.
+        let (model, _) = try await connectedElsewhere(mentions: (200, mentions(leading: [("https://gone.example/", "g1")])))
+        let entry = try entry(model)
+        let first = await model.responses(to: entry, limit: 1)
+        #expect(first.replies.isEmpty && first.hasMore)
+        let all = await model.responses(to: entry, limit: 2)
+        #expect(all.replies.map(\.itemID) == [Fixtures.reply] && !all.hasMore)
+    }
+
+    @Test func aCursorThatRepeatsEndsTheWalkAfterTwoRequests() async throws {
+        let (model, transport) = try await connectedElsewhere(mentions: (200, mentions(next: "c1")))
+        transport.set(mentionsKey + "&cursor=c1", (200, mentions(next: "c1")))
+        let replies = await model.responses(to: try entry(model)).replies
+        #expect(replies.map(\.itemID) == [Fixtures.reply], "the same receipt on both pages shows once")
+        #expect(transport.keys.filter { $0.contains("/mentions") }.count == 2)
+    }
+
+    @Test func theResponsesComeAboveTheVersionsAndThePermalink() throws {
+        var reply = try decode(ItemDocument.self, Fixtures.replyDocument)
+        reply.version = 2
+        let row = Response(origin: Fixtures.repliesOrigin, itemID: "r1", link: URL(string: "https://replies.example/t/r1/")!,
+                           blygTitle: "Reply Notes", author: nil, created: Fixtures.now, excerpt: "kept")
+        let page = PostPage.html(for: TimelineEntry(origin: Fixtures.elsewhereOrigin, blygTitle: "Notes", document: reply,
+                                                   sortDate: Fixtures.now, excerpt: "", imageURL: nil),
+                                 pageURL: URL(string: "https://elsewhere.example/blyg/t/x/"), theme: Theme(appearance: .system), responses: [row])
+        let responses = try #require(page.range(of: "aria-label=\"Responses\"")?.lowerBound)
+        let versions = try #require(page.range(of: "aria-label=\"Versions\"")?.lowerBound)
+        let address = try #require(page.range(of: "class=\"permalink\"")?.lowerBound)
+        #expect(responses < versions && versions < address)
+    }
+
+    @Test func theAnsweredPostsWordsSitDirectlyUnderTheReplyingToLink() async throws {
+        let model = try await model(following: ["https://elsewhere.example/blyg/"])
+        let reply = try decode(ItemDocument.self, Fixtures.replyDocument)
+        let answered = try #require(model.answeredPost(for: reply))
+        let page = PostPage.html(for: TimelineEntry(origin: Fixtures.repliesOrigin, blygTitle: "Reply Notes", document: reply,
+                                                   sortDate: Fixtures.now, excerpt: "", imageURL: nil),
+                                 pageURL: nil, theme: Theme(appearance: .system), answered: answered)
+        #expect(page.contains("</a></p><p class=\"cited\">\(HTMLText.escape(String(answered.excerpt.prefix(240))))</p>"))
     }
 
     private func savedReplies() throws -> SavedBlyg {

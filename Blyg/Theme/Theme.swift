@@ -229,6 +229,7 @@ nonisolated struct Theme: Sendable {
         .quote-source { font: -apple-system-footnote; font-family: \(fonts.apparatus); color: var(--soft); margin: -0.5em 0 1.2em 1.1em; }
         .quote-source a { color: var(--soft); }
         .linked { margin: 1.6em 0 0; }
+        .responses .more { margin: 0.6em 0 0; font: -apple-system-footnote; font-family: \(fonts.apparatus); }
         .linked-label { font: -apple-system-caption1; font-family: \(fonts.apparatus); color: var(--pencil); text-transform: uppercase; letter-spacing: 0.06em; margin: 0 0 0.5em; }
         .card { display: block; color: var(--ink); text-decoration: none; border: 1px solid var(--rule); border-left: 2px solid var(--pencil);
           border-radius: 2px; padding: 0.6em 0.8em; margin: 0 0 0.7em; }

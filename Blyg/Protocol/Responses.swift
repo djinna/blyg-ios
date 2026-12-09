@@ -14,15 +14,16 @@ nonisolated struct Response: Sendable, Hashable, Identifiable {
 
     var id: String { origin.absoluteString + "#" + itemID }
 
-    /// The row for a reply document, or nil when it's withdrawn or has no page.
-    static func make(_ document: ItemDocument, origin: URL, blygTitle: String, seen: Date?) -> Response? {
+    /// The row for a reply's entry, or nil when it's withdrawn or has no page. The excerpt is the entry's own text,
+    /// so a reply's HTML is read through once.
+    static func make(_ entry: TimelineEntry) -> Response? {
+        let document = entry.document
         guard document.kind == ItemKind.fragment.rawValue || document.kind == ItemKind.thread.rawValue,
-              let link = BlygURL.page(for: document, origin: origin) else { return nil }
+              let link = BlygURL.page(for: document, origin: entry.origin) else { return nil }
         let author = document.author?.name?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let text = HTMLText.plainText(from: HTMLText.withoutTransclusions(document.contentHTML).html)
-        return Response(origin: origin, itemID: document.id, link: link, blygTitle: blygTitle,
-                        author: author?.isEmpty == false ? author : nil, created: BlygDate.parse(document.created) ?? seen,
-                        excerpt: String(text.prefix(Responses.excerptLimit)))
+        return Response(origin: entry.origin, itemID: document.id, link: link, blygTitle: entry.blygTitle,
+                        author: author?.isEmpty == false ? author : nil, created: BlygDate.parse(document.created) ?? entry.sortDate,
+                        excerpt: String(entry.excerpt.prefix(Responses.excerptLimit)))
     }
 }
 
@@ -32,6 +33,15 @@ nonisolated struct Response: Sendable, Hashable, Identifiable {
 nonisolated enum Responses {
     /// How much of a reply the section shows.
     static let excerptLimit = 160
+
+    /// Replies shown at first, and added by each "Show more": every one from a blyg this phone doesn't hold costs two small GETs.
+    static let batch = 20
+
+    /// A reply read from its own blyg, ready to show and to open: built off the main actor.
+    struct Fetched: Sendable {
+        var response: Response
+        var entry: TimelineEntry
+    }
 
     /// Whether `stub` names the post `id` on `origin`. The origin is compared as the app compares addresses
     /// everywhere else (`LinkedPosts.samePage`): case in the host and a trailing slash don't matter.
@@ -47,9 +57,8 @@ nonisolated enum Responses {
         for blyg in blygs where !blyg.isFeed {
             for item in blyg.items.values {
                 guard item.isShowable, let document = item.document, names(document.stubOf, origin: origin, id: id) else { continue }
-                if let response = Response.make(document, origin: blyg.origin, blygTitle: blyg.title, seen: item.versionSeenAt) {
-                    found.append(response)
-                }
+                let entry = TimelineEntry(blyg: blyg, document: document, sortDate: item.versionSeenAt)
+                if let response = Response.make(entry) { found.append(response) }
             }
         }
         return oldestFirst(found)

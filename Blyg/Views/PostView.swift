@@ -5,12 +5,15 @@ struct PostView: View {
     let entry: TimelineEntry
     @Environment(LibraryModel.self) private var model
     @Environment(\.openURL) private var openURL
+    @Environment(\.openEntry) private var openEntry
     @Environment(\.theme) private var theme
     @State private var replying = false
     @State private var linked: [LinkedPost]?
     @State private var replyPage: URL?
     @State private var quotePages: [LinkedPosts.Candidate: URL] = [:]
     @State private var responses: [Response] = []
+    @State private var moreResponses = false
+    @State private var responseLimit = Responses.batch
     @State private var answered: LinkedPost?
 
     /// The post as a reply target: what Reply sends as `stubOf`.
@@ -33,7 +36,16 @@ struct PostView: View {
     /// A tapped link. The post's own address, under the post, leads out to the web: the app's link handler would
     /// only open this same post again.
     private func follow(_ url: URL) {
-        if let pageURL, LinkedPosts.samePage(url, pageURL) { openInSafari(url) } else { openURL(url) }
+        // A Responses row opens its own reply, by origin and id: the reply's page address can't say which item it is.
+        if let reply = responses.first(where: { $0.link == url }), let reply = model.entry(for: reply) {
+            openEntry(reply)
+        } else if url.fragment == PostPage.showMoreAnchor, LinkedPosts.samePage(url.withoutFragment, entry.origin) {
+            responseLimit += Responses.batch
+        } else if let pageURL, LinkedPosts.samePage(url, pageURL) {
+            openInSafari(url)
+        } else {
+            openURL(url)
+        }
     }
 
     private func quoteSource(origin: URL, id: String) -> QuoteSources.Source {
@@ -45,7 +57,7 @@ struct PostView: View {
         PostWebView(html: PostPage.html(for: entry, pageURL: pageURL, theme: theme, quoteSource: quoteSource,
                                         linked: entry.isFeed ? [] : linked ?? model.savedLinkedPosts(for: entry.document, origin: entry.origin),
                                         replyPage: replyPage ?? model.knownReplyPage(for: entry.document),
-                                        responses: responses,
+                                        responses: responses, moreResponses: moreResponses,
                                         answered: answered ?? model.answeredPost(for: entry.document)),
                     baseURL: entry.origin, open: follow)
         // Cards from blygs this phone doesn't hold arrive a moment later; the web view keeps its scroll position.
@@ -56,9 +68,12 @@ struct PostView: View {
             answered = model.answeredPost(for: entry.document)
         }
         .task(id: entry.id) { if !entry.isFeed { quotePages = await model.quotePages(for: entry.document, origin: entry.origin) } }
-        .task(id: entry.id) {
-            responses = await model.savedResponses(to: entry)
-            responses = await model.responses(to: entry, saved: responses)
+        .task(id: "\(entry.id) \(responseLimit)") {
+            // The saved replies show at once; the Studio-checked ones join them when they've been read.
+            if responses.isEmpty { responses = await model.savedResponses(to: entry) }
+            let (replies, more) = await model.responses(to: entry, limit: responseLimit)
+            responses = replies
+            moreResponses = more
         }
         .accessibilityIdentifier("postWebView")
         .background(theme.page.ignoresSafeArea())
@@ -109,7 +124,7 @@ nonisolated enum PostPage {
     static func html(for entry: TimelineEntry, pageURL: URL?, theme: Theme,
                      quoteSource: (URL, String) -> QuoteSources.Source = { origin, _ in .init(title: origin.host() ?? "") },
                      linked: [LinkedPost] = [], replyPage: URL? = nil,
-                     responses: [Response] = [], answered: LinkedPost? = nil) -> String {
+                     responses: [Response] = [], moreResponses: Bool = false, answered: LinkedPost? = nil) -> String {
         let document = entry.document
         let posted = formatted(document.created)
         let updated = formatted(document.updated)
@@ -161,7 +176,7 @@ nonisolated enum PostPage {
         <style>\(theme.css)</style></head><body>
         <header class="apparatus"><p class="blyg">\(kind)\(HTMLText.escape(entry.blygTitle))</p><p>\(byline.joined(separator: " · "))</p>\(replying)</header>
         <article>\(QuoteSources.annotate(document.contentHTML, ownOrigin: entry.origin, describe: quoteSource))</article>
-        \(cards(linked))<footer>\(responseList(responses))\(history)\(permalink)</footer>
+        \(cards(linked))<footer>\(responseList(responses, more: moreResponses))\(history)\(permalink)</footer>
         </body></html>
         """
     }
@@ -182,8 +197,12 @@ nonisolated enum PostPage {
         return "<section class=\"linked\" aria-label=\"Linked posts\"><p class=\"linked-label\">Links to</p>\(items.joined())</section>"
     }
 
-    /// The Responses section: replies this phone holds, oldest first. Escaped text; each opens the reply's own page.
-    static func responseList(_ responses: [Response]) -> String {
+    /// The fragment of the "Show more" link: it reads another batch of replies instead of leaving the page.
+    static let showMoreAnchor = "show-more-responses"
+
+    /// The Responses section: replies this phone holds or has read, oldest first. Escaped text; each row's address is
+    /// the reply's page, and the app opens the reply itself by its origin and id (see `PostView.follow`).
+    static func responseList(_ responses: [Response], more: Bool = false) -> String {
         guard !responses.isEmpty else { return "" }
         let items = responses.map { reply -> String in
             var meta = [HTMLText.escape(reply.blygTitle)]
@@ -191,7 +210,7 @@ nonisolated enum PostPage {
             if let date = reply.created?.formatted(date: .abbreviated, time: .omitted) { meta.append(date) }
             return "<a class=\"card\" href=\"\(HTMLText.escape(reply.link.absoluteString))\"><span class=\"card-meta\">\(meta.joined(separator: " · "))</span><span class=\"card-text\">\(HTMLText.escape(reply.excerpt))</span></a>"
         }
-        return "<section class=\"linked responses\" aria-label=\"Responses\"><p class=\"linked-label\">Responses</p>\(items.joined())</section>"
+        return "<section class=\"linked responses\" aria-label=\"Responses\"><p class=\"linked-label\">Responses</p>\(items.joined())\(more ? "<p class=\"more\"><a href=\"#\(showMoreAnchor)\">Show more replies</a></p>" : "")</section>"
     }
 
     static func formatted(_ timestamp: String?) -> String? {
@@ -257,5 +276,13 @@ struct PostWebView: UIViewRepresentable {
             }
             return .cancel
         }
+    }
+}
+
+private extension URL {
+    var withoutFragment: URL {
+        guard var parts = URLComponents(url: self, resolvingAgainstBaseURL: false) else { return self }
+        parts.fragment = nil
+        return parts.url ?? self
     }
 }

@@ -12,6 +12,23 @@ enum Route: Hashable {
     case settings
 }
 
+/// Opens a post page in the app, by the entry itself rather than an address: for rows that know which item they are.
+struct OpenEntryAction {
+    var run: @MainActor (TimelineEntry) -> Void
+    @MainActor func callAsFunction(_ entry: TimelineEntry) { run(entry) }
+}
+
+private struct OpenEntryKey: EnvironmentKey {
+    static let defaultValue = OpenEntryAction { _ in }
+}
+
+extension EnvironmentValues {
+    var openEntry: OpenEntryAction {
+        get { self[OpenEntryKey.self] }
+        set { self[OpenEntryKey.self] = newValue }
+    }
+}
+
 /// Hands an address to the system. SwiftUI's `openURL` inside `RootView` is the app's own link handler, which keeps
 /// posts you follow in the app; this is for the taps that promise the web.
 func openInSafari(_ url: URL) {
@@ -49,6 +66,7 @@ struct RootView: View {
             path.append(.post(entry))
             return .handled
         })
+        .environment(\.openEntry, OpenEntryAction { path.append(.post($0)) })
         .sheet(isPresented: $showingAdd) {
             AddBlygView()
         }
