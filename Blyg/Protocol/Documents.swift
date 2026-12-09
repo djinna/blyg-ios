@@ -104,10 +104,50 @@ nonisolated struct ItemDocument: Codable, Sendable, Hashable {
     var stubOf: StubOf?
     /// Plain internal links (`[[id]]`), in document order (§10.3a). Origin absent means this document's own.
     var links: [LinkRef] = []
+    /// A thread's quotes, one per baked quote (§10.3). Origin absent means this document's own.
+    var transclusions: [Transclusion] = []
 
     nonisolated struct LinkRef: Codable, Sendable, Hashable {
         var id: String
         var origin: String?
+    }
+
+    nonisolated struct Transclusion: Codable, Sendable, Hashable {
+        var id: String
+        var origin: String?
+        var cited: Cited?
+    }
+
+    /// The human half of a reference (§5.9): what the citing publisher saw when it made the reference, frozen then.
+    /// Self-asserted, never verified.
+    nonisolated struct Cited: Codable, Sendable, Hashable {
+        var source: String?
+        var author: String?
+        var excerpt: String?
+        var url: String?
+        var retrieved: String?
+
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            source = c.lenient(String.self, .source); author = c.lenient(String.self, .author)
+            excerpt = c.lenient(String.self, .excerpt); url = c.lenient(String.self, .url)
+            retrieved = c.lenient(String.self, .retrieved)
+        }
+
+        /// The cited address, when it's a page. For a blyg post the citing Studio doesn't hold, Studio cites the
+        /// post's data document (`items/{id}.json`, its decision #85), which a browser shows as raw text.
+        var page: URL? {
+            guard let text = url?.trimmingCharacters(in: .whitespaces), let page = URL(string: text) else { return nil }
+            return page.pathExtension.lowercased() == "json" ? nil : page
+        }
+    }
+
+    /// The page a quote's citation names (§5.9): Studio freezes the quoted post's own page there when it publishes
+    /// a quote from another blyg. `origin` is this document's.
+    func citedPage(ofQuote quote: LinkedPosts.Candidate, origin: URL) -> URL? {
+        transclusions.first { entry in
+            entry.id == quote.id && (entry.origin.flatMap { BlygURL.resolve($0, against: origin) } ?? origin) == quote.origin
+        }?.cited?.page
     }
 
     /// A reply's target (§10.6, §5.9): a blyg item `{origin, id, version}` or a plain web `{url}`,
@@ -118,21 +158,6 @@ nonisolated struct ItemDocument: Codable, Sendable, Hashable {
         var version: Int?
         var url: String?
         var cited: Cited?
-
-        nonisolated struct Cited: Codable, Sendable, Hashable {
-            var source: String?
-            var author: String?
-            var excerpt: String?
-            var url: String?
-            var retrieved: String?
-
-            init(from decoder: Decoder) throws {
-                let c = try decoder.container(keyedBy: CodingKeys.self)
-                source = c.lenient(String.self, .source); author = c.lenient(String.self, .author)
-                excerpt = c.lenient(String.self, .excerpt); url = c.lenient(String.self, .url)
-                retrieved = c.lenient(String.self, .retrieved)
-            }
-        }
 
         init(from decoder: Decoder) throws {
             let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -155,12 +180,7 @@ nonisolated struct ItemDocument: Codable, Sendable, Hashable {
             return LinkedPosts.Candidate(origin: origin, id: id, href: nil)
         }
 
-        /// The cited address, when it's a page. For a blyg post the replying Studio doesn't hold, Studio cites the
-        /// post's data document (`items/{id}.json`, its decision #85), which a browser shows as raw text.
-        var citedPage: URL? {
-            guard let text = cited?.url?.trimmingCharacters(in: .whitespaces), let page = URL(string: text) else { return nil }
-            return page.pathExtension.lowercased() == "json" ? nil : page
-        }
+        var citedPage: URL? { cited?.page }
 
         /// Where tapping the target goes when nothing better is known (see `LibraryModel.replyPage`): the cited
         /// page, else the blyg's front page, else the URL answered. A post's address is never guessed from its id:
@@ -199,15 +219,16 @@ nonisolated struct ItemDocument: Codable, Sendable, Hashable {
         case id, kind, version, created, updated, origin, page, author, media, changelog
         case contentHTML = "content_html"
         case stubOf = "stub_of"
-        case links
+        case links, transclusions
     }
 
     init(id: String, kind: String, version: Int, created: String, updated: String, origin: String? = nil,
          page: String? = nil, author: Author? = nil, contentHTML: String, media: [Media] = [], changelog: [ChangelogEntry] = [],
-         stubOf: StubOf? = nil, links: [LinkRef] = []) {
+         stubOf: StubOf? = nil, links: [LinkRef] = [], transclusions: [Transclusion] = []) {
         self.id = id; self.kind = kind; self.version = version; self.created = created; self.updated = updated
         self.origin = origin; self.page = page; self.author = author; self.contentHTML = contentHTML
         self.media = media; self.changelog = changelog; self.stubOf = stubOf; self.links = links
+        self.transclusions = transclusions
     }
 
     init(from decoder: Decoder) throws {
@@ -225,6 +246,7 @@ nonisolated struct ItemDocument: Codable, Sendable, Hashable {
         changelog = (c.lenient([Lossy<ChangelogEntry>].self, .changelog) ?? []).compactMap(\.value)
         stubOf = c.lenient(StubOf.self, .stubOf)
         links = (c.lenient([Lossy<LinkRef>].self, .links) ?? []).compactMap(\.value)
+        transclusions = (c.lenient([Lossy<Transclusion>].self, .transclusions) ?? []).compactMap(\.value)
     }
 
     /// Versions the publisher has promised to serve forever (§8). Only these may be offered as history (§8.4).

@@ -12,7 +12,7 @@ import Foundation
 nonisolated enum LinkedPosts {
     static let limit = 3
 
-    struct Candidate: Sendable, Equatable {
+    struct Candidate: Sendable, Hashable {
         var origin: URL
         var id: String
         /// The address as written in the post, when it came from an `<a href>`; nil for a `links[]` entry.

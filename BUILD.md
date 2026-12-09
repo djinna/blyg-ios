@@ -4,6 +4,11 @@
 
 ## Versions
 
+### v0.1, build 15 (not uploaded yet): quotes link to the quoted post (2026-12-09)
+- **The "From" line under a quote** opens the quoted post's page. For a post this phone doesn't hold it guessed `f/{id}/`, which is nothing for a thread: Studio serves a thread at `t/{id}/`, and on the sandbox blyg a thread's `f/` address returns 404. It now takes the page the quoting post cites, else reads it from the quoted post's own data when the post opens, else links the blyg's front page (decision below).
+- **A card for a withdrawn post,** named by `[[id]]` on a blyg you follow, linked `f/{id}/` too. It now reads the withdrawn post's data for its page, so a withdrawn thread's card opens `t/{id}/`.
+- Found while fixing build 14's "Replying to". Verified on Xcode 27.2 with an iOS 27.2 simulator; not yet tried on a phone.
+
 ### v0.1, build 14: three link fixes (2026-12-01; uploaded 2026-12-09)
 - **Edit in Studio** opens the post's own editor (`{blyg}/studio/edit/{id}`), not Studio's home. Safari has to be signed in to Studio: signed out, Studio asks for the password and then shows its home, not the post (read in Studio's `spa.ts`: its sign-in returns only to its own authorization pages).
 - **"Replying to"** opens the answered post's page. It opened `items/{id}.json`, raw data, when the replying Studio didn't hold that post. A post on a blyg you follow opens in the app.
@@ -271,13 +276,15 @@
   - It applies only between two lines of one paragraph. A backslash at the end of a block shows literally, so lists, headings, setext underlines, fences, math and tables are left alone.
   - Every case was checked with Studio 0.65's `renderMarkdown` on the sandbox.
   - *Beat:* a hint only, which leaves the surprise in place; a "line break" key, which is one more control in a minimal composer.
-- **Baked quotes: shown as quotes, named from what's saved, never re-fetched (2026-11-22).** Readers display baked HTML and never resolve (§10.3).
+- **Baked quotes: shown as quotes, never re-fetched; the line under each links the quoted post's own page (2026-11-22; the link, 2026-12-09).** Readers display baked HTML and never resolve (§10.3).
   - The "From …" line uses the saved blyg's title, or else the host.
-  - The link is the saved post's page, or else Studio's `f/{id}/` convention, as Studio's own page does.
-  - *Beat:* fetching each quoted post to label it.
+  - The link is, in order: the saved post's page; one fetched earlier this session; the page the quoting post's citation names (`transclusions[].cited.url`, §5.9, which Studio freezes when it publishes a quote from another blyg and links on its own page; a cited `.json` isn't a page); else the page the quoted post names, read from its blyg (`blyg.json` and the item) when the post opens, as "Replying to" does. When that can't be read, the blyg's front page.
+  - The citation comes before the fetch because it costs nothing. The fetch covers posts saved before this build, which kept no citations; a quote inside a quote, since `transclusions[]` lists only direct quotes; and publishers that cite nothing.
+  - *Beat:* Studio's `f/{id}/` convention, which is wrong for a thread (Studio still falls back to it for a quote inside a quote); fetching each quoted post to label it.
 
 ## Lessons
 
+- **Before guessing an address, read what the document already carries.** The line under a quote guessed the quoted post's page from its id, while every quote Studio publishes from another blyg carries that page in its citation (`transclusions[].cited.url`), which the app didn't decode.
 - **A rule built twice drifts.** "A blyg you unfollow isn't followed again by a list being worked through" had one copy for Studio lists and one for blogrolls, and only the Studio's checked again once the address had resolved. One check in the follow path both go through now serves both.
 - **Write the note in the same step as the change it's about.** A blyg a Studio follows was added to the library and saved, and only marked as dealt with once its posts had been fetched. Unfollowed in that gap, with the app then closed, it looked new at the next launch and came back.
 - **When two waiters share one answer, write the result down before either hears it.** Two Studios' lists asked after the same dead address and shared one request; each then recorded the failure in whichever order they woke, and one order counted the try twice. The request's own task now records it, once, before it returns.

@@ -44,6 +44,17 @@ nonisolated enum QuoteSources {
         return out
     }
 
+    /// Every post quoted, nested quotes included, once each, in order: the posts `annotate` names.
+    static func quoted(in html: String, ownOrigin: URL) -> [LinkedPosts.Candidate] {
+        var found: [LinkedPosts.Candidate] = []
+        _ = annotate(html, ownOrigin: ownOrigin) { origin, id in
+            let quote = LinkedPosts.Candidate(origin: origin, id: id, href: nil)
+            if !found.contains(quote) { found.append(quote) }
+            return Source(title: "")
+        }
+        return found
+    }
+
     private static func line(for source: Source, partial: Bool) -> String {
         let title = HTMLText.escape(source.title)
         let named = source.page.map { "<a href=\"\(HTMLText.escape($0.absoluteString))\">\(title)</a>" } ?? title
