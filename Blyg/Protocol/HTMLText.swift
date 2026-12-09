@@ -10,12 +10,37 @@ nonisolated enum HTMLText {
     private static let skippedTags: Set<String> = ["script", "style", "template", "annotation"]
 
     static func plainText(from html: String) -> String {
+        linkedText(from: html, limit: nil).text
+    }
+
+    /// One `<a href>` in the text `linkedText` returns.
+    nonisolated struct Link: Sendable, Hashable {
+        /// Character offsets into the returned text.
+        var range: Range<Int>
+        /// The href as written, entities decoded; it isn't resolved against the post's blyg.
+        var href: String
+    }
+
+    /// Private-use marks put around an anchor's text while scanning, so its place survives the whitespace
+    /// collapsing and line dropping below; the open mark is followed by one that carries the href's index.
+    private static let linkOpen: Character = "\u{E000}", linkClose: Character = "\u{E001}"
+    private static let linkIndexBase: UInt32 = 0xF000, maxLinks = 0x800
+
+    /// `plainText`, cut to `limit` characters, with where each `<a href>` landed. The ranges are measured on
+    /// the text as returned, so call this on HTML with the baked quotes already removed: the cut is applied
+    /// here, and a link the cut runs through is shortened, one past it dropped.
+    static func linkedText(from html: String, limit: Int?) -> (text: String, links: [Link]) {
+        var hrefs: [String] = []
         var out = ""
+        var anchorOpen = false
         var index = html.startIndex
         while index < html.endIndex {
             let char = html[index]
+            // A mark in the post's own text would be read as ours.
             guard char == "<", let close = html[index...].firstIndex(of: ">") else {
-                out.append(char)
+                if char != linkOpen, char != linkClose, !isLinkIndex(char) {
+                    out.append(char)
+                }
                 index = html.index(after: index)
                 continue
             }
@@ -30,13 +55,55 @@ nonisolated enum HTMLText {
                 }
                 continue
             }
+            if name == "a" {
+                if anchorOpen { out.append(linkClose); anchorOpen = false }
+                if !tag.hasPrefix("/"), hrefs.count < maxLinks,
+                   let href = attribute("href", in: tag.dropFirst("a".count)).map(decodeEntities) {
+                    out.append(linkOpen)
+                    out.unicodeScalars.append(Unicode.Scalar(linkIndexBase + UInt32(hrefs.count))!)
+                    hrefs.append(href)
+                    anchorOpen = true
+                }
+            }
             if blockTags.contains(name) { out.append("\n") }
         }
         let decoded = decodeEntities(out)
         let lines = decoded.split(separator: "\n", omittingEmptySubsequences: true).map { line in
             line.split(whereSeparator: { $0 == " " || $0 == "\t" || $0 == "\r" || $0 == "\u{00A0}" }).joined(separator: " ")
         }
-        return lines.filter { !$0.isEmpty }.joined(separator: "\n")
+        let marked = lines.filter { line in line.contains { $0 != linkOpen && $0 != linkClose && !isLinkIndex($0) } }
+            .joined(separator: "\n")
+
+        // Walk the marked text: the visible characters are the result, the marks say where links start and end.
+        var text = ""
+        var count = 0
+        var links: [Link] = []
+        var open: (start: Int, href: String)?
+        var skipIndex = false
+        func finish() {
+            if let open, count > open.start { links.append(Link(range: open.start..<count, href: open.href)) }
+            open = nil
+        }
+        for char in marked {
+            if skipIndex {
+                skipIndex = false
+                if let value = char.unicodeScalars.first?.value, value >= linkIndexBase, Int(value - linkIndexBase) < hrefs.count {
+                    open = (count, hrefs[Int(value - linkIndexBase)])
+                }
+                continue
+            }
+            if char == linkOpen { skipIndex = true; continue }
+            if char == linkClose { finish(); continue }
+            if let limit, count >= limit { break }
+            text.append(char)
+            count += 1
+        }
+        finish()
+        return (text, links)
+    }
+
+    private static func isLinkIndex(_ char: Character) -> Bool {
+        char.unicodeScalars.first.map { $0.value >= linkIndexBase && $0.value < linkIndexBase + UInt32(maxLinks) } ?? false
     }
 
     /// Spec 0.4 §2's "text content", what a quoted passage is checked against (§10.2): script, style and comments

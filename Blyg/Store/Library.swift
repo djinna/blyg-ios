@@ -88,6 +88,9 @@ nonisolated struct TimelineEntry: Sendable, Identifiable, Hashable {
     var sortDate: Date
     /// Plain text for the row, worked out once rather than on every redraw.
     var excerpt: String
+    /// `excerpt` with its links underlined and marked, when it has any (not for a plain feed's entries, which stay as they are).
+    /// Kept apart from `excerpt`, which replies quote.
+    var styledExcerpt: AttributedString?
     var imageURL: URL?
     /// How many other posts a thread quotes (baked transclusions, §10). They're kept out of `excerpt`.
     var quoteCount = 0
@@ -107,8 +110,10 @@ nonisolated extension TimelineEntry {
     init(blyg: SavedBlyg, document: ItemDocument, sortDate: Date) {
         // Only the author's own words and pictures: quoted posts are someone else's.
         let own = HTMLText.withoutTransclusions(document.contentHTML)
+        let words = HTMLText.linkedText(from: own.html, limit: 600)
         self.init(origin: blyg.origin, blygTitle: blyg.title, document: document, sortDate: sortDate,
-                  excerpt: String(HTMLText.plainText(from: own.html).prefix(600)),
+                  excerpt: words.text,
+                  styledExcerpt: blyg.isFeed ? nil : HTMLText.styled(words.text, links: words.links),
                   imageURL: HTMLText.firstImageURL(in: own.html, origin: blyg.origin),
                   quoteCount: own.quotes, isFeed: blyg.isFeed)
     }
