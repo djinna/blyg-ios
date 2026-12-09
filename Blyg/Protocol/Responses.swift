@@ -1,0 +1,52 @@
+import Foundation
+
+/// A reply to a post, as the post's Responses section shows it. Everything here is the replier's own,
+/// self-asserted text, shown as escaped text.
+nonisolated struct Response: Sendable, Hashable, Identifiable {
+    var origin: URL
+    var itemID: String
+    /// Where tapping goes: the reply's own page, which the app opens when the reply is saved.
+    var link: URL
+    var blygTitle: String
+    var author: String?
+    var created: Date?
+    var excerpt: String
+
+    var id: String { origin.absoluteString + "#" + itemID }
+}
+
+/// The replies a post has received, as far as this phone already holds them: saved posts of followed blygs whose
+/// `stub_of` names the post (§10.6). Nothing is fetched here, and no blyg's own list of responses is read: a
+/// publisher's public responses list is presentation that readers must not parse as protocol (§16.6d).
+nonisolated enum Responses {
+    /// How much of a reply the section shows.
+    static let excerptLimit = 160
+
+    /// Whether `stub` names the post `id` on `origin`. The origin is compared as the app compares addresses
+    /// everywhere else (`LinkedPosts.samePage`): case in the host and a trailing slash don't matter.
+    static func names(_ stub: ItemDocument.StubOf?, origin: URL, id: String) -> Bool {
+        guard let stub, stub.id == id, let item = stub.item else { return false }
+        return LinkedPosts.samePage(item.origin, origin)
+    }
+
+    /// Saved replies to the post, oldest first. Withdrawn replies and plain feeds' entries are left out.
+    /// Reads every saved item, so call it off the main actor.
+    static func saved(toOrigin origin: URL, id: String, in blygs: [SavedBlyg]) -> [Response] {
+        var found: [Response] = []
+        for blyg in blygs where !blyg.isFeed {
+            for item in blyg.items.values {
+                guard item.isShowable, let document = item.document, names(document.stubOf, origin: origin, id: id),
+                      let link = BlygURL.page(for: document, origin: blyg.origin) else { continue }
+                let author = document.author?.name?.trimmingCharacters(in: .whitespacesAndNewlines)
+                let text = HTMLText.plainText(from: HTMLText.withoutTransclusions(document.contentHTML).html)
+                found.append(Response(origin: blyg.origin, itemID: document.id, link: link, blygTitle: blyg.title,
+                                      author: author?.isEmpty == false ? author : nil,
+                                      created: BlygDate.parse(document.created) ?? item.versionSeenAt,
+                                      excerpt: String(text.prefix(excerptLimit))))
+            }
+        }
+        return found.sorted {
+            $0.created != $1.created ? ($0.created ?? .distantPast) < ($1.created ?? .distantPast) : $0.id < $1.id
+        }
+    }
+}

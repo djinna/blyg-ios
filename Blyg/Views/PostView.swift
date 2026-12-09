@@ -10,6 +10,8 @@ struct PostView: View {
     @State private var linked: [LinkedPost]?
     @State private var replyPage: URL?
     @State private var quotePages: [LinkedPosts.Candidate: URL] = [:]
+    @State private var responses: [Response] = []
+    @State private var answered: LinkedPost?
 
     /// The post as a reply target: what Reply sends as `stubOf`.
     private var replyTarget: ReplyTarget {
@@ -42,13 +44,19 @@ struct PostView: View {
     var body: some View {
         PostWebView(html: PostPage.html(for: entry, pageURL: pageURL, theme: theme, quoteSource: quoteSource,
                                         linked: entry.isFeed ? [] : linked ?? model.savedLinkedPosts(for: entry.document, origin: entry.origin),
-                                        replyPage: replyPage ?? model.knownReplyPage(for: entry.document)),
+                                        replyPage: replyPage ?? model.knownReplyPage(for: entry.document),
+                                        responses: responses,
+                                        answered: answered ?? model.answeredPost(for: entry.document)),
                     baseURL: entry.origin, open: follow)
         // Cards from blygs this phone doesn't hold arrive a moment later; the web view keeps its scroll position.
         // A feed entry is never a source of cards (§13.6): its links are the feed's own, not blyg posts.
         .task(id: entry.id) { if !entry.isFeed { linked = await model.linkedPosts(for: entry.document, origin: entry.origin) } }
-        .task(id: entry.id) { replyPage = await model.replyPage(for: entry.document) }
+        .task(id: entry.id) {
+            replyPage = await model.replyPage(for: entry.document)
+            answered = model.answeredPost(for: entry.document)
+        }
         .task(id: entry.id) { if !entry.isFeed { quotePages = await model.quotePages(for: entry.document, origin: entry.origin) } }
+        .task(id: entry.id) { responses = await model.savedResponses(to: entry) }
         .accessibilityIdentifier("postWebView")
         .background(theme.page.ignoresSafeArea())
         .sheet(isPresented: $replying) {
@@ -97,7 +105,8 @@ struct PostView: View {
 nonisolated enum PostPage {
     static func html(for entry: TimelineEntry, pageURL: URL?, theme: Theme,
                      quoteSource: (URL, String) -> QuoteSources.Source = { origin, _ in .init(title: origin.host() ?? "") },
-                     linked: [LinkedPost] = [], replyPage: URL? = nil) -> String {
+                     linked: [LinkedPost] = [], replyPage: URL? = nil,
+                     responses: [Response] = [], answered: LinkedPost? = nil) -> String {
         let document = entry.document
         let posted = formatted(document.created)
         let updated = formatted(document.updated)
@@ -113,7 +122,9 @@ nonisolated enum PostPage {
             // The citation is the replier's own label, frozen when they replied (§5.9): shown as theirs, never as verified.
             let label = HTMLText.escape(reply.label)
             let target = (replyPage ?? reply.link).map { "<a href=\"\(HTMLText.escape($0.absoluteString))\">\(label)</a>" } ?? label
-            let excerpt = reply.cited?.excerpt?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            // The answered post's own opening words, when this phone has the post; else the citation's, as before.
+            let own = answered.flatMap { $0.withdrawn || $0.excerpt.isEmpty ? nil : String($0.excerpt.prefix(240)) }
+            let excerpt = own ?? reply.cited?.excerpt?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             replying = "<p class=\"replying\">Replying to \(target)</p>" + (excerpt.isEmpty ? "" : "<p class=\"cited\">\(HTMLText.escape(excerpt))</p>")
         }
 
@@ -147,7 +158,7 @@ nonisolated enum PostPage {
         <style>\(theme.css)</style></head><body>
         <header class="apparatus"><p class="blyg">\(kind)\(HTMLText.escape(entry.blygTitle))</p><p>\(byline.joined(separator: " · "))</p>\(replying)</header>
         <article>\(QuoteSources.annotate(document.contentHTML, ownOrigin: entry.origin, describe: quoteSource))</article>
-        \(cards(linked))<footer>\(history)\(permalink)</footer>
+        \(cards(linked))<footer>\(responseList(responses))\(history)\(permalink)</footer>
         </body></html>
         """
     }
@@ -166,6 +177,18 @@ nonisolated enum PostPage {
             return "<a class=\"card\" href=\"\(HTMLText.escape(post.link.absoluteString))\"><span class=\"card-meta\">\(meta.joined(separator: " · "))</span>\(text)</a>"
         }
         return "<section class=\"linked\" aria-label=\"Linked posts\"><p class=\"linked-label\">Links to</p>\(items.joined())</section>"
+    }
+
+    /// The Responses section: replies this phone holds, oldest first. Escaped text; each opens the reply's own page.
+    static func responseList(_ responses: [Response]) -> String {
+        guard !responses.isEmpty else { return "" }
+        let items = responses.map { reply -> String in
+            var meta = [HTMLText.escape(reply.blygTitle)]
+            if let author = reply.author, author != reply.blygTitle { meta.append(HTMLText.escape(author)) }
+            if let date = reply.created?.formatted(date: .abbreviated, time: .omitted) { meta.append(date) }
+            return "<a class=\"card\" href=\"\(HTMLText.escape(reply.link.absoluteString))\"><span class=\"card-meta\">\(meta.joined(separator: " · "))</span><span class=\"card-text\">\(HTMLText.escape(reply.excerpt))</span></a>"
+        }
+        return "<section class=\"linked responses\" aria-label=\"Responses\"><p class=\"linked-label\">Responses</p>\(items.joined())</section>"
     }
 
     static func formatted(_ timestamp: String?) -> String? {

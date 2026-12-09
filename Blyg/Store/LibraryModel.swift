@@ -531,6 +531,20 @@ final class LibraryModel {
         return results.compactMap { $0 }
     }
 
+    /// The replies saved on this phone to a post, oldest first. Built off the main actor; fetches nothing.
+    func savedResponses(to entry: TimelineEntry) async -> [Response] {
+        guard !entry.isFeed else { return [] }
+        let blygs = library.blygs
+        let (origin, id) = (entry.origin, entry.document.id)
+        return await Self.offMain { Responses.saved(toOrigin: origin, id: id, in: blygs) }
+    }
+
+    /// The post a reply answers, when this phone already has it: saved, or fetched before for "Replying to".
+    func answeredPost(for document: ItemDocument) -> LinkedPost? {
+        guard let target = document.stubOf?.item, let known = savedLinkedPost(target) else { return nil }
+        return known
+    }
+
     /// Where "Replying to" goes, as far as this phone can tell without the network: the answered post's own page,
     /// from the saved post, an earlier fetch or the citation. Nil when only the post's data can say.
     func knownReplyPage(for document: ItemDocument) -> URL? {
