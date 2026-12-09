@@ -544,6 +544,11 @@ final class LibraryModel {
     @ObservationIgnored private var fetchedReplies: [String: Responses.Fetched] = [:]
     /// Where each post's walk over Studio's checked replies stands, so Show more resumes it.
     @ObservationIgnored private var walks: [String: StudioClient.MentionWalk] = [:]
+    /// The replies each post's walk has already tried to read, kept or not, so Show more reads only new ones. A fresh
+    /// opening starts again, so a reply that failed once is retried then.
+    @ObservationIgnored private var tried: [String: Set<String>] = [:]
+    /// The largest batch last asked for, per post.
+    @ObservationIgnored private var asked: [String: Int] = [:]
 
     /// The saved blyg and item for a post named by an origin and id, the origin compared as the app compares addresses.
     private func savedItem(origin: URL, id: String) -> (blyg: SavedBlyg, item: SavedItem)? {
@@ -572,8 +577,11 @@ final class LibraryModel {
         guard !entry.isFeed, let blyg = blyg(entry.origin), let api = blyg.postingAPI, let token = tokens.token(for: entry.origin) else { return (saved, false) }
         let client = StudioClient(api: api, token: token, transport: transport)
         let post = LinkedPosts.pageKey(entry.origin) + "#" + entry.document.id
-        // A first batch starts the walk over; a later one resumes it.
-        var walk = limit > Responses.batch ? walks[post] ?? .init() : .init()
+        // Asking for more than last time is Show more and resumes the walk; any other ask is a fresh opening, which starts over.
+        let resuming = limit > asked[post, default: .max]
+        asked[post] = limit
+        var walk = resuming ? walks[post] ?? .init() : .init()
+        if !resuming { tried[post] = [] }
         func candidates() -> [LinkedPosts.Candidate] {
             var seen: Set<String> = []
             return walk.replies.compactMap(\.source).filter { candidate in
@@ -594,7 +602,8 @@ final class LibraryModel {
         let read = await withTaskGroup(of: (String, Responses.Fetched)?.self) { group in
             for candidate in shown {
                 let key = Self.replyKey(to: entry, origin: candidate.origin, id: candidate.id)
-                if fetchedReplies[key] != nil { continue }
+                if fetchedReplies[key] != nil || tried[post, default: []].contains(key) { continue }
+                tried[post, default: []].insert(key)
                 group.addTask {
                     guard let post = await loader.fetch(candidate), Responses.names(post.document.stubOf, origin: origin, id: id) else { return nil }
                     let held = SavedBlyg(origin: post.origin, manifest: post.manifest, addedAt: .now)
@@ -642,7 +651,7 @@ final class LibraryModel {
         guard let target = stub.item else { return (stub.link, nil) }
         if let (blyg, item) = savedItem(origin: target.origin, id: target.id) {
             if item.kind == ItemKind.withdrawn.rawValue {
-                return (stub.citedPage, LinkedPost.from(nil, id: target.id, origin: target.origin, blygTitle: blyg.title, fallbackLink: target.origin))
+                return (linkedCache[Self.cacheKey(target)]?.link ?? stub.citedPage, LinkedPost.from(nil, id: target.id, origin: target.origin, blygTitle: blyg.title, fallbackLink: target.origin))
             }
             if item.isShowable, let saved = item.document {
                 return (BlygURL.page(for: saved, origin: target.origin),

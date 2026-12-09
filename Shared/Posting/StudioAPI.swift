@@ -3,7 +3,7 @@ import os
 
 // A small hand-written client for the Blygger Studio owner API: only the calls this app makes.
 // Names follow Studio's OpenAPI operationIds (contract 5.14.0, Studio 0.65.0). Checked against the
-// sandbox with Studio's own JS SDK before being written here, except `inboundReplies` (`GET /mentions`), whose
+// sandbox with Studio's own JS SDK before being written here, except `listInboundMentions` (`GET /mentions`, walked by `continueWalk`), whose
 // shape comes from Studio 5.14's openapi.json and has not yet been read from a real answer.
 
 nonisolated struct StudioCapabilities: Decodable, Sendable, Equatable {

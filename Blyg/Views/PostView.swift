@@ -40,8 +40,8 @@ struct PostView: View {
         let ours = url.fragment.flatMap { LinkedPosts.samePage(url.withoutFragment, entry.origin) ? $0 : nil }
         if ours == PostPage.showMoreAnchor {
             responseLimit += Responses.batch
-        } else if let row = ours.flatMap(PostPage.responseRow) {
-            if responses.indices.contains(row), let reply = model.entry(for: responses[row], of: entry) { openEntry(reply) }
+        } else if let id = ours.flatMap(PostPage.responseID) {
+            if let row = responses.first(where: { $0.id == id }), let reply = model.entry(for: row, of: entry) { openEntry(reply) }
         } else if let pageURL, LinkedPosts.samePage(url, pageURL) {
             openInSafari(url)
         } else {
@@ -203,20 +203,27 @@ nonisolated enum PostPage {
 
     /// Each row links to its own position in the list, not to the reply's page: two rows can share a permalink, and
     /// the app opens a row's reply by its origin and id (see `PostView.follow`).
-    static let responseAnchor = "blyglet-response-"
-    static func responseRow(_ fragment: String) -> Int? {
-        fragment.hasPrefix(responseAnchor) ? Int(fragment.dropFirst(responseAnchor.count)) : nil
+    static let responseAnchorPrefix = "blyglet-response-"
+    /// The row's own identity (its `Response.id`, percent-encoded), not its position: the list can re-sort between a tap
+    /// and the page it was drawn from.
+    static func responseAnchor(for reply: Response) -> String {
+        responseAnchorPrefix + (reply.id.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? reply.id)
+    }
+    static func responseID(_ fragment: String) -> String? {
+        guard fragment.hasPrefix(responseAnchorPrefix) else { return nil }
+        let rest = String(fragment.dropFirst(responseAnchorPrefix.count))
+        return rest.removingPercentEncoding ?? rest
     }
 
-    /// The Responses section: replies this phone holds or has read, oldest first. Escaped text; each row links to its own
-    /// place in the list (`responseAnchor`).
+    /// The Responses section: replies this phone holds or has read, oldest first. Escaped text; each row has its
+    /// own link (`responseAnchor(for:)`).
     static func responseList(_ responses: [Response], more: Bool = false) -> String {
         guard !responses.isEmpty || more else { return "" }
-        let items = responses.enumerated().map { row, reply -> String in
+        let items = responses.map { reply -> String in
             var meta = [HTMLText.escape(reply.blygTitle)]
             if let author = reply.author, author != reply.blygTitle { meta.append(HTMLText.escape(author)) }
             if let date = reply.created?.formatted(date: .abbreviated, time: .omitted) { meta.append(date) }
-            return "<a class=\"card\" href=\"#\(responseAnchor)\(row)\"><span class=\"card-meta\">\(meta.joined(separator: " · "))</span><span class=\"card-text\">\(HTMLText.escape(reply.excerpt))</span></a>"
+            return "<a class=\"card\" href=\"#\(responseAnchor(for: reply))\"><span class=\"card-meta\">\(meta.joined(separator: " · "))</span><span class=\"card-text\">\(HTMLText.escape(reply.excerpt))</span></a>"
         }
         return "<section class=\"linked responses\" aria-label=\"Responses\"><p class=\"linked-label\">Responses</p>\(items.joined())\(more ? "<p class=\"more\"><a href=\"#\(showMoreAnchor)\">Show more replies</a></p>" : "")</section>"
     }

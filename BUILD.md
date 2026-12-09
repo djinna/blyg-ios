@@ -9,6 +9,12 @@
 - **Needs the iPhone nearby** with Blyglet connected to a blyg; the watch holds no token (decision below).
 - Verified on simulators only so far; the on-wrist check (including Siri, and a post with Blyglet swiped away) is still to do.
 
+### v0.1, build 15 (not uploaded yet): replies under a post (2026-12-09)
+- **A "Responses" section** under a post, above its versions and address: each reply's blyg, author, date and opening words, oldest first, withdrawn ones left out. Tapping a row opens the reply in the app, with Reply available. Feed entries have none.
+- **Where the replies come from:** saved posts of blygs you follow whose `stub_of` names the post, plus, on a blyg you've connected, the replies that blyg's Studio has checked (`GET /mentions?direction=inbound`, read only). Each checked reply you don't have saved is read from its own blyg (two small GETs), the first 20 when the post opens and 20 more per "Show more replies", and shown only if its own `stub_of` names the post.
+- **A reply shows the post it answers:** under "Replying to", the answered post's opening words when this phone has the post (saved, else read for the link), else the citation's, as before.
+- **Not yet verified:** the `/mentions` shape is from Studio 5.14's `openapi.json`, not a real answer; the sandbox read comes with the review's live check. Not tried on a phone.
+
 ### v0.1, build 15 (not uploaded yet): quotes link to the quoted post (2026-12-09)
 - **The "From" line under a quote** opens the quoted post's page. For a post this phone doesn't hold it guessed `f/{id}/`, which is nothing for a thread: Studio serves a thread at `t/{id}/`, and on the sandbox blyg a thread's `f/` address returns 404. It now takes the page the quoting post cites, else reads it from the quoted post's own data when the post opens, else links the blyg's front page (decision below).
 - **A card for a withdrawn post,** named by `[[id]]` on a blyg you follow, linked `f/{id}/` too. It now reads the withdrawn post's data for its page, so a withdrawn thread's card opens `t/{id}/`.
@@ -132,6 +138,10 @@
   - "Post to Blyglet" (Siri, Shortcuts, Action button) is an App Intent in the watch app. Whether a spoken post reaches a phone with Blyglet swiped away is proved only on a real watch; if not, Siri fills in the check screen.
   - `Shared/` compiles for watchOS minus `PhotoPrep.swift` and `PickedPhoto.swift` (both iOS-only image code). Project-file keys found by `xcodebuild -convert-project`: the embed phase uses `relative-path`, and a wrong key is ignored silently.
 
+- **A post's replies: Studio's checked replies plus followed blygs', never a blyg's public Responses list (2026-12-09).** Jenna chose this over reading every response a blyg lists (the first plan). Spec 0.4 §16.6d says a publisher's public responses list is presentation that readers must not parse as protocol.
+  - A reply from a blyg you don't follow shows only if Studio has checked it and the reply's own item names the post; a hidden, failed or link receipt costs no fetch. A saved copy always decides over a receipt.
+  - Rows open by the reply's origin and id (the row's own identity), never by its public address, which can be a page the app has no route for.
+  - *Beat:* parsing the public Responses list (breaks §16.6d); showing only saved replies (hides replies from blygs you don't follow); feed counts on rows (the plan asked for the post's page only).
 - **"Replying to" never guesses a page (2026-12-01).** Studio cites the answered post's data document when it doesn't hold the post (its decision #85), so a cited `.json` address isn't linked.
   - The page is, in order: the saved post's; one fetched earlier this session; the cited page; else the one the post itself names, read from its blyg (`blyg.json` and the item) when the reply is opened, with the checks quote cards use.
   - When the post can't be read, the link goes to the blyg's front page.

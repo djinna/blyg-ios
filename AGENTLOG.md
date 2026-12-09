@@ -1,5 +1,7 @@
 # AGENTLOG
 
+- 2026-12-09 18:30 ET · claude-code (in Infinitary) · anthropic/claude-sonnet-5-5 · task d4dae947
+  Built a post's Responses section and the answered post's words under "Replying to" (version entry and decision in `BUILD.md`; README and privacy page name the new fetches). Replies come from saved posts of followed blygs and from the connected blyg's Studio (`GET /mentions`), never from a blyg's public Responses list. Two review rounds repaired row routing by reply identity, Studio cursor resume, Show more, case-sensitive identity, one source for the answered post, and these records. Xcode 27.2, iOS 27.2 simulator `Blyglet-agent`; unit tests pass; the four UI tests that fail on `main` still fail. The `/mentions` shape is from the openapi, not a real answer yet. Not tried on a phone, nothing uploaded, `backup.sh` not run.
 - 2026-12-09 · claude-code (in Infinitary) · anthropic/claude-sonnet-5-5
   Built the posting-only Apple Watch app (route A through the iPhone; complication; "Post to Blyglet" App Intent), as one change on top of build 14 (details in `BUILD.md`). A first run crashed the iPhone app in my simulator (WatchConnectivity calls the bridge off the main actor; fixed with `nonisolated`), which showed as two "Blyg quit unexpectedly" dialogs. Simulator proof, on-wrist check and `backup.sh` still to do.
 

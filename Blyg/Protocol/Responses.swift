@@ -5,8 +5,6 @@ import Foundation
 nonisolated struct Response: Sendable, Hashable, Identifiable {
     var origin: URL
     var itemID: String
-    /// Where tapping goes: the reply's own page, which the app opens when the reply is saved.
-    var link: URL
     var blygTitle: String
     var author: String?
     var created: Date?
@@ -19,9 +17,9 @@ nonisolated struct Response: Sendable, Hashable, Identifiable {
     static func make(_ entry: TimelineEntry) -> Response? {
         let document = entry.document
         guard document.kind == ItemKind.fragment.rawValue || document.kind == ItemKind.thread.rawValue,
-              let link = BlygURL.page(for: document, origin: entry.origin) else { return nil }
+              BlygURL.page(for: document, origin: entry.origin) != nil else { return nil }
         let author = document.author?.name?.trimmingCharacters(in: .whitespacesAndNewlines)
-        return Response(origin: entry.origin, itemID: document.id, link: link, blygTitle: entry.blygTitle,
+        return Response(origin: entry.origin, itemID: document.id, blygTitle: entry.blygTitle,
                         author: author?.isEmpty == false ? author : nil, created: BlygDate.parse(document.created) ?? entry.sortDate,
                         excerpt: String(entry.excerpt.prefix(Responses.excerptLimit)))
     }

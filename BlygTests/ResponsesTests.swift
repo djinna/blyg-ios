@@ -3,8 +3,9 @@ import Testing
 @testable import Blyg
 
 /// A post's Responses section and the answered-post card under "Replying to". Intent: the feedback list of
-/// 2026-12-01 ("show reply threads") and the approved reply-threads plan: saved replies of followed blygs, oldest
-/// first, withdrawn ones left out, nothing fetched.
+/// 2026-12-01 ("show reply threads") and the approved reply-threads plan (thread_source "studio-and-followed"): saved
+/// replies of followed blygs, plus those the connected blyg's Studio has checked and its blyg confirms, oldest first,
+/// withdrawn ones left out; saved replies cost no fetch.
 @Suite("Responses to a post") @MainActor
 struct ResponsesTests {
     private let post = (origin: Fixtures.elsewhereOrigin, id: Fixtures.elsewherePost)
@@ -30,7 +31,6 @@ struct ResponsesTests {
         #expect(list.first?.blygTitle == model.blyg(Fixtures.repliesOrigin)?.title)
         #expect(list.first?.author == "Rae Reply")
         #expect(list.first?.excerpt == "And you can see where it ends.")
-        #expect(list.first?.link.absoluteString == "https://replies.example/t/\(Fixtures.reply)/")
         #expect(fetcher.requestCount == before)
     }
 
@@ -68,12 +68,11 @@ struct ResponsesTests {
         #expect(Responses.saved(toOrigin: URL(string: "https://elsewhere.example/other/")!, id: post.id, in: [blyg]).isEmpty)
     }
 
-    @Test func thePageListsResponsesAboveTheVersionsAsEscapedText() throws {
-        let reply = Response(origin: Fixtures.repliesOrigin, itemID: "r1", link: URL(string: "https://replies.example/t/r1/")!,
-                             blygTitle: "Reply Notes", author: "Rae <b>", created: Fixtures.now, excerpt: "<script>x</script> yes")
+    @Test func theResponsesAreEscapedTextWithTheirOwnLinks() throws {
+        let reply = Response(origin: Fixtures.repliesOrigin, itemID: "r1", blygTitle: "Reply Notes", author: "Rae <b>", created: Fixtures.now, excerpt: "<script>x</script> yes")
         let html = PostPage.responseList([reply])
         #expect(html.contains("Responses"))
-        #expect(html.contains("href=\"#\(PostPage.responseAnchor)0\""))
+        #expect(html.contains("href=\"#\(PostPage.responseAnchor(for: reply))\""))
         #expect(html.contains("Rae &lt;b&gt;") && html.contains("&lt;script&gt;x&lt;/script&gt; yes"))
         #expect(!html.contains("<script>"))
         #expect(PostPage.responseList([]).isEmpty)
@@ -139,11 +138,9 @@ struct ResponsesTests {
         #expect(!fetcher.requested.contains { ["hidden.example", "failed.example", "links.example"].contains(where: $0.contains) },
                 "a hidden, unverified or link receipt costs no fetch")
 
-        let link = try #require(list.first?.link)
         let row = try #require(list.first)
         let opened = try #require(model.entry(for: row, of: entry))
         #expect(opened.document.id == Fixtures.reply && opened.origin == Fixtures.repliesOrigin)
-        #expect(link.absoluteString == "https://replies.example/t/\(Fixtures.reply)/")
     }
 
     @Test func aFollowedRepliersSavedCopyIsUsedAndFetchesNothingMore() async throws {
@@ -204,8 +201,7 @@ struct ResponsesTests {
     @Test func theResponsesComeAboveTheVersionsAndThePermalink() throws {
         var reply = try decode(ItemDocument.self, Fixtures.replyDocument)
         reply.version = 2
-        let row = Response(origin: Fixtures.repliesOrigin, itemID: "r1", link: URL(string: "https://replies.example/t/r1/")!,
-                           blygTitle: "Reply Notes", author: nil, created: Fixtures.now, excerpt: "kept")
+        let row = Response(origin: Fixtures.repliesOrigin, itemID: "r1", blygTitle: "Reply Notes", author: nil, created: Fixtures.now, excerpt: "kept")
         let page = PostPage.html(for: TimelineEntry(origin: Fixtures.elsewhereOrigin, blygTitle: "Notes", document: reply,
                                                    sortDate: Fixtures.now, excerpt: "", imageURL: nil),
                                  pageURL: URL(string: "https://elsewhere.example/blyg/t/x/"), theme: Theme(appearance: .system), responses: [row])
@@ -224,15 +220,16 @@ struct ResponsesTests {
         #expect(page.contains("</a></p><p class=\"cited\">Slow is a feature. A feed you can finish is a feed you can trust.</p>"))
     }
 
-    @Test func twoRowsWithOneAddressHaveTheirOwnLinks() {
-        let link = URL(string: "https://replies.example/t/same/")!
+    @Test func aRowsLinkNamesItsReplyNotItsPlaceInTheList() {
         func row(_ id: String) -> Response {
-            Response(origin: Fixtures.repliesOrigin, itemID: id, link: link, blygTitle: "Reply Notes", author: nil, created: Fixtures.now, excerpt: id)
+            Response(origin: Fixtures.repliesOrigin, itemID: id, blygTitle: "Reply Notes", author: nil, created: Fixtures.now, excerpt: id)
         }
-        let html = PostPage.responseList([row("a"), row("b")])
-        #expect(html.contains("href=\"#\(PostPage.responseAnchor)0\"") && html.contains("href=\"#\(PostPage.responseAnchor)1\""))
-        #expect(!html.contains("replies.example/t/same"))
-        #expect(PostPage.responseRow("\(PostPage.responseAnchor)1") == 1 && PostPage.responseRow("elsewhere") == nil)
+        let (a, b) = (row("a"), row("b/c"))
+        let before = PostPage.responseList([a, b]), after = PostPage.responseList([b, a])
+        #expect(before.contains("href=\"#\(PostPage.responseAnchor(for: a))\"") && after.contains("href=\"#\(PostPage.responseAnchor(for: a))\""))
+        #expect(PostPage.responseAnchor(for: a) != PostPage.responseAnchor(for: b))
+        let fragment = String(PostPage.responseAnchor(for: b))
+        #expect(PostPage.responseID(fragment) == b.id && PostPage.responseID("elsewhere") == nil, "the id comes back whole, slash and all")
     }
 
     @Test func aReplyIsOnlyOpenedUnderThePostItAnswers() async throws {
@@ -278,6 +275,35 @@ struct ResponsesTests {
         #expect(transport.keys.filter { $0.contains("/mentions") }.count == StudioClient.maxMentionPages + 1)
         #expect(transport.keys.filter { $0.hasSuffix("limit=100") }.count == 1, "the first page isn't read again")
         #expect(!more.hasMore)
+    }
+
+    @Test func showMoreReadsOnlyRepliesNotTriedBefore() async throws {
+        let fetcher = FakeFetcher.sample()
+        let (model, _) = try await connectedElsewhere(mentions: (200, mentions(leading: [("https://gone.example/", "g1")])), fetcher: fetcher)
+        let entry = try entry(model)
+        func goneReads() -> Int { fetcher.requested.filter { $0.contains("gone.example") }.count }
+        _ = await model.responses(to: entry, limit: 1)
+        let firstTry = goneReads()
+        #expect(firstTry > 0)
+        let tried = fetcher.requestCount
+        _ = await model.responses(to: entry, limit: 2)
+        #expect(goneReads() == firstTry, "the reply that failed is not read again by Show more")
+        #expect(fetcher.requestCount > tried, "the new reply is read")
+        _ = await model.responses(to: entry, limit: 1)
+        #expect(goneReads() > firstTry, "a fresh opening, asking for no more than before, tries it again")
+    }
+
+    @Test func aWithdrawnParentsPageFetchedOnceIsReusedForTheSession() async throws {
+        let fetcher = FakeFetcher.sample()
+        let model = try await model(following: ["https://sample.example/"], fetcher: fetcher)
+        let text = Fixtures.replyDocument.replacingOccurrences(of: "https://elsewhere.example/blyg/", with: "https://sample.example/")
+            .replacingOccurrences(of: Fixtures.elsewherePost, with: Fixtures.withdrawn)
+        let reply = try decode(ItemDocument.self, text)
+        let page = await model.replyPage(for: reply)
+        let after = fetcher.requestCount
+        #expect(page != nil && model.knownReplyPage(for: reply) == page, "kept for the session")
+        _ = await model.replyPage(for: reply)
+        #expect(fetcher.requestCount == after, "opening it again fetches nothing")
     }
 
     private func savedReplies() throws -> SavedBlyg {
