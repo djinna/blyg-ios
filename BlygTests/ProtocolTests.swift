@@ -181,6 +181,21 @@ struct HTMLTextTests {
         #expect(links.map { String(Array(text)[$0.range]) } == ["after"])
     }
 
+    // Intent: a row's links are found when long whitespace runs, empty anchors and a valueless href come first.
+    @Test func linksSurviveWhitespaceRunsEmptyAnchorsAndValuelessHrefs() {
+        let gap = String(repeating: " \n\t", count: 400)
+        let empties = String(repeating: "<a href=\"/e\"></a><a href=\"/f\">  </a>", count: 300)
+        let html = "<p>\(gap)Start \(empties) <a href=\"/real\">real words</a> <a href>bare</a> <a HREF=\"/up\">up</a></p>"
+        let text = HTMLText.plainText(from: html)
+        #expect(text == "Start real words bare up")
+        let links = HTMLText.links(in: html, text: text)
+        #expect(links.map(\.href) == ["/real", "", "/up"])
+        #expect(links.map { String(Array(text)[$0.range]) } == ["real words", "bare", "up"])
+        // A cut through the text still finds the link it runs through, shortened, and leaves out the ones past it.
+        let cut = String(text.prefix(9))
+        #expect(HTMLText.links(in: html, text: cut).map { String(Array(cut)[$0.range]) } == ["rea"])
+    }
+
     // Intent: the main feed's thread row underlines its three links and nothing else; replies quote the plain text.
     @Test func aFeedRowUnderlinesTheAuthorsLinksOnly() throws {
         let doc = try decode(ItemDocument.self, Fixtures.threadDocument)

@@ -10,7 +10,7 @@ nonisolated enum HTMLText {
     private static let skippedTags: Set<String> = ["script", "style", "template", "annotation"]
 
     static func plainText(from html: String) -> String {
-        normalize(decodeEntities(scan(html, trackLinks: false, rawLimit: nil).raw))
+        normalize(decodeEntities(scan(html, tracker: nil)))
     }
 
     /// One `<a href>` in the text of a row.
@@ -21,38 +21,30 @@ nonisolated enum HTMLText {
         var href: String
     }
 
-    /// An anchor's text is the unicode scalars `from..<to` of a `scan`'s raw text.
-    private struct Anchor {
-        var from: Int
-        var to: Int
-        var href: String
-    }
-
     /// The tag loop `plainText` always ran: the text of `html` before entities and whitespace are dealt with. Where a
-    /// tag ends for the text is unchanged (its first `>`), so the words are the same either way. With `trackLinks`,
-    /// it also records where each `<a href>` starts, at the real end of its opening tag, and ends. Anchors inside
-    /// comments aren't real, so they're left out. `rawLimit` stops the scan once that many scalars are read.
-    private static func scan(_ html: String, trackLinks: Bool, rawLimit: Int?) -> (raw: String, anchors: [Anchor]) {
+    /// tag ends for the text is unchanged (its first `>`), so the words are the same either way. With a `tracker`,
+    /// the text goes to it instead, to be decoded and normalized as it arrives, and the loop stops once the tracker
+    /// has all the excerpt it needs; the tracker is told where each `<a href>` starts, at the real end of its opening
+    /// tag, and ends. Anchors inside comments aren't real, so they're left out.
+    private static func scan(_ html: String, tracker: LinkTracker?) -> String {
         var out = ""
-        var scalars = 0
-        var anchors: [Anchor] = []
-        var open: (from: Int, href: String)?
         var openAt: (index: String.Index, href: String)? // an opening tag whose real end the text hasn't reached yet
+        var open = false
         var commentEnd: String.Index?
         func append(_ char: Character) {
-            out.append(char)
-            scalars += char.unicodeScalars.count
+            if let tracker { tracker.feed(char) } else { out.append(char) }
         }
         func closeAnchor() {
             openAt = nil
-            if let anchor = open { anchors.append(Anchor(from: anchor.from, to: scalars, href: anchor.href)) }
-            open = nil
+            if open { tracker?.close() }
+            open = false
         }
         var index = html.startIndex
         while index < html.endIndex {
-            if let rawLimit, scalars > rawLimit { break }
+            if tracker?.done == true { break }
             if let pending = openAt, index >= pending.index {
-                open = (scalars, pending.href)
+                tracker?.open(href: pending.href)
+                open = true
                 openAt = nil
             }
             if let end = commentEnd, index >= end { commentEnd = nil }
@@ -74,7 +66,7 @@ nonisolated enum HTMLText {
                 }
                 continue
             }
-            if trackLinks {
+            if tracker != nil {
                 if tag.hasPrefix("!--"), commentEnd == nil {
                     let from = html.index(tagStart, offsetBy: 4, limitedBy: html.endIndex) ?? html.endIndex
                     commentEnd = html.range(of: "-->", range: from..<html.endIndex)?.upperBound ?? html.endIndex
@@ -86,7 +78,8 @@ nonisolated enum HTMLText {
             if blockTags.contains(name) { append("\n") }
         }
         closeAnchor()
-        return (out, anchors)
+        tracker?.finish()
+        return out
     }
 
     /// What `plainText` makes of decoded text: one line per block, whitespace collapsed within a line, empty lines gone.
@@ -97,34 +90,99 @@ nonisolated enum HTMLText {
         return lines.filter { !$0.isEmpty }.joined(separator: "\n")
     }
 
+    /// `decodeEntities` and then `normalize`, done as the text arrives, so it can say where in the result each
+    /// link starts and ends, and stop once it has `limit` characters and one more. A place inside an entity that
+    /// hasn't resolved yet is unknown, and costs only its own link.
+    private final class LinkTracker {
+        let limit: Int
+        private(set) var text = ""
+        private(set) var count = 0
+        private(set) var links: [(range: Range<Int>, href: String)] = []
+        private var pending: [Character]? // what follows an "&" until it's known whether it's an entity
+        private var lineHasWords = false
+        private var pendingSpace = false
+        private var started: (at: Int?, href: String)?
+
+        init(limit: Int) { self.limit = limit }
+
+        var done: Bool { count > limit }
+        private var place: Int? { pending == nil ? count : nil }
+
+        func open(href: String) { started = (place, href) }
+
+        func close() {
+            defer { started = nil }
+            if let started, let from = started.at, let to = place { links.append((from..<to, started.href)) }
+        }
+
+        func finish() {
+            if pending != nil { resolve() }
+        }
+
+        func feed(_ char: Character) {
+            if pending != nil {
+                pending?.append(char)
+                if char == ";" || pending?.count == 12 { resolve() }
+            } else if char == "&" {
+                pending = []
+            } else {
+                emit(char)
+            }
+        }
+
+        /// The entity rules of `decodeEntities`: a `;` within the 12 characters after the `&`, naming a known entity.
+        private func resolve() {
+            let after = pending ?? []
+            pending = nil
+            if after.last == ";", let replacement = HTMLText.entityReplacement(String(after.dropLast())) {
+                replacement.forEach(emit)
+                return
+            }
+            emit("&")
+            after.forEach(feed)
+        }
+
+        private func emit(_ char: Character) {
+            if char == "\n" {
+                lineHasWords = false
+                pendingSpace = false
+            } else if char == " " || char == "\t" || char == "\r" || char == "\u{00A0}" {
+                if lineHasWords { pendingSpace = true }
+            } else {
+                if lineHasWords {
+                    if pendingSpace { add(" ") }
+                } else if count > 0 {
+                    add("\n")
+                }
+                add(char)
+                lineHasWords = true
+                pendingSpace = false
+            }
+        }
+
+        private func add(_ char: Character) {
+            guard count <= limit else { return }
+            text.append(char)
+            count += 1
+        }
+    }
+
     /// Where each `<a href>` of `html` sits in `text`, which is `plainText(from: html)` cut to some length. The
-    /// text is never touched, so what a row says and what a reply quotes stay what `plainText` gives. The work is
-    /// bounded by the excerpt: the HTML is read until well past it, and an anchor's edges are placed by running
-    /// `plainText`'s own decoding and normalizing over the raw text before each. A link the cut runs through is
-    /// shortened and one past the cut is left out. An edge that can't be placed (inside an entity or a composed
-    /// character) costs only its own link.
+    /// text is never touched, so what a row says and what a reply quotes stay what `plainText` gives. One pass,
+    /// which stops at the end of the displayed text, so the work is bounded by what a row shows. A link the cut runs
+    /// through is shortened, one past it is left out, and one with no visible words isn't a link here.
     static func links(in html: String, text: String) -> [Link] {
         guard html.range(of: "<a", options: .caseInsensitive) != nil else { return [] }
-        let limit = text.count
-        let scanned = scan(html, trackLinks: true, rawLimit: 16 * limit + 4096)
-        let raw = scanned.raw.unicodeScalars
+        let tracker = LinkTracker(limit: text.count)
+        _ = scan(html, tracker: tracker)
+        guard tracker.text.hasPrefix(text) else { return [] }
         let shown = Array(text)
-
-        func place(_ offset: Int) -> Int? {
-            guard let end = raw.index(raw.startIndex, offsetBy: offset, limitedBy: raw.endIndex) else { return nil }
-            let before = normalize(decodeEntities(String(raw[..<end])))
-            if text.hasPrefix(before) { return before.count }
-            return before.hasPrefix(text) ? limit : nil
-        }
-        var links: [Link] = []
-        for anchor in scanned.anchors {
-            guard var start = place(anchor.from) else { continue }
-            if start >= limit { break }
-            guard let end = place(anchor.to) else { continue }
+        return tracker.links.compactMap { link in
+            var start = link.range.lowerBound
+            let end = min(link.range.upperBound, shown.count)
             while start < end, shown[start].isWhitespace { start += 1 }
-            if start < end { links.append(Link(range: start..<end, href: anchor.href)) }
+            return start < end ? Link(range: start..<end, href: link.href) : nil
         }
-        return links
     }
 
     /// For the tag starting at `tagStart` (whose text-wise end is `textEnd`): nil unless it opens or closes an `<a>`;
@@ -160,7 +218,10 @@ nonisolated enum HTMLText {
             let name = rest.prefix(while: { !$0.isWhitespace && $0 != "=" && $0 != "/" })
             guard !name.isEmpty else { return nil }
             rest = rest.dropFirst(name.count).drop(while: \.isWhitespace)
-            guard rest.first == "=" else { continue }
+            guard rest.first == "=" else {
+                if name.lowercased() == "href" { return "" } // present without a value, as `href=""`
+                continue
+            }
             rest = rest.dropFirst().drop(while: \.isWhitespace)
             var value: Substring
             if let quote = rest.first, quote == "\"" || quote == "'" {
@@ -285,32 +346,31 @@ nonisolated enum HTMLText {
         return body.lowercased()
     }
 
-    static func decodeEntities(_ text: String) -> String {
-        guard text.contains("&") else { return text }
+    /// What one entity name (the text between `&` and `;`) stands for, or nil when it isn't one we know.
+    static func entityReplacement(_ entity: String) -> String? {
         let named: [String: String] = [
             "amp": "&", "lt": "<", "gt": ">", "quot": "\"", "apos": "'", "nbsp": "\u{00A0}",
             "mdash": "—", "ndash": "–", "hellip": "…", "rsquo": "’", "lsquo": "‘", "rdquo": "”", "ldquo": "“",
         ]
+        if entity.hasPrefix("#x") || entity.hasPrefix("#X"), let code = UInt32(entity.dropFirst(2), radix: 16) {
+            return Unicode.Scalar(code).map(String.init)
+        } else if entity.hasPrefix("#"), let code = UInt32(entity.dropFirst()) {
+            return Unicode.Scalar(code).map(String.init)
+        }
+        return named[entity]
+    }
+
+    static func decodeEntities(_ text: String) -> String {
+        guard text.contains("&") else { return text }
         var out = ""
         var rest = Substring(text)
         while let amp = rest.firstIndex(of: "&") {
             out += rest[..<amp]
             let after = rest[rest.index(after: amp)...]
-            if let semi = after.prefix(12).firstIndex(of: ";") {
-                let entity = after[..<semi]
-                var replacement: String?
-                if entity.hasPrefix("#x") || entity.hasPrefix("#X"), let code = UInt32(entity.dropFirst(2), radix: 16) {
-                    replacement = Unicode.Scalar(code).map(String.init)
-                } else if entity.hasPrefix("#"), let code = UInt32(entity.dropFirst()) {
-                    replacement = Unicode.Scalar(code).map(String.init)
-                } else {
-                    replacement = named[String(entity)]
-                }
-                if let replacement {
-                    out += replacement
-                    rest = after[after.index(after: semi)...]
-                    continue
-                }
+            if let semi = after.prefix(12).firstIndex(of: ";"), let replacement = entityReplacement(String(after[..<semi])) {
+                out += replacement
+                rest = after[after.index(after: semi)...]
+                continue
             }
             out += "&"
             rest = after
