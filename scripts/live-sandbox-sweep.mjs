@@ -11,7 +11,9 @@ const H = { authorization: `Bearer ${process.env.BLYG_SANDBOX_TOKEN}`, "content-
 const apply = process.argv.includes("--apply");
 const fail = (m) => { console.error(m); process.exit(2); };
 if (!process.env.BLYG_SANDBOX_TOKEN || !process.argv[2]) fail("needs BLYG_SANDBOX_TOKEN and a journal path");
-const lines = fs.readFileSync(process.argv[2], "utf8").split("\n").filter(Boolean);
+// One read of the journal: the sequence is validated and cleaned up from this snapshot only.
+const text = fs.readFileSync(process.argv[2], "utf8");
+const lines = text.split("\n").filter(Boolean);
 const heads = lines.filter((l) => l.startsWith("mode "));
 const m = /^mode (draft|publish) run [0-9A-F-]{36}$/.exec(heads[0] ?? "");
 if (heads.length !== 1 || lines[0] !== heads[0] || !m) fail("journal is not one run's: expected exactly one leading mode line");
@@ -21,7 +23,7 @@ const mode = m[1];
 const rest = lines.slice(1);
 const id = /^item ([A-Za-z0-9_-]+)$/.exec(rest[1] ?? "");
 const valid = rest.length === 0 || (rest[0] === "create-attempt" && (rest.length === 1 || (rest.length === 2 && id)));
-if (!valid || !fs.readFileSync(process.argv[2], "utf8").endsWith("\n")) fail("journal is not a complete record of one run");
+if (!valid || !text.endsWith("\n")) fail("journal is not a complete record of one run");
 const items = id ? [id[1]] : [];
 const attempts = rest.filter((l) => l === "create-attempt").length;
 let unconfirmed = 0;

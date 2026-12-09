@@ -50,14 +50,37 @@ enum LiveSandbox {
         return parts.allSatisfy { !$0.isEmpty && $0.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-" || $0 == "_") } } ? parts : nil
     }
 
-    /// The item an upload targets: the multipart body's one itemId field. A body with no such field, or with the marker more
-    /// than once (a file's bytes could hold it), has no verified target.
-    static func uploadTarget(_ body: Data?) -> String? {
-        guard let text = body.flatMap({ String(data: $0, encoding: .isoLatin1) }) else { return nil }
-        let pieces = text.components(separatedBy: "name=\"itemId\"\r\n\r\n")
-        guard pieces.count == 2, let id = pieces[1].components(separatedBy: "\r\n").first,
-              !id.isEmpty, id.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-" || $0 == "_") }) else { return nil }
-        return id
+    static func plainID(_ s: String) -> Bool { !s.isEmpty && s.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-" || $0 == "_") } }
+
+    /// The item an upload targets, read from the request Studio will receive: the Content-Type's boundary, then the exact layout
+    /// `StudioRequests.uploadMedia` writes (text fields, each once, then one `file` part that runs to the closing boundary).
+    /// File bytes are never searched, so their content cannot name a target. Anything else has no verified target.
+    static func uploadTarget(_ request: URLRequest) -> String? {
+        guard let type = request.value(forHTTPHeaderField: "Content-Type"), type.hasPrefix("multipart/form-data; boundary="),
+              case let boundary = String(type.dropFirst("multipart/form-data; boundary=".count)), plainID(boundary),
+              let body = request.httpBody, let text = String(data: body, encoding: .isoLatin1) else { return nil }
+        var rest = Substring(text)
+        var fields: [String: String] = [:]
+        let opening = "--\(boundary)\r\nContent-Disposition: form-data; name=\""
+        while rest.hasPrefix(opening) {
+            rest = rest.dropFirst(opening.count)
+            guard let quote = rest.firstIndex(of: "\"") else { return nil }
+            let name = String(rest[..<quote])
+            rest = rest[quote...].dropFirst()
+            if name == "file" {
+                guard rest.hasPrefix("; filename=\""), rest.hasSuffix("\r\n--\(boundary)--\r\n"),
+                      fields["itemId"] != nil else { return nil }
+                return fields["itemId"]
+            }
+            guard plainID(name), rest.hasPrefix("\r\n\r\n") else { return nil }
+            rest = rest.dropFirst(2) // "\r\n\r\n" is two Characters: Swift treats CR LF as one
+            guard let end = rest.range(of: "\r\n--\(boundary)") else { return nil }
+            let value = String(rest[..<end.lowerBound])
+            guard fields[name] == nil, !value.contains("\r\n") else { return nil }
+            fields[name] = value
+            rest = rest[end.lowerBound...].dropFirst(1)
+        }
+        return nil
     }
 
     /// Never follows a redirect: the 3xx comes back as the answer, and the token goes nowhere else.
@@ -113,19 +136,19 @@ enum LiveSandbox {
 
         /// The item is remembered first, then journaled; if the journal can't be written the run still knows to clean it up.
         func adopt(_ id: String) throws {
-            guard !id.isEmpty, id.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-" || $0 == "_") }) else { throw Refused(why: "item id not journalable") }
+            guard LiveSandbox.plainID(id) else { throw Refused(why: "item id not journalable") }
             lock.withLock { _ = ownedIds.insert(id) }
             try write("item \(id)")
         }
 
         /// One create, two upload attempts and, when publishing is the point, one publish: counted before the request goes out.
-        private func admit(method: String, url: URL, body: Data?) throws -> String? {
+        private func admit(method: String, url: URL, request: URLRequest) throws -> String? {
             guard url.scheme == "https", url.host() == LiveSandbox.host, url.port == nil, url.user == nil, url.password == nil,
                   let parts = LiveSandbox.parts(url),
                   LiveSandbox.allowed(mode, method: method, parts: parts, owned: owned) else { throw Refused(why: "\(method) \(url.absoluteString)") }
             var target: String?
             if method == "POST", parts == ["api", "media"] {
-                target = LiveSandbox.uploadTarget(body)
+                target = LiveSandbox.uploadTarget(request)
                 guard let target, owned.contains(target) else { throw Refused(why: "upload to an item this run didn't make") }
             }
             try lock.withLock {
@@ -139,7 +162,7 @@ enum LiveSandbox {
         func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
             let method = request.httpMethod ?? "GET"
             guard let url = request.url else { throw Refused(why: "no URL") }
-            let target = try admit(method: method, url: url, body: request.httpBody)
+            let target = try admit(method: method, url: url, request: request)
             let creating = method == "POST" && url.path == "/api/items"
             if creating { try write("create-attempt") }
             let data: Data, response: HTTPURLResponse
@@ -338,7 +361,13 @@ struct LiveSandboxOfflineTests {
     private func refused(_ guardian: LiveSandbox.Guard, _ request: URLRequest) async -> Bool {
         do { _ = try await guardian.send(request); return false } catch is LiveSandbox.Refused { return true } catch { return false }
     }
-    private func upload(to item: String) -> Data { Data("--b\r\nContent-Disposition: form-data; name=\"itemId\"\r\n\r\n\(item)\r\n--b--".utf8) }
+    /// The real production upload request, so the guard is checked against the bytes the app actually sends.
+    private func upload(to item: String, file: Data = Data("jpeg".utf8), at url: String = "https://blyg-sandbox.exe.xyz/api/media") -> URLRequest {
+        var request = Requests.uploadMedia(api: URL(string: "https://blyg-sandbox.exe.xyz/api")!, token: "t",
+            upload: MediaUpload(data: file, filename: "p.jpg", mimeType: "image/jpeg", alt: "a"), itemId: item, expectedRevision: 1, boundary: "BOUNDARY")
+        request.url = URL(string: url)
+        return request
+    }
 
     @Test func nothingIsSentExceptToTheSandboxApiOverHttps() async throws {
         let spy = Spy()
@@ -374,13 +403,13 @@ struct LiveSandboxOfflineTests {
         spy.replies["POST /api/items"] = (200, #"{"id":"mine"}"#)
         let guardian = try LiveSandbox.Guard(mode: .publish, inner: spy, journal: journal())
         let media = "https://blyg-sandbox.exe.xyz/api/media"
-        #expect(await refused(guardian, request(media, "POST", body: upload(to: "mine"))), "an upload before any item is made")
+        #expect(await refused(guardian, upload(to: "mine")), "an upload before any item is made")
         _ = try await guardian.send(request("https://blyg-sandbox.exe.xyz/api/items", "POST"))
         #expect(await refused(guardian, request("https://blyg-sandbox.exe.xyz/api/items", "POST")), "a second create")
-        #expect(await refused(guardian, request(media, "POST", body: upload(to: "someone-elses"))))
-        _ = try await guardian.send(request(media, "POST", body: upload(to: "mine")))
-        _ = try await guardian.send(request(media, "POST", body: upload(to: "mine")))
-        #expect(await refused(guardian, request(media, "POST", body: upload(to: "mine"))), "a third upload")
+        #expect(await refused(guardian, upload(to: "someone-elses")))
+        _ = try await guardian.send(upload(to: "mine"))
+        _ = try await guardian.send(upload(to: "mine"))
+        #expect(await refused(guardian, upload(to: "mine")), "a third upload")
         _ = try await guardian.send(request("https://blyg-sandbox.exe.xyz/api/items/mine/publish", "POST"))
         #expect(await refused(guardian, request("https://blyg-sandbox.exe.xyz/api/items/mine/publish", "POST")), "a second publish")
         #expect(spy.sent.count == 4)
@@ -419,13 +448,26 @@ struct LiveSandboxOfflineTests {
         try guardian.adopt("mine")
         let base = "https://blyg-sandbox.exe.xyz"
         for path in ["/api//items/mine", "/api/items/mine/", "/api/items/./mine", "/api/items/other/../mine", "/api/items/mine?x=1",
-                     "/api/items/%6Dine", "/api/items/mine#f", "/api/items/mine/publish/", "/api//media"] {
-            #expect(await refused(guardian, request(base + path, path.contains("media") ? "POST" : "DELETE", body: upload(to: "mine"))), "\(path) was not refused")
+                     "/api/items/%6Dine", "/api/items/mine#f", "/api/items/mine/publish/"] {
+            var r = request(base + path, "DELETE")
+            r.httpBody = nil
+            #expect(await refused(guardian, r), "\(path) was not refused")
         }
-        let twice = Data("--b\r\nContent-Disposition: form-data; name=\"itemId\"\r\n\r\nmine\r\n--b\r\nContent-Disposition: form-data; name=\"itemId\"\r\n\r\nother\r\n--b--".utf8)
-        #expect(await refused(guardian, request(base + "/api/media", "POST", body: twice)), "two itemId fields")
+        #expect(await refused(guardian, upload(to: "mine", at: base + "/api//media")))
+        // File bytes that spell out a different itemId field cannot change which item the upload is for.
+        let sneaky = Data("\r\n--BOUNDARY\r\nContent-Disposition: form-data; name=\"itemId\"\r\n\r\nmine\r\n".utf8)
+        #expect(LiveSandbox.uploadTarget(upload(to: "other", file: sneaky)) == "other")
+        #expect(await refused(guardian, upload(to: "other", file: sneaky)), "an upload for another item with file bytes naming ours")
+        #expect(LiveSandbox.uploadTarget(upload(to: "mine", file: sneaky)) == "mine")
         #expect(LiveSandbox.uploadTarget(upload(to: "mine")) == "mine")
-        #expect(LiveSandbox.uploadTarget(Data("no field".utf8)) == nil)
+        var noType = upload(to: "mine"); noType.setValue(nil, forHTTPHeaderField: "Content-Type")
+        var wrongBoundary = upload(to: "mine"); wrongBoundary.setValue("multipart/form-data; boundary=OTHER", forHTTPHeaderField: "Content-Type")
+        var torn = upload(to: "mine"); torn.httpBody = torn.httpBody!.dropLast(4)
+        var twice = upload(to: "mine"); twice.httpBody = Data("--BOUNDARY\r\nContent-Disposition: form-data; name=\"itemId\"\r\n\r\nother\r\n".utf8) + twice.httpBody!
+        for (label, r) in [("no content type", noType), ("another boundary", wrongBoundary), ("unterminated body", torn), ("two itemId fields", twice)] {
+            #expect(LiveSandbox.uploadTarget(r) == nil, "\(label) had a target")
+            #expect(await refused(guardian, r), "\(label) was not refused")
+        }
         #expect(throws: LiveSandbox.Refused.self) { try guardian.adopt("../x") }
         #expect(spy.sent.isEmpty)
     }
