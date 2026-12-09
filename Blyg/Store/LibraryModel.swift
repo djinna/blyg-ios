@@ -539,10 +539,11 @@ final class LibraryModel {
         return await Self.offMain { Responses.saved(toOrigin: origin, id: id, in: blygs) }
     }
 
-    /// Replies read from their blygs for a Responses section, kept so tapping one opens it in the app without a second fetch.
-    @ObservationIgnored private var fetchedReplies: [String: TimelineEntry] = [:]
-    /// The same, by the receipt's own spelling of origin and id, so a larger batch doesn't read the first ones again.
-    @ObservationIgnored private var fetchedByReceipt: [String: Responses.Fetched] = [:]
+    /// Replies read from their blygs for a Responses section, kept so tapping one opens it in the app without a second
+    /// fetch. Keyed by the post they answer as well as by the reply, so one read for another post is never reused here.
+    @ObservationIgnored private var fetchedReplies: [String: Responses.Fetched] = [:]
+    /// Where each post's walk over Studio's checked replies stands, so Show more resumes it.
+    @ObservationIgnored private var walks: [String: StudioClient.MentionWalk] = [:]
 
     /// The saved blyg and item for a post named by an origin and id, the origin compared as the app compares addresses.
     private func savedItem(origin: URL, id: String) -> (blyg: SavedBlyg, item: SavedItem)? {
@@ -552,88 +553,112 @@ final class LibraryModel {
         return nil
     }
 
-    /// The replies for a post's Responses section: the saved ones, plus those this blyg's own Studio has checked
-    /// (`GET /mentions`, read permission), so replies from blygs you don't follow show too. Only a post on a blyg
-    /// you're connected to is asked about; no blyg's public responses list is read (§16.6d).
+    /// A reply's identity under one post. Origins are compared as the app compares addresses; the id keeps its case.
+    private static func replyKey(to post: TimelineEntry, origin: URL, id: String) -> String {
+        LinkedPosts.pageKey(post.origin) + "#" + post.document.id + " " + LinkedPosts.pageKey(origin) + "#" + id
+    }
+
+    /// The replies for a post's Responses section: the saved ones (`saved`, when the caller already has them), plus those
+    /// this blyg's own Studio has checked (`GET /mentions`, read permission), so replies from blygs you don't follow show
+    /// too. Only a post on a blyg you're connected to is asked about; no blyg's public responses list is read (§16.6d).
     ///
-    /// A checked reply this phone already holds is never fetched: its saved copy, withdrawn or newer, is the answer
-    /// (so it shows only when `savedResponses` lists it). The others cost two small public GETs each (blyg.json and
-    /// the item), `Responses.batch` at a time, and show only if the item's own `stub_of` names the post.
-    /// `hasMore` says later checked replies are waiting for a larger `limit`. When Studio can't be read, the saved
+    /// A checked reply this phone holds is never fetched: its saved copy, withdrawn or newer, is the answer (so it shows
+    /// only when it is listed as saved). Each other one costs two small public GETs (blyg.json and the item) and shows
+    /// only if the item's own `stub_of` names the post. Only the first `limit` are read. `hasMore` says Studio has checked
+    /// more than that, or has more pages to walk: a larger `limit` reads them. When Studio can't be read, the saved
     /// replies stand alone.
-    func responses(to entry: TimelineEntry, limit: Int = Responses.batch) async -> (replies: [Response], hasMore: Bool) {
-        let saved = await savedResponses(to: entry)
-        guard !entry.isFeed, let blyg = blyg(entry.origin), let api = blyg.postingAPI, let token = tokens.token(for: entry.origin),
-              let mentions = try? await Self.inboundReplies(of: StudioClient(api: api, token: token, transport: transport), item: entry.document.id)
-        else { return (saved, false) }
-        var seen: Set<String> = []
-        let candidates = mentions.compactMap(\.source).filter { candidate in
-            let own = LinkedPosts.samePage(candidate.origin, entry.origin) && candidate.id == entry.document.id
-            return !own && savedItem(origin: candidate.origin, id: candidate.id) == nil && seen.insert(Self.receiptKey(candidate)).inserted
+    func responses(to entry: TimelineEntry, saved: [Response]? = nil, limit: Int = Responses.batch) async -> (replies: [Response], hasMore: Bool) {
+        let saved = if let saved { saved } else { await savedResponses(to: entry) }
+        guard !entry.isFeed, let blyg = blyg(entry.origin), let api = blyg.postingAPI, let token = tokens.token(for: entry.origin) else { return (saved, false) }
+        let client = StudioClient(api: api, token: token, transport: transport)
+        let post = LinkedPosts.pageKey(entry.origin) + "#" + entry.document.id
+        // A first batch starts the walk over; a later one resumes it.
+        var walk = limit > Responses.batch ? walks[post] ?? .init() : .init()
+        func candidates() -> [LinkedPosts.Candidate] {
+            var seen: Set<String> = []
+            return walk.replies.compactMap(\.source).filter { candidate in
+                let own = LinkedPosts.samePage(candidate.origin, entry.origin) && candidate.id == entry.document.id
+                let key = LinkedPosts.pageKey(candidate.origin) + "#" + candidate.id
+                return !own && savedItem(origin: candidate.origin, id: candidate.id) == nil && seen.insert(key).inserted
+            }
         }
-        let shown = Array(candidates.prefix(limit))
+        if !walk.started || (walk.hasMore && candidates().count <= limit) {
+            guard let walked = try? await Self.walk(walk, of: client, item: entry.document.id) else { return (saved, false) }
+            walk = walked
+        }
+        walks[post] = walk
+        let all = candidates()
+        let shown = Array(all.prefix(limit))
         let loader = LinkedPostLoader(fetcher: fetcher)
         let (origin, id) = (entry.origin, entry.document.id)
         let read = await withTaskGroup(of: (String, Responses.Fetched)?.self) { group in
             for candidate in shown {
-                let key = Self.receiptKey(candidate)
-                if fetchedByReceipt[key] != nil { continue }
+                let key = Self.replyKey(to: entry, origin: candidate.origin, id: candidate.id)
+                if fetchedReplies[key] != nil { continue }
                 group.addTask {
                     guard let post = await loader.fetch(candidate), Responses.names(post.document.stubOf, origin: origin, id: id) else { return nil }
                     let held = SavedBlyg(origin: post.origin, manifest: post.manifest, addedAt: .now)
-                    let entry = TimelineEntry(blyg: held, document: post.document, sortDate: BlygDate.parse(post.document.created) ?? .now)
-                    return Response.make(entry).map { (key, Responses.Fetched(response: $0, entry: entry)) }
+                    let reply = TimelineEntry(blyg: held, document: post.document, sortDate: BlygDate.parse(post.document.created) ?? .now)
+                    return Response.make(reply).map { (key, Responses.Fetched(response: $0, entry: reply)) }
                 }
             }
             var out: [(String, Responses.Fetched)] = []
             for await result in group { if let result { out.append(result) } }
             return out
         }
-        for (key, reply) in read { fetchedByReceipt[key] = reply }
-        // The library may have changed while those were read: a saved copy decides.
-        let current = await savedResponses(to: entry)
-        var merged = current
-        var known = Set(current.map(\.id))
-        for reply in shown.compactMap({ fetchedByReceipt[Self.receiptKey($0)] })
-        where savedItem(origin: reply.response.origin, id: reply.response.itemID) == nil && known.insert(reply.response.id).inserted {
+        for (key, reply) in read { fetchedReplies[key] = reply }
+        // The library may have changed while those were read: a saved copy decides, so a reply saved or withdrawn in the
+        // meantime follows it.
+        var merged = saved.filter { reply in savedItem(origin: reply.origin, id: reply.itemID)?.item.isShowable ?? true }
+        var known = Set(merged.map(\.id))
+        for candidate in shown {
+            guard let reply = fetchedReplies[Self.replyKey(to: entry, origin: candidate.origin, id: candidate.id)],
+                  savedItem(origin: reply.response.origin, id: reply.response.itemID) == nil, known.insert(reply.response.id).inserted else { continue }
             merged.append(reply.response)
-            fetchedReplies[reply.response.id] = reply.entry
         }
-        return (Responses.oldestFirst(merged), candidates.count > limit)
+        return (Responses.oldestFirst(merged), all.count > limit || walk.hasMore)
     }
 
-    /// The page a Responses row opens: the reply's latest saved copy when this phone holds the reply, else the copy
-    /// read for the section. Nil when it's withdrawn or gone.
-    func entry(for response: Response) -> TimelineEntry? {
+    /// The page a Responses row opens: the reply's latest saved copy when this phone holds the reply, else the copy read
+    /// for the section. Nil when it's withdrawn, gone, or no longer names `post`.
+    func entry(for response: Response, of post: TimelineEntry) -> TimelineEntry? {
         if let (blyg, item) = savedItem(origin: response.origin, id: response.itemID) {
-            guard item.isShowable, let document = item.document else { return nil }
+            guard item.isShowable, let document = item.document,
+                  Responses.names(document.stubOf, origin: post.origin, id: post.document.id) else { return nil }
             return TimelineEntry(blyg: blyg, document: document, sortDate: item.sortDate(of: document))
         }
-        return fetchedReplies[response.id]
+        return fetchedReplies[Self.replyKey(to: post, origin: response.origin, id: response.itemID)]?.entry
     }
 
-    @concurrent nonisolated private static func inboundReplies(of client: StudioClient, item: String) async throws -> [StudioMention] {
-        try await client.inboundReplies(toItem: item)
+    @concurrent nonisolated private static func walk(_ walk: StudioClient.MentionWalk, of client: StudioClient, item: String) async throws -> StudioClient.MentionWalk {
+        try await client.continueWalk(walk, toItem: item)
     }
 
-    /// The post a reply answers, when this phone already has it, from the same source as `knownReplyPage`: the saved
-    /// post first, then what was fetched for "Replying to". A saved post that was withdrawn is a withdrawn card.
-    func answeredPost(for document: ItemDocument) -> LinkedPost? {
-        guard let target = document.stubOf?.item else { return nil }
-        if let (blyg, item) = savedItem(origin: target.origin, id: target.id), item.kind == ItemKind.withdrawn.rawValue {
-            return LinkedPost.from(nil, id: target.id, origin: target.origin, blygTitle: blyg.title, fallbackLink: target.origin)
+    /// What this phone knows of the post a reply answers, from one source so the link and the words under it agree: the
+    /// saved post first (a withdrawn one is a withdrawn card), then what was fetched for "Replying to", then the
+    /// citation's page. Nothing for a reply that names no post.
+    private func answeredSource(for document: ItemDocument) -> (page: URL?, post: LinkedPost?) {
+        guard let stub = document.stubOf else { return (nil, nil) }
+        guard let target = stub.item else { return (stub.link, nil) }
+        if let (blyg, item) = savedItem(origin: target.origin, id: target.id) {
+            if item.kind == ItemKind.withdrawn.rawValue {
+                return (stub.citedPage, LinkedPost.from(nil, id: target.id, origin: target.origin, blygTitle: blyg.title, fallbackLink: target.origin))
+            }
+            if item.isShowable, let saved = item.document {
+                return (BlygURL.page(for: saved, origin: target.origin),
+                        LinkedPost.from(saved, id: target.id, origin: target.origin, blygTitle: blyg.title, fallbackLink: target.origin))
+            }
         }
-        return savedLinkedPost(target) ?? nil
+        let cached = linkedCache[Self.cacheKey(target)]
+        return (cached?.link ?? stub.citedPage, cached)
     }
+
+    /// The post a reply answers, when this phone already has it.
+    func answeredPost(for document: ItemDocument) -> LinkedPost? { answeredSource(for: document).post }
 
     /// Where "Replying to" goes, as far as this phone can tell without the network: the answered post's own page,
     /// from the saved post, an earlier fetch or the citation. Nil when only the post's data can say.
-    func knownReplyPage(for document: ItemDocument) -> URL? {
-        guard let stub = document.stubOf else { return nil }
-        guard let target = stub.item else { return stub.link }
-        if let saved = blyg(target.origin)?.items[target.id]?.document { return BlygURL.page(for: saved, origin: target.origin) }
-        return linkedCache[Self.cacheKey(target)]?.link ?? stub.citedPage
-    }
+    func knownReplyPage(for document: ItemDocument) -> URL? { answeredSource(for: document).page }
 
     /// The same, fetching the answered post's `blyg.json` and data when that's what it takes. When they can't be
     /// read, the blyg's front page.
@@ -694,7 +719,8 @@ final class LibraryModel {
         }
         if item.kind == ItemKind.withdrawn.rawValue {
             // A withdrawn post's page is named only in its document, which isn't kept (§13.4): a link names it, or a fetch.
-            guard let href = candidate.href else { return nil }
+            // The saved withdrawal decides the content; a page already resolved for it saves another fetch.
+            guard let href = candidate.href ?? linkedCache[Self.cacheKey(candidate)]?.link else { return nil }
             return .some(LinkedPost.from(nil, id: candidate.id, origin: candidate.origin, blygTitle: blyg.title, fallbackLink: href))
         }
         guard item.isShowable, let document = item.document else { return nil }
@@ -704,9 +730,6 @@ final class LibraryModel {
         return .some(LinkedPost.from(document, id: candidate.id, origin: candidate.origin, blygTitle: blyg.title,
                                      fallbackLink: candidate.href ?? candidate.origin))
     }
-
-    /// A receipt's reply by its own spelling, for telling whether it was read already.
-    private static func receiptKey(_ candidate: LinkedPosts.Candidate) -> String { cacheKey(candidate).lowercased() }
 
     private static func cacheKey(_ candidate: LinkedPosts.Candidate) -> String {
         candidate.origin.absoluteString + "#" + candidate.id

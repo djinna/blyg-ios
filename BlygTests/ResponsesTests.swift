@@ -73,21 +73,10 @@ struct ResponsesTests {
                              blygTitle: "Reply Notes", author: "Rae <b>", created: Fixtures.now, excerpt: "<script>x</script> yes")
         let html = PostPage.responseList([reply])
         #expect(html.contains("Responses"))
-        #expect(html.contains("href=\"https://replies.example/t/r1/\""))
+        #expect(html.contains("href=\"#\(PostPage.responseAnchor)0\""))
         #expect(html.contains("Rae &lt;b&gt;") && html.contains("&lt;script&gt;x&lt;/script&gt; yes"))
         #expect(!html.contains("<script>"))
         #expect(PostPage.responseList([]).isEmpty)
-    }
-
-    @Test func aReplyShowsTheAnsweredPostsOpeningWordsUnderReplyingTo() async throws {
-        let model = try await model(following: ["https://elsewhere.example/blyg/"])
-        let reply = try decode(ItemDocument.self, Fixtures.replyDocument)
-        let answered = try #require(model.answeredPost(for: reply))
-        let page = PostPage.html(for: TimelineEntry(origin: Fixtures.repliesOrigin, blygTitle: "Reply Notes", document: reply,
-                                                   sortDate: Fixtures.now, excerpt: "", imageURL: nil),
-                                 pageURL: nil, theme: Theme(appearance: .system), answered: answered)
-        #expect(page.contains("<p class=\"cited\">\(HTMLText.escape(String(answered.excerpt.prefix(240))))</p>"))
-        #expect(!answered.excerpt.isEmpty)
     }
 
     @Test func withNeitherASavedNorAFetchedPostOnlyTheReplyingToLineShows() throws {
@@ -152,9 +141,9 @@ struct ResponsesTests {
 
         let link = try #require(list.first?.link)
         let row = try #require(list.first)
-        let opened = try #require(model.entry(for: row))
+        let opened = try #require(model.entry(for: row, of: entry))
         #expect(opened.document.id == Fixtures.reply && opened.origin == Fixtures.repliesOrigin)
-        #expect(PostPage.responseList(list).contains("href=\"\(link.absoluteString)\""))
+        #expect(link.absoluteString == "https://replies.example/t/\(Fixtures.reply)/")
     }
 
     @Test func aFollowedRepliersSavedCopyIsUsedAndFetchesNothingMore() async throws {
@@ -167,7 +156,7 @@ struct ResponsesTests {
         #expect(list.map(\.itemID) == [Fixtures.reply], "listed once, not twice")
         #expect(fetcher.requestCount == before)
         let row = try #require(list.first)
-        #expect(model.entry(for: row)?.origin == Fixtures.repliesOrigin, "opens the saved copy")
+        #expect(model.entry(for: row, of: entry)?.origin == Fixtures.repliesOrigin, "opens the saved copy")
     }
 
     @Test func aReceiptWhoseItemDoesNotNameThePostIsNotShown() async throws {
@@ -198,6 +187,8 @@ struct ResponsesTests {
         let entry = try entry(model)
         let first = await model.responses(to: entry, limit: 1)
         #expect(first.replies.isEmpty && first.hasMore)
+        let control = PostPage.responseList(first.replies, more: first.hasMore)
+        #expect(control.contains("href=\"#\(PostPage.showMoreAnchor)\"") && !control.contains("class=\"card\""), "an empty batch still offers Show more")
         let all = await model.responses(to: entry, limit: 2)
         #expect(all.replies.map(\.itemID) == [Fixtures.reply] && !all.hasMore)
     }
@@ -224,14 +215,69 @@ struct ResponsesTests {
         #expect(responses < versions && versions < address)
     }
 
-    @Test func theAnsweredPostsWordsSitDirectlyUnderTheReplyingToLink() async throws {
+    @Test func theAnsweredPostsOwnWordsSitDirectlyUnderTheReplyingToLink() async throws {
         let model = try await model(following: ["https://elsewhere.example/blyg/"])
         let reply = try decode(ItemDocument.self, Fixtures.replyDocument)
-        let answered = try #require(model.answeredPost(for: reply))
         let page = PostPage.html(for: TimelineEntry(origin: Fixtures.repliesOrigin, blygTitle: "Reply Notes", document: reply,
                                                    sortDate: Fixtures.now, excerpt: "", imageURL: nil),
-                                 pageURL: nil, theme: Theme(appearance: .system), answered: answered)
-        #expect(page.contains("</a></p><p class=\"cited\">\(HTMLText.escape(String(answered.excerpt.prefix(240))))</p>"))
+                                 pageURL: nil, theme: Theme(appearance: .system), answered: model.answeredPost(for: reply))
+        #expect(page.contains("</a></p><p class=\"cited\">Slow is a feature. A feed you can finish is a feed you can trust.</p>"))
+    }
+
+    @Test func twoRowsWithOneAddressHaveTheirOwnLinks() {
+        let link = URL(string: "https://replies.example/t/same/")!
+        func row(_ id: String) -> Response {
+            Response(origin: Fixtures.repliesOrigin, itemID: id, link: link, blygTitle: "Reply Notes", author: nil, created: Fixtures.now, excerpt: id)
+        }
+        let html = PostPage.responseList([row("a"), row("b")])
+        #expect(html.contains("href=\"#\(PostPage.responseAnchor)0\"") && html.contains("href=\"#\(PostPage.responseAnchor)1\""))
+        #expect(!html.contains("replies.example/t/same"))
+        #expect(PostPage.responseRow("\(PostPage.responseAnchor)1") == 1 && PostPage.responseRow("elsewhere") == nil)
+    }
+
+    @Test func aReplyIsOnlyOpenedUnderThePostItAnswers() async throws {
+        let (model, _) = try await connectedElsewhere(mentions: (200, mentions()))
+        try await model.add("https://replies.example/")
+        let entry = try entry(model)
+        let row = try #require(await model.responses(to: entry).replies.first)
+        var otherDocument = entry.document
+        otherDocument.id = "another-post"
+        let other = TimelineEntry(origin: entry.origin, blygTitle: entry.blygTitle, document: otherDocument, sortDate: Fixtures.now, excerpt: "", imageURL: nil)
+        #expect(model.entry(for: row, of: entry) != nil)
+        #expect(model.entry(for: row, of: other) == nil, "its latest copy no longer names that post")
+    }
+
+    @Test func aReplyReadForOnePostIsNotOpenedUnderAnother() async throws {
+        let (model, _) = try await connectedElsewhere(mentions: (200, mentions()))
+        let entry = try entry(model)
+        let row = try #require(await model.responses(to: entry).replies.first)
+        var otherDocument = entry.document
+        otherDocument.id = "another-post"
+        let other = TimelineEntry(origin: entry.origin, blygTitle: entry.blygTitle, document: otherDocument, sortDate: Fixtures.now, excerpt: "", imageURL: nil)
+        #expect(model.entry(for: row, of: entry) != nil)
+        #expect(model.entry(for: row, of: other) == nil)
+    }
+
+    @Test func idsThatDifferOnlyInCaseAreDifferentReplies() async throws {
+        let fetcher = FakeFetcher.sample()
+        let (model, _) = try await connectedElsewhere(mentions: (200, mentions(leading: [("https://replies.example/", "Ab"), ("https://replies.example/", "aB")])), fetcher: fetcher)
+        _ = await model.responses(to: try entry(model), limit: 5)
+        #expect(fetcher.requested.contains("https://replies.example/items/Ab.json") && fetcher.requested.contains("https://replies.example/items/aB.json"))
+    }
+
+    @Test func showMoreResumesTheCursorWhereTheBudgetStopped() async throws {
+        let (model, transport) = try await connectedElsewhere(mentions: (200, mentions(next: "c1")))
+        for page in 1...20 {
+            transport.set(mentionsKey + "&cursor=c\(page)", (200, mentions(next: page < 20 ? "c\(page + 1)" : nil)))
+        }
+        let entry = try entry(model)
+        let first = await model.responses(to: entry)
+        #expect(transport.keys.filter { $0.contains("/mentions") }.count == StudioClient.maxMentionPages)
+        #expect(first.hasMore, "Studio has more pages than one load reads")
+        let more = await model.responses(to: entry, limit: Responses.batch * 2)
+        #expect(transport.keys.filter { $0.contains("/mentions") }.count == StudioClient.maxMentionPages + 1)
+        #expect(transport.keys.filter { $0.hasSuffix("limit=100") }.count == 1, "the first page isn't read again")
+        #expect(!more.hasMore)
     }
 
     private func savedReplies() throws -> SavedBlyg {

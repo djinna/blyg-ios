@@ -37,10 +37,11 @@ struct PostView: View {
     /// only open this same post again.
     private func follow(_ url: URL) {
         // A Responses row opens its own reply, by origin and id: the reply's page address can't say which item it is.
-        if let reply = responses.first(where: { $0.link == url }), let reply = model.entry(for: reply) {
-            openEntry(reply)
-        } else if url.fragment == PostPage.showMoreAnchor, LinkedPosts.samePage(url.withoutFragment, entry.origin) {
+        let ours = url.fragment.flatMap { LinkedPosts.samePage(url.withoutFragment, entry.origin) ? $0 : nil }
+        if ours == PostPage.showMoreAnchor {
             responseLimit += Responses.batch
+        } else if let row = ours.flatMap(PostPage.responseRow) {
+            if responses.indices.contains(row), let reply = model.entry(for: responses[row], of: entry) { openEntry(reply) }
         } else if let pageURL, LinkedPosts.samePage(url, pageURL) {
             openInSafari(url)
         } else {
@@ -71,7 +72,7 @@ struct PostView: View {
         .task(id: "\(entry.id) \(responseLimit)") {
             // The saved replies show at once; the Studio-checked ones join them when they've been read.
             if responses.isEmpty { responses = await model.savedResponses(to: entry) }
-            let (replies, more) = await model.responses(to: entry, limit: responseLimit)
+            let (replies, more) = await model.responses(to: entry, saved: responses, limit: responseLimit)
             responses = replies
             moreResponses = more
         }
@@ -200,15 +201,22 @@ nonisolated enum PostPage {
     /// The fragment of the "Show more" link: it reads another batch of replies instead of leaving the page.
     static let showMoreAnchor = "show-more-responses"
 
-    /// The Responses section: replies this phone holds or has read, oldest first. Escaped text; each row's address is
-    /// the reply's page, and the app opens the reply itself by its origin and id (see `PostView.follow`).
+    /// Each row links to its own position in the list, not to the reply's page: two rows can share a permalink, and
+    /// the app opens a row's reply by its origin and id (see `PostView.follow`).
+    static let responseAnchor = "blyglet-response-"
+    static func responseRow(_ fragment: String) -> Int? {
+        fragment.hasPrefix(responseAnchor) ? Int(fragment.dropFirst(responseAnchor.count)) : nil
+    }
+
+    /// The Responses section: replies this phone holds or has read, oldest first. Escaped text; each row links to its own
+    /// place in the list (`responseAnchor`).
     static func responseList(_ responses: [Response], more: Bool = false) -> String {
-        guard !responses.isEmpty else { return "" }
-        let items = responses.map { reply -> String in
+        guard !responses.isEmpty || more else { return "" }
+        let items = responses.enumerated().map { row, reply -> String in
             var meta = [HTMLText.escape(reply.blygTitle)]
             if let author = reply.author, author != reply.blygTitle { meta.append(HTMLText.escape(author)) }
             if let date = reply.created?.formatted(date: .abbreviated, time: .omitted) { meta.append(date) }
-            return "<a class=\"card\" href=\"\(HTMLText.escape(reply.link.absoluteString))\"><span class=\"card-meta\">\(meta.joined(separator: " · "))</span><span class=\"card-text\">\(HTMLText.escape(reply.excerpt))</span></a>"
+            return "<a class=\"card\" href=\"#\(responseAnchor)\(row)\"><span class=\"card-meta\">\(meta.joined(separator: " · "))</span><span class=\"card-text\">\(HTMLText.escape(reply.excerpt))</span></a>"
         }
         return "<section class=\"linked responses\" aria-label=\"Responses\"><p class=\"linked-label\">Responses</p>\(items.joined())\(more ? "<p class=\"more\"><a href=\"#\(showMoreAnchor)\">Show more replies</a></p>" : "")</section>"
     }

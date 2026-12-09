@@ -301,22 +301,33 @@ nonisolated struct StudioClient: Sendable {
         return all
     }
 
-    /// The replies this Studio has checked for one of its blyg's posts (`GET /mentions`, inbound), following the
-    /// cursor. At most `maxMentionPages` requests are made, and a cursor seen twice ends the walk, so a Studio that
-    /// answers with the same page again can't keep this reading.
+    /// At most this many `GET /mentions` pages are read per walk step, and a cursor seen twice ends the walk, so a Studio
+    /// that answers with the same page again can't keep this reading.
     static let maxMentionPages = 20
 
-    func inboundReplies(toItem itemID: String) async throws -> [StudioMention] {
-        var all: [StudioMention] = []
-        var cursor: String?
+    /// Where a walk over a post's checked replies stands: what it has kept and the cursor to resume from.
+    struct MentionWalk: Sendable {
+        var replies: [StudioMention] = []
+        var next: String?
         var seen: Set<String> = []
+        var started = false
+        /// More pages are waiting behind `next`.
+        var hasMore: Bool { next != nil }
+    }
+
+    /// Reads up to `maxMentionPages` more pages of the replies this Studio has checked for one of its blyg's posts
+    /// (`GET /mentions`, inbound), from where `walk` stopped, keeping the replies shown.
+    func continueWalk(_ walk: MentionWalk, toItem itemID: String) async throws -> MentionWalk {
+        var walk = walk
         for _ in 0..<Self.maxMentionPages {
-            let page: StudioMentionPage = try await send(Requests.listInboundMentions(api: api, token: token, targetItemId: itemID, cursor: cursor))
-            all += page.items.filter(\.isShownReply)
-            guard let next = page.page.nextCursor, seen.insert(next).inserted else { break }
-            cursor = next
+            if walk.started && walk.next == nil { break }
+            let page: StudioMentionPage = try await send(Requests.listInboundMentions(api: api, token: token, targetItemId: itemID, cursor: walk.next))
+            walk.started = true
+            walk.replies += page.items.filter(\.isShownReply)
+            guard let next = page.page.nextCursor, walk.seen.insert(next).inserted else { walk.next = nil; break }
+            walk.next = next
         }
-        return all
+        return walk
     }
 
     func updateItem(id: String, contentMd: String, expectedRevision: Int) async throws -> StudioItem {

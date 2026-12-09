@@ -55,15 +55,16 @@ nonisolated enum LinkedPosts {
         return (origin, String(match.2))
     }
 
-    /// Two spellings of one page: same scheme, host and path, ignoring case in the host, a trailing slash, query and fragment.
-    static func samePage(_ a: URL, _ b: URL) -> Bool {
-        func key(_ url: URL) -> String {
-            var path = url.path(percentEncoded: false)
-            if path.hasSuffix("/") { path.removeLast() }
-            return "\(url.scheme?.lowercased() ?? "")://\(url.host()?.lowercased() ?? ""):\(url.port ?? 0)\(path)"
-        }
-        return key(a) == key(b)
+    /// A page's identity as `samePage` reads it: scheme, host and path, ignoring case in the host and a trailing slash,
+    /// query and fragment. The path keeps its case: two mount paths that differ only in case are different blygs.
+    static func pageKey(_ url: URL) -> String {
+        var path = url.path(percentEncoded: false)
+        if path.hasSuffix("/") { path.removeLast() }
+        return "\(url.scheme?.lowercased() ?? "")://\(url.host()?.lowercased() ?? ""):\(url.port ?? 0)\(path)"
     }
+
+    /// Two spellings of one page.
+    static func samePage(_ a: URL, _ b: URL) -> Bool { pageKey(a) == pageKey(b) }
 
     static func hrefs(in html: String) -> [String] {
         var out: [String] = []

@@ -51,4 +51,21 @@ final class LinkUITests: XCTestCase {
         let text = app.webViews.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "a feed you can trust")).firstMatch
         XCTAssertTrue(text.waitForExistence(timeout: 20), "with its own words:\n\(app.debugDescription)")
     }
+
+    /// A reply listed under a post opens in the app, by its own row, as a post page of its own blyg. (BLI-18's
+    /// reply-threads: "open any reply with Reply".) Offline, on the DEBUG fixtures.
+    @MainActor
+    func testAResponsesRowOpensTheReplyInTheApp() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["-useFixtures", "-inMemoryLibrary", "-seedBlyg", "https://elsewhere.example/blyg/",
+                               "-seedFeed", "https://replies.example/", "-openPost", "7e7e7e7e7e7e7e7e7e7e7e7e7e"]
+        app.launch()
+
+        let row = app.webViews.links.matching(NSPredicate(format: "label CONTAINS %@", "And you can see where it ends.")).firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 30), "the reply is listed under the post:\n\(app.debugDescription)")
+        row.tap()
+        XCTAssertTrue(app.navigationBars["Reply Notes"].waitForExistence(timeout: 10), "the reply opens here:\n\(app.debugDescription)")
+        let text = app.webViews.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "Replying to")).firstMatch
+        XCTAssertTrue(text.waitForExistence(timeout: 20), "as a reply, saying what it answers:\n\(app.debugDescription)")
+    }
 }
