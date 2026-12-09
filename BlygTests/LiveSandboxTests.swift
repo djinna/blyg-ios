@@ -52,8 +52,9 @@ enum LiveSandbox {
     static func plainID(_ s: String) -> Bool { !s.isEmpty && s.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-" || $0 == "_") } }
 
     /// The item an upload targets, read from the request Studio will receive: the Content-Type's boundary, then the exact layout
-    /// `StudioRequests.uploadMedia` writes (text fields, each once, then one `file` part that runs to the closing boundary).
-    /// File bytes are never searched, so their content cannot name a target. Anything else has no verified target.
+    /// `Requests.uploadMedia` writes (text fields, each once, then one `file` part that runs to the closing boundary).
+    /// Only the text fields before the file establish the target. The file's content is checked for any further boundary, which
+    /// would be another part Studio could read, and such a body has no target. Anything else off this layout has none either.
     static func uploadTarget(_ request: URLRequest) -> String? {
         guard let type = request.value(forHTTPHeaderField: "Content-Type"), type.hasPrefix("multipart/form-data; boundary="),
               case let boundary = String(type.dropFirst("multipart/form-data; boundary=".count)), plainID(boundary),
