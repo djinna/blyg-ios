@@ -2,9 +2,19 @@ import SwiftUI
 
 @main
 struct BlygApp: App {
-    @State private var model = BlygApp.makeModel()
+    @State private var model: LibraryModel
+    private let watch: WatchBridge
 
-    init() { BundledFonts.register() }
+    init() {
+        BundledFonts.register()
+        // The model and the bridge share one Keychain: the watch posts with the token this phone already holds.
+        let model = BlygApp.makeModel()
+        let bridge = WatchBridge(handler: WatchPostHandler(tokens: model.tokenStore, transport: BlygApp.apiTransport()))
+        model.onConnectionsChanged = { bridge.publish() }
+        bridge.start()
+        _model = State(initialValue: model)
+        watch = bridge
+    }
 
     var body: some Scene {
         WindowGroup {
