@@ -113,6 +113,9 @@ nonisolated enum HTMLText {
         private var edges: [(after: Int, href: String?)] = []
         private var held = "" // the decoded scalars of the character being built, which later scalars may join
         private var heldScalars = 0
+        private var committed = false // `held` is a character of two or more scalars, already in `text`
+        private(set) var peakEdges = 0 // for tests: the most edges ever held at once
+        private(set) var joinWork = 0 // for tests: scalars looked at deciding whether scalars join
         private var lineHasWords = false
         private var pendingSpace = false
         private var started: (at: Int?, href: String)?
@@ -124,9 +127,10 @@ nonisolated enum HTMLText {
         /// Where the text is now, in scalars, counting what `held` will add; nil inside an unresolved entity.
         private var place: Int? {
             guard pending == nil else { return nil }
+            if committed { return count }
             guard let first = held.first, !LinkTracker.separates(first) else { return count }
             let lead = lineHasWords ? (pendingSpace ? 1 : 0) : (count > 0 ? 1 : 0)
-            return count + lead + heldScalars
+            return count + lead + 1
         }
 
         private static func separates(_ char: Character) -> Bool {
@@ -134,7 +138,7 @@ nonisolated enum HTMLText {
         }
 
         func open(href: String) {
-            if let pending { edges.append((pending.count, href)); return }
+            if let pending { edges.append((pending.count, href)); peakEdges = max(peakEdges, edges.count); return }
             started = (place, href)
         }
 
@@ -142,7 +146,7 @@ nonisolated enum HTMLText {
             if let pending {
                 // An opening edge straight before this closing one is an empty link: drop both, so what's held
                 // stays small however many empty anchors follow an "&".
-                if let last = edges.last, last.href != nil, last.after == pending.count { edges.removeLast() } else { edges.append((pending.count, nil)) }
+                if let last = edges.last, last.href != nil, last.after == pending.count { edges.removeLast() } else { edges.append((pending.count, nil)); peakEdges = max(peakEdges, edges.count) }
                 return
             }
             defer { started = nil }
@@ -194,16 +198,34 @@ nonisolated enum HTMLText {
         }
 
         /// Gathers decoded scalars into the characters the finished text will hold, so whitespace and line breaks
-        /// are told apart as `normalize` does (a decoded CRLF is one character, and not a separator).
+        /// are told apart as `normalize` does (a decoded CRLF is one character, and not a separator). One scalar
+        /// alone may be a separator; a character of two or more never is, so it goes to the text as soon as it
+        /// has two. After that only its last 32 scalars are kept to tell whether the next one joins, so each scalar
+        /// costs a bounded amount however long the character grows.
         private func emit(_ scalar: Unicode.Scalar) {
-            // A character built from more than 32 scalars is cut there, so each scalar costs a bounded amount; the
-            // finished text is the same scalars, and its characters are what `links(in:text:)` maps onto.
-            if !held.isEmpty, heldScalars < 32 {
+            if !held.isEmpty {
                 var joined = held
                 joined.unicodeScalars.append(scalar)
+                joinWork += joined.unicodeScalars.count
                 if joined.count == 1 {
-                    held = joined
                     heldScalars += 1
+                    if committed {
+                        text.unicodeScalars.append(scalar)
+                        count += 1
+                        if joined.unicodeScalars.count > 32 { joined.unicodeScalars.removeFirst() }
+                    } else {
+                        if lineHasWords {
+                            if pendingSpace { add(" ") }
+                        } else if count > 0 {
+                            add("\n")
+                        }
+                        lineHasWords = true
+                        pendingSpace = false
+                        text.append(joined)
+                        count += joined.unicodeScalars.count
+                        committed = true
+                    }
+                    held = joined
                     return
                 }
             }
@@ -213,9 +235,12 @@ nonisolated enum HTMLText {
         }
 
         private func flush() {
-            guard let char = held.first else { return }
-            held = ""
-            heldScalars = 0
+            defer {
+                held = ""
+                heldScalars = 0
+                committed = false
+            }
+            guard !committed, let char = held.first else { return }
             if char == "\n" {
                 lineHasWords = false
                 pendingSpace = false
@@ -238,6 +263,14 @@ nonisolated enum HTMLText {
             text.append(char)
             count += char.unicodeScalars.count
         }
+    }
+
+    /// How much work finding the links of `html` took, for tests that guard the launch cost: the most link edges held
+    /// at once, and the scalars examined deciding which scalars join into one character.
+    static func linkScanWork(in html: String, text: String) -> (peakEdges: Int, joinWork: Int, scalars: Int) {
+        let tracker = LinkTracker(limit: text.unicodeScalars.count)
+        _ = scan(html, tracker: tracker)
+        return (tracker.peakEdges, tracker.joinWork, tracker.count)
     }
 
     /// Where each `<a href>` of `html` sits in `text`, which is `plainText(from: html)` cut to some length. The
