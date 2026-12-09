@@ -56,7 +56,10 @@ struct PostView: View {
             answered = model.answeredPost(for: entry.document)
         }
         .task(id: entry.id) { if !entry.isFeed { quotePages = await model.quotePages(for: entry.document, origin: entry.origin) } }
-        .task(id: entry.id) { responses = await model.savedResponses(to: entry) }
+        .task(id: entry.id) {
+            responses = await model.savedResponses(to: entry)
+            responses = await model.responses(to: entry, saved: responses)
+        }
         .accessibilityIdentifier("postWebView")
         .background(theme.page.ignoresSafeArea())
         .sheet(isPresented: $replying) {

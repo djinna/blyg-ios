@@ -539,6 +539,48 @@ final class LibraryModel {
         return await Self.offMain { Responses.saved(toOrigin: origin, id: id, in: blygs) }
     }
 
+    /// Replies read from their blygs for a Responses section, kept so tapping one opens it in the app without a second fetch.
+    @ObservationIgnored private var fetchedReplies: [String: TimelineEntry] = [:]
+    /// How many replies a post's page reads from blygs this phone doesn't hold, at most.
+    static let fetchedRepliesLimit = 20
+
+    /// The saved replies plus the ones this blyg's own Studio has checked (`GET /mentions`, read permission), so
+    /// replies from blygs you don't follow show too. Only a post on a blyg you're connected to is asked about;
+    /// no blyg's public responses list is read (§16.6d). A reply is believed only once its own item names the post.
+    /// Each unsaved reply costs two small public GETs (its blyg.json and item), as a quote card does; when
+    /// Studio can't be read, the saved replies stand alone.
+    func responses(to entry: TimelineEntry, saved: [Response]) async -> [Response] {
+        guard !entry.isFeed, let blyg = blyg(entry.origin), let api = blyg.postingAPI, let token = tokens.token(for: entry.origin),
+              let mentions = try? await Self.inboundReplies(of: StudioClient(api: api, token: token, transport: transport), item: entry.document.id)
+        else { return saved }
+        var known = Set(saved.map(\.id))
+        let missing = mentions.compactMap(\.source).filter { candidate in
+            let own = blyg.origin == candidate.origin && candidate.id == entry.document.id
+            return !own && !known.contains(candidate.origin.absoluteString + "#" + candidate.id)
+        }
+        .prefix(Self.fetchedRepliesLimit)
+        let loader = LinkedPostLoader(fetcher: fetcher)
+        let fetched = await withTaskGroup(of: LinkedPostLoader.Fetched?.self) { group in
+            for candidate in missing { group.addTask { await loader.fetch(candidate) } }
+            var out: [LinkedPostLoader.Fetched] = []
+            for await result in group { if let result { out.append(result) } }
+            return out
+        }
+        var merged = saved
+        for post in fetched where Responses.names(post.document.stubOf, origin: entry.origin, id: entry.document.id) {
+            guard let response = Response.make(post.document, origin: post.origin, blygTitle: post.title, seen: nil),
+                  known.insert(response.id).inserted else { continue }
+            merged.append(response)
+            let held = SavedBlyg(origin: post.origin, manifest: post.manifest, addedAt: .now)
+            fetchedReplies[response.id] = TimelineEntry(blyg: held, document: post.document, sortDate: response.created ?? .now)
+        }
+        return Responses.oldestFirst(merged)
+    }
+
+    @concurrent nonisolated private static func inboundReplies(of client: StudioClient, item: String) async throws -> [StudioMention] {
+        try await client.inboundReplies(toItem: item)
+    }
+
     /// The post a reply answers, when this phone already has it: saved, or fetched before for "Replying to".
     func answeredPost(for document: ItemDocument) -> LinkedPost? {
         guard let target = document.stubOf?.item, let known = savedLinkedPost(target) else { return nil }
@@ -630,6 +672,9 @@ final class LibraryModel {
     /// The saved post a link points to, so links to posts on blygs you follow open in the app. Looked up in the
     /// library, not the timeline: a post too old for the main feed is still saved, and still opens here.
     func entry(forPage url: URL) -> TimelineEntry? {
+        if let (origin, id) = LinkedPosts.itemPage(url), let fetched = fetchedReplies[origin.absoluteString + "#" + id],
+           BlygURL.page(for: fetched.document, origin: origin).map({ LinkedPosts.samePage($0, url) }) == true,
+           blyg(origin)?.items[id] == nil { return fetched }
         guard let (origin, id) = LinkedPosts.itemPage(url), let blyg = blyg(origin), let item = blyg.items[id],
               item.isShowable, let document = item.document,
               BlygURL.page(for: document, origin: origin).map({ LinkedPosts.samePage($0, url) }) == true else { return nil }

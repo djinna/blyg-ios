@@ -13,6 +13,17 @@ nonisolated struct Response: Sendable, Hashable, Identifiable {
     var excerpt: String
 
     var id: String { origin.absoluteString + "#" + itemID }
+
+    /// The row for a reply document, or nil when it's withdrawn or has no page.
+    static func make(_ document: ItemDocument, origin: URL, blygTitle: String, seen: Date?) -> Response? {
+        guard document.kind == ItemKind.fragment.rawValue || document.kind == ItemKind.thread.rawValue,
+              let link = BlygURL.page(for: document, origin: origin) else { return nil }
+        let author = document.author?.name?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let text = HTMLText.plainText(from: HTMLText.withoutTransclusions(document.contentHTML).html)
+        return Response(origin: origin, itemID: document.id, link: link, blygTitle: blygTitle,
+                        author: author?.isEmpty == false ? author : nil, created: BlygDate.parse(document.created) ?? seen,
+                        excerpt: String(text.prefix(Responses.excerptLimit)))
+    }
 }
 
 /// The replies a post has received, as far as this phone already holds them: saved posts of followed blygs whose
@@ -35,18 +46,28 @@ nonisolated enum Responses {
         var found: [Response] = []
         for blyg in blygs where !blyg.isFeed {
             for item in blyg.items.values {
-                guard item.isShowable, let document = item.document, names(document.stubOf, origin: origin, id: id),
-                      let link = BlygURL.page(for: document, origin: blyg.origin) else { continue }
-                let author = document.author?.name?.trimmingCharacters(in: .whitespacesAndNewlines)
-                let text = HTMLText.plainText(from: HTMLText.withoutTransclusions(document.contentHTML).html)
-                found.append(Response(origin: blyg.origin, itemID: document.id, link: link, blygTitle: blyg.title,
-                                      author: author?.isEmpty == false ? author : nil,
-                                      created: BlygDate.parse(document.created) ?? item.versionSeenAt,
-                                      excerpt: String(text.prefix(excerptLimit))))
+                guard item.isShowable, let document = item.document, names(document.stubOf, origin: origin, id: id) else { continue }
+                if let response = Response.make(document, origin: blyg.origin, blygTitle: blyg.title, seen: item.versionSeenAt) {
+                    found.append(response)
+                }
             }
         }
-        return found.sorted {
+        return oldestFirst(found)
+    }
+
+    static func oldestFirst(_ responses: [Response]) -> [Response] {
+        responses.sorted {
             $0.created != $1.created ? ($0.created ?? .distantPast) < ($1.created ?? .distantPast) : $0.id < $1.id
         }
+    }
+}
+
+nonisolated extension StudioMention {
+    /// The reply's post as an address to read it from, when the receipt names one.
+    var source: LinkedPosts.Candidate? {
+        guard let sourceId, !sourceId.isEmpty,
+              let text = sourceOrigin?.trimmingCharacters(in: .whitespaces), let origin = URL(string: text),
+              ["http", "https"].contains(origin.scheme?.lowercased()) else { return nil }
+        return LinkedPosts.Candidate(origin: origin, id: sourceId, href: nil)
     }
 }

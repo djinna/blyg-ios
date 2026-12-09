@@ -55,6 +55,46 @@ nonisolated struct StudioSubscriptionPage: Decodable, Sendable, Equatable {
     nonisolated struct Page: Decodable, Sendable, Equatable { var nextCursor: String? }
 }
 
+/// One inbound receipt from `GET /mentions` (Studio API 5.14): another blyg's post that names one of this blyg's,
+/// as this Studio checked it (§15.5). Only the members a reader needs; everything is optional so an answer
+/// with a member of another shape still reads.
+nonisolated struct StudioMention: Decodable, Sendable, Equatable {
+    var id: String?
+    var status: String?
+    /// `stub` for a reply; `transclusion`, `fork`, `source` and `link` are other ways of naming a post.
+    var relation: String?
+    var hidden: Bool?
+    var sourceOrigin: String?
+    var sourceId: String?
+    var sourceKind: String?
+    var verifiedAt: String?
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try? c.decodeIfPresent(String.self, forKey: .id)
+        status = try? c.decodeIfPresent(String.self, forKey: .status)
+        relation = try? c.decodeIfPresent(String.self, forKey: .relation)
+        hidden = try? c.decodeIfPresent(Bool.self, forKey: .hidden)
+        sourceOrigin = try? c.decodeIfPresent(String.self, forKey: .sourceOrigin)
+        sourceId = try? c.decodeIfPresent(String.self, forKey: .sourceId)
+        sourceKind = try? c.decodeIfPresent(String.self, forKey: .sourceKind)
+        verifiedAt = try? c.decodeIfPresent(String.self, forKey: .verifiedAt)
+    }
+
+    enum CodingKeys: String, CodingKey { case id, status, relation, hidden, sourceOrigin, sourceId, sourceKind, verifiedAt }
+
+    /// A reply this Studio checked and its owner hasn't hidden.
+    var isShownReply: Bool {
+        relation == "stub" && status == "verified" && hidden != true && sourceKind != "withdrawn"
+    }
+}
+
+nonisolated struct StudioMentionPage: Decodable, Sendable, Equatable {
+    var items: [StudioMention]
+    var page: Page
+    nonisolated struct Page: Decodable, Sendable, Equatable { var nextCursor: String? }
+}
+
 /// The post a reply answers, as the composer needs it. Sent as `stubOf` (spec §10.6); replies are threads,
 /// because Studio refuses a fragment with `stubOf` ("only threads can be stubs").
 nonisolated struct ReplyTarget: Sendable, Equatable, Hashable {
@@ -260,6 +300,18 @@ nonisolated struct StudioClient: Sendable {
         return all
     }
 
+    /// The replies this Studio has checked for one of its blyg's posts (`GET /mentions`, inbound), following the cursor.
+    func inboundReplies(toItem itemID: String) async throws -> [StudioMention] {
+        var all: [StudioMention] = []
+        var cursor: String?
+        repeat {
+            let page: StudioMentionPage = try await send(Requests.listInboundMentions(api: api, token: token, targetItemId: itemID, cursor: cursor))
+            all += page.items.filter(\.isShownReply)
+            cursor = page.page.nextCursor
+        } while cursor != nil && all.count < 200
+        return all
+    }
+
     func updateItem(id: String, contentMd: String, expectedRevision: Int) async throws -> StudioItem {
         try await send(Requests.updateItem(api: api, token: token, id: id, contentMd: contentMd, expectedRevision: expectedRevision))
     }
@@ -319,6 +371,15 @@ nonisolated enum Requests {
     static func listSubscriptions(api: URL, token: String, cursor: String?) -> URLRequest {
         var url = api.appending(path: "subscriptions")
         if let cursor { url.append(queryItems: [URLQueryItem(name: "cursor", value: cursor)]) }
+        return request("GET", url, token: token)
+    }
+
+    static func listInboundMentions(api: URL, token: String, targetItemId: String, cursor: String?) -> URLRequest {
+        var url = api.appending(path: "mentions")
+        var query = [URLQueryItem(name: "direction", value: "inbound"), URLQueryItem(name: "targetItemId", value: targetItemId),
+                     URLQueryItem(name: "limit", value: "100")]
+        if let cursor { query.append(URLQueryItem(name: "cursor", value: cursor)) }
+        url.append(queryItems: query)
         return request("GET", url, token: token)
     }
 

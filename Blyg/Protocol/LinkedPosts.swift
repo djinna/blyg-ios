@@ -113,7 +113,18 @@ nonisolated struct LinkedPost: Sendable, Hashable, Identifiable {
 nonisolated struct LinkedPostLoader: Sendable {
     let fetcher: any Fetching
 
-    func load(_ candidate: LinkedPosts.Candidate) async -> LinkedPost? {
+    /// A post read from its own blyg: the item document, with the manifest it was found through.
+    struct Fetched: Sendable {
+        var document: ItemDocument
+        var manifest: Manifest
+        /// The blyg's identity origin, as the manifest's own address gave it (§12.2).
+        var origin: URL
+        var title: String
+        /// The item's page, or the address it was linked by when it has none.
+        var page: URL
+    }
+
+    func fetch(_ candidate: LinkedPosts.Candidate) async -> Fetched? {
         guard let manifestResult = try? await fetcher.get(BlygURL.manifest(origin: candidate.origin)), manifestResult.isOK,
               let manifest = try? JSONDecoder().decode(Manifest.self, from: manifestResult.data),
               let origin = BlygURL.identityOrigin(manifestURL: manifestResult.finalURL),
@@ -128,12 +139,17 @@ nonisolated struct LinkedPostLoader: Sendable {
             guard let page, LinkedPosts.samePage(page, href) else { return nil }
         }
         let title = manifest.title?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        let fallback = page ?? candidate.href ?? origin
-        if document.kind == ItemKind.withdrawn.rawValue {
-            return LinkedPost.from(nil, id: candidate.id, origin: origin, blygTitle: title.isEmpty ? (origin.host() ?? "") : title,
-                                   fallbackLink: fallback)
+        return Fetched(document: document, manifest: manifest, origin: origin,
+                       title: title.isEmpty ? (origin.host() ?? origin.absoluteString) : title,
+                       page: page ?? candidate.href ?? origin)
+    }
+
+    func load(_ candidate: LinkedPosts.Candidate) async -> LinkedPost? {
+        guard let fetched = await fetch(candidate) else { return nil }
+        if fetched.document.kind == ItemKind.withdrawn.rawValue {
+            return LinkedPost.from(nil, id: candidate.id, origin: fetched.origin, blygTitle: fetched.title, fallbackLink: fetched.page)
         }
-        return LinkedPost.from(document, id: candidate.id, origin: origin,
-                               blygTitle: title.isEmpty ? (origin.host() ?? origin.absoluteString) : title, fallbackLink: fallback)
+        return LinkedPost.from(fetched.document, id: candidate.id, origin: fetched.origin, blygTitle: fetched.title,
+                               fallbackLink: fetched.page)
     }
 }
