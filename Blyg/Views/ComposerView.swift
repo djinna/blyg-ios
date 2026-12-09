@@ -194,7 +194,7 @@ struct ComposerView: View {
                 }
                 textFocused = true
                 #if DEBUG
-                if photos.isEmpty, let count = LaunchFlags.value(after: LaunchFlags.seedPhotos).flatMap(Int.init) { photos = Self.seededPhotos(count, oversize: LaunchFlags.value(after: LaunchFlags.oversizePhoto).flatMap(Int.init)) }
+                if photos.isEmpty, let count = LaunchFlags.value(after: LaunchFlags.seedPhotos).flatMap(Int.init) { photos = Self.seededPhotos(count) }
                 #endif
             }
             .onChange(of: pickedItems) { _, items in loadPhotos(items) }
@@ -368,7 +368,7 @@ struct ComposerView: View {
 
     #if DEBUG
     /// Generated pictures in distinct colors, for screenshots.
-    private static func seededPhotos(_ count: Int, oversize: Int? = nil) -> [PickedPhoto] {
+    private static func seededPhotos(_ count: Int) -> [PickedPhoto] {
         (0..<min(count, PostLimits.maxPhotos)).compactMap { index in
             let size = CGSize(width: 1200, height: 800)
             let format = UIGraphicsImageRendererFormat.default()
@@ -377,11 +377,7 @@ struct ComposerView: View {
                 UIColor(hue: CGFloat(index) / 5 + 0.05, saturation: 0.55, brightness: 0.85, alpha: 1).setFill()
                 context.fill(CGRect(origin: .zero, size: size))
             }
-            guard let jpeg = image.jpegData(compressionQuality: 0.8),
-                  var photo = try? PickedPhoto(data: jpeg, alt: "Sample photo \(index + 1)") else { return nil }
-            // Trailing bytes keep it a readable JPEG but push it past Studio's 5 MB limit, to see a refused upload live.
-            if index + 1 == oversize { photo.upload.data.append(Data(count: 5 * 1024 * 1024)) }
-            return photo
+            return image.jpegData(compressionQuality: 0.8).flatMap { try? PickedPhoto(data: $0, alt: "Sample photo \(index + 1)") }
         }
     }
     #endif

@@ -30,8 +30,6 @@ nonisolated enum LaunchFlags {
     static let quotePassage = "-quotePassage"
     /// `-seedPhotos <n>` (DEBUG), with the composer open: it starts with n generated photos, since simctl can't use the picker.
     static let seedPhotos = "-seedPhotos"
-    /// `-oversizePhoto <n>`, with -seedPhotos: the nth photo is over Studio's 5 MB limit, so its upload is refused.
-    static let oversizePhoto = "-oversizePhoto"
     /// Open the composer at launch.
     static let openComposer = "-openComposer"
     /// Open the seeded blyg's list of all its posts at launch.
