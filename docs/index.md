@@ -30,7 +30,7 @@ title: Blyglet
 
 Blyglet is for [Blygger](https://blygger.org) blygs, and reads plain RSS and Atom feeds too. It does two things, quick posts to your own blyg and reading the ones you follow, so you can post from anywhere, catch up and get back to your day:
 
-- **Post** text, a link or a photo to your blyg in a couple of taps.
+- **Post** text, a link or up to four photos to your blyg in a couple of taps.
 - **Share** from any app, with "Post to blyg" in the Share sheet.
 - **Reply** to any blyg post, from whichever of your blygs you choose.
 - **Read** the blygs you follow, with the posts they quote and link to, and plain feeds as summaries that open in Safari. Refreshing runs in the background, and posts come in blyg by blyg.

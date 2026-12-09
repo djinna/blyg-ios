@@ -25,6 +25,7 @@ final class FakeTransport: HTTPTransport, @unchecked Sendable {
     func set(_ key: String, _ answer: (Int, String)) { lock.withLock { answers[key] = answer } }
 
     /// The next answers for `key`, one per request in order; once used up, the table's answer for it applies.
+    /// Status -1 is a connection that times out.
     func queue(_ key: String, _ next: [(Int, String)]) { lock.withLock { queued[key] = next } }
     private var queued: [String: [(Int, String)]] = [:]
 
@@ -47,6 +48,7 @@ final class FakeTransport: HTTPTransport, @unchecked Sendable {
             }
             return answers[key]
         }
+        if answer?.0 == -1 { throw URLError(.timedOut) }
         let (status, body) = answer ?? (404, #"{"code":"not-found","message":"not found"}"#)
         return (Data(body.utf8), HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil, headerFields: nil)!)
     }
@@ -278,8 +280,12 @@ struct PosterTests {
     @Test func severalPhotosAreUploadedInOrderEachWithTheRevisionTheLastReturned() async throws {
         let transport = SandboxResponses.happyPath()
         transport.queue("POST https://blyg-sandbox.exe.xyz/api/media", Self.threeUploads)
+        transport.queue("PATCH https://blyg-sandbox.exe.xyz/api/items/\(SandboxResponses.id)",
+                        [(200, SandboxResponses.created.replacingOccurrences(of: #""revision":1"#, with: #""revision":5"#))])
         _ = try await poster(transport).post(PostDraft(text: "Hello", photos: dots(3)))
+        try #require(transport.sent.count == 6)
         #expect(transport.keys.map { $0.split(separator: " ")[0] } == ["POST", "POST", "POST", "POST", "PATCH", "POST"])
+        #expect(body(transport.sent[5])["expectedRevision"] as? Int == 5) // the update's answer, not the last upload's
         for (index, revision) in [1, 2, 3].enumerated() {
             let upload = sentText(transport.sent[1 + index])
             #expect(upload.contains("name=\"expectedRevision\"\r\n\r\n\(revision)\r\n"))
@@ -313,6 +319,19 @@ struct PosterTests {
         }
         #expect(transport.keys.map { $0.split(separator: " ")[0] } == ["POST", "POST", "POST"]) // nothing after the refusal
         #expect(Poster.describe(.draftSaved(id: SandboxResponses.id, failure), blygTitle: "Sandbox").hasSuffix("A draft was saved in Studio; you can finish it there."))
+    }
+
+    @Test func aConnectionLostBetweenPhotosStillSaysADraftWasSaved() async {
+        let transport = SandboxResponses.happyPath()
+        transport.queue("POST https://blyg-sandbox.exe.xyz/api/media", [Self.threeUploads[0], (-1, "")])
+        do {
+            _ = try await poster(transport).post(PostDraft(text: "Hello", photos: dots(2)))
+            Issue.record("expected a failure")
+        } catch {
+            guard case .draftSaved(let id, _) = error else { Issue.record("wrong failure \(error)"); return }
+            #expect(id == SandboxResponses.id)
+            #expect(Poster.describe(error, blygTitle: "Sandbox").hasSuffix("A draft was saved in Studio; you can finish it there."))
+        }
     }
 
     @Test func aFailureAfterCreatingLeavesADraft() async {

@@ -14,8 +14,8 @@ nonisolated struct PostDraft: Sendable, Equatable {
 }
 
 nonisolated enum PostLimits {
-    /// Most photos in one post. Studio's own limit is 5 MB a file and no count (tried on 0.65.0 with 25 uploads to one
-    /// draft), so this is the app's choice and the lower of the two.
+    /// Most photos in one post: the approved cap. Studio 0.65.0 took 25 uploads to one draft and refused a file over
+    /// 5 MB, so at least four fit; no per-post count limit was seen, and the lower of the two is this.
     static let maxPhotos = 4
 }
 
@@ -121,6 +121,7 @@ nonisolated struct Poster: Sendable {
         }
 
         var revision = created.revision
+        var publishing = false
         do {
             var images: [String] = []
             for (index, photo) in draft.photos.enumerated() {
@@ -141,15 +142,21 @@ nonisolated struct Poster: Sendable {
                 revision = try await client.updateItem(id: created.id, contentMd: markdown, expectedRevision: revision).revision
             }
             await step(.publishing)
+            publishing = true
             let published = try await client.publishItem(id: created.id, expectedRevision: revision)
             return Result(id: created.id, version: Int(published.version))
         } catch {
-            throw Self.failure(error, draftId: created.id)
+            throw Self.failure(error, draftId: created.id, publishing: publishing)
         }
     }
 
-    private static func failure(_ error: Error, draftId: String?) -> PostFailure {
-        guard let studio = error as? StudioError else { return .transport(error.localizedDescription) }
+    /// A draft exists. Before publishing, any failure leaves it unpublished, so the recovery hint holds for a
+    /// transport error too. A publish whose answer was lost may have gone through, so that stays a plain connection error.
+    private static func failure(_ error: Error, draftId: String?, publishing: Bool = false) -> PostFailure {
+        guard let studio = error as? StudioError else {
+            if let draftId, !publishing { return .draftSaved(id: draftId, StudioError(status: 0, code: "transport", message: "Couldn't reach the blyg: \(error.localizedDescription).")) }
+            return .transport(error.localizedDescription)
+        }
         if let draftId { return .draftSaved(id: draftId, studio) }
         return .notPosted(studio)
     }

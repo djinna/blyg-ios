@@ -2,7 +2,7 @@ import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
 
-/// "Post to blyg" from any app's share sheet. It reads the shared page, text or photo,
+/// "Post to blyg" from any app's share sheet. It reads the shared page, text or up to four photos,
 /// and the blygs this phone is connected to from the shared Keychain, then posts with the same code as the app.
 final class ShareViewController: UIViewController {
     override func viewDidLoad() {
@@ -49,7 +49,7 @@ final class ShareModel {
         PostDraft(text: text, link: linkURL, linkTitle: linkTitle, photos: photos.map(\.upload))
     }
 
-    /// Reads what was shared: a page (URL plus title), text, or a photo.
+    /// Reads what was shared: a page (URL plus title), text, or photos.
     func load() async {
         defer { loading = false }
         let items = context?.inputItems.compactMap { $0 as? NSExtensionItem } ?? []
@@ -68,15 +68,22 @@ final class ShareModel {
                     } else {
                         text = string
                     }
-                } else if photos.count < PostLimits.maxPhotos, provider.hasItemConformingToTypeIdentifier(UTType.image.identifier) {
-                    await loadImage(provider)
+                } else if provider.hasItemConformingToTypeIdentifier(UTType.image.identifier) {
+                    if photos.count < PostLimits.maxPhotos {
+                        await loadImage(provider)
+                    } else {
+                        error = "A post takes up to \(PostLimits.maxPhotos) photos. The rest weren't added."
+                    }
                 }
             }
         }
     }
 
     private func loadImage(_ provider: NSItemProvider) async {
-        guard let item = try? await provider.loadItem(forTypeIdentifier: UTType.image.identifier) else { return }
+        guard let item = try? await provider.loadItem(forTypeIdentifier: UTType.image.identifier) else {
+            error = "Couldn't read that photo."
+            return
+        }
         var data: Data?
         if let url = item as? URL { data = try? Data(contentsOf: url) }
         else if let image = item as? UIImage { data = image.jpegData(compressionQuality: 0.9) }
@@ -197,7 +204,8 @@ struct ShareView: View {
                     photo.preview.resizable().scaledToFit().frame(maxHeight: 200)
                         .accessibilityHidden(true)
                     TextField("Describe the photo for people who can't see it", text: $photo.upload.alt, axis: .vertical)
-                    Button("Remove photo", role: .destructive) { model.photos.removeAll { $0.id == photo.id } }
+                    let id = photo.id
+                    Button("Remove photo", role: .destructive) { model.photos.removeAll { $0.id == id } }
                 }
             }
             if let error = model.error {

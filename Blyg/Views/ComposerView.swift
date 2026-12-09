@@ -14,6 +14,8 @@ struct ComposerView: View {
     @State private var linkTitle: String
     /// What the picker hands back; emptied as soon as each pick is read into `photos`.
     @State private var pickedItems: [PhotosPickerItem] = []
+    /// True while picked photos are being read; Add and Post wait for it, so no photo is missed or reordered.
+    @State private var importing = false
     @State private var photos: [PickedPhoto] = []
     @State private var step: PostStep?
     @State private var error: String?
@@ -118,7 +120,14 @@ struct ComposerView: View {
                                     .font(pickFont)
                                     .frame(minHeight: 44)
                             }
+                            .disabled(importing)
                             .accessibilityIdentifier("addPhotos")
+                            if importing {
+                                HStack(spacing: 6) {
+                                    ProgressView()
+                                    Text("Reading photos…").font(theme.apparatus).foregroundStyle(theme.soft)
+                                }
+                            }
                         } else {
                             Text("Up to \(PostLimits.maxPhotos) photos in a post.")
                                 .font(theme.apparatus).foregroundStyle(theme.soft)
@@ -166,7 +175,7 @@ struct ComposerView: View {
                             Text(label(for: step)).font(.footnote)
                         }
                     } else {
-                        let canPost = !(draft.isEmpty || linkIsInvalid || target == nil || (passage != nil && quoteSubscription == nil))
+                        let canPost = !(importing || draft.isEmpty || linkIsInvalid || target == nil || (passage != nil && quoteSubscription == nil))
                         // Text on blue only when enabled; disabled, the system's own gray reads properly.
                         Button(action: post) { Text("Post").foregroundStyle(canPost ? AnyShapeStyle(theme.onPencil) : AnyShapeStyle(.secondary)) }
                             .buttonStyle(.borderedProminent)
@@ -381,7 +390,8 @@ struct ComposerView: View {
             TextField("Describe the photo for people who can't see it", text: photo.upload.alt, axis: .vertical)
                 .font(theme.prose().italic())
                 .frame(minHeight: 44)
-            Button("Remove photo", role: .destructive) { photos.removeAll { $0.id == photo.wrappedValue.id } }
+            let id = photo.wrappedValue.id // read before the list changes, not from the row's binding while it does
+            Button("Remove photo", role: .destructive) { photos.removeAll { $0.id == id } }
                 .font(theme.apparatus)
                 .frame(minHeight: 44)
         }
@@ -391,9 +401,11 @@ struct ComposerView: View {
 
     /// Reads the picks in the order picked, adds them after the photos already here, and clears the picker.
     private func loadPhotos(_ items: [PhotosPickerItem]) {
-        guard !items.isEmpty else { return }
+        guard !items.isEmpty, !importing else { return }
         error = nil
+        importing = true
         Task {
+            defer { importing = false }
             var failed = false
             var added: [PickedPhoto] = []
             for item in items {
