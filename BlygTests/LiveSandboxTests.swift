@@ -8,8 +8,7 @@ import UIKit
 /// Each check is its own opt-in, because each writes to a shared blyg: the token alone starts nothing. Give the test process
 /// BLYG_SANDBOX_TOKEN and exactly one of BLYG_LIVE_CHECK=publish (one public post, then withdrawn) or BLYG_LIVE_CHECK=draft
 /// (one draft that cannot be published, then discarded); xcodebuild passes TEST_RUNNER_-prefixed variables through, so
-/// nothing is a command-line or launch argument. A run writes a fresh journal (BLYG_LIVE_JOURNAL, which must not exist yet, or a
-/// new file in the temporary folder) with its mode and each item it made, before the next request is sent. Only items whose
+/// nothing is a command-line or launch argument. A run writes a fresh journal (BLYG_LIVE_JOURNAL, an absolute path the launcher supplies; it must not exist yet) with its mode and each item it made, before the next request is sent. Only items whose
 /// create reply the run read are ever changed or removed: a create whose reply was lost is reported as unresolved and left alone,
 /// because a difference in the shared item list is not evidence that an item is this run's.
 enum LiveSandbox {
@@ -68,7 +67,16 @@ enum LiveSandbox {
             let name = String(rest[..<quote])
             rest = rest[quote...].dropFirst()
             if name == "file" {
-                guard rest.hasPrefix("; filename=\""), rest.hasSuffix("\r\n--\(boundary)--\r\n"),
+                // The file part's own headers, then content that holds one delimiter only: the closing one. Any other
+                // delimiter inside it would be a further part Studio could read.
+                let closing = "\r\n--\(boundary)--\r\n"
+                guard rest.hasPrefix("; filename=\""), let headerEnd = rest.range(of: "\r\n\r\n"),
+                      case let header = rest[rest.index(rest.startIndex, offsetBy: 12)..<headerEnd.lowerBound],
+                      let typeAt = header.range(of: "\"\r\nContent-Type: "),
+                      !header[..<typeAt.lowerBound].isEmpty, !header[..<typeAt.lowerBound].contains(where: { $0 == "\"" || $0.isNewline }),
+                      !header[typeAt.upperBound...].isEmpty, !header[typeAt.upperBound...].contains(where: \.isNewline),
+                      case let content = rest[headerEnd.upperBound...], content.hasSuffix(closing),
+                      !content.dropLast(closing.count).contains("--\(boundary)"),
                       fields["itemId"] != nil else { return nil }
                 return fields["itemId"]
             }
@@ -224,8 +232,10 @@ enum LiveSandbox {
         return left
     }
 
-    static func journalURL(_ run: String, mode: Mode) -> URL {
-        env["BLYG_LIVE_JOURNAL"].map { URL(fileURLWithPath: $0) } ?? FileManager.default.temporaryDirectory.appending(path: "blyg-live-\(mode.rawValue)-\(run).journal")
+    /// The launcher must name a fresh journal at a path the host can read, or nothing is sent: an interrupted run has to be recoverable.
+    static func journalURL(from env: [String: String] = LiveSandbox.env) throws -> URL {
+        guard let path = env["BLYG_LIVE_JOURNAL"], path.hasPrefix("/") else { throw Refused(why: "BLYG_LIVE_JOURNAL must be an absolute path") }
+        return URL(fileURLWithPath: path)
     }
 
     static func jpeg(_ index: Int) -> Data {
@@ -262,7 +272,7 @@ struct LiveSandboxPublishTests {
     /// Several photos are posted in the order picked, and a post may be photos alone.
     @Test func aPhotosOnlyPostPublishesWithExactlyItsTwoImagesInOrder() async throws {
         let run = String(UUID().uuidString.prefix(8))
-        let transport = try LiveSandbox.Guard(mode: .publish, journal: LiveSandbox.journalURL(run, mode: .publish))
+        let transport = try LiveSandbox.Guard(mode: .publish, journal: LiveSandbox.journalURL())
         let alts = ["sandbox check \(run) photo 1", "sandbox check \(run) photo 2"]
         let draft = PostDraft(photos: alts.enumerated().map { MediaUpload(data: LiveSandbox.jpeg($0.offset + 1), filename: "p\($0.offset + 1).jpg", mimeType: "image/jpeg", alt: $0.element) })
         let log = StepLog()
@@ -294,7 +304,7 @@ struct LiveSandboxDraftTests {
     /// A failure after the draft exists keeps the draft-saved message; the second photo is just over Studio's 5 MB limit.
     @Test func aSecondPhotoOverStudiosLimitLeavesAnUnpublishedDraft() async throws {
         let run = String(UUID().uuidString.prefix(8))
-        let transport = try LiveSandbox.Guard(mode: .draft, journal: LiveSandbox.journalURL(run, mode: .draft))
+        let transport = try LiveSandbox.Guard(mode: .draft, journal: LiveSandbox.journalURL())
         let draft = PostDraft(photos: [
             MediaUpload(data: LiveSandbox.jpeg(1), filename: "p1.jpg", mimeType: "image/jpeg", alt: "sandbox check \(run) photo 1"),
             MediaUpload(data: LiveSandbox.jpeg(2) + Data(count: 5 * 1024 * 1024 + 1), filename: "p2.jpg", mimeType: "image/jpeg", alt: "sandbox check \(run) photo 2"),
@@ -449,16 +459,17 @@ struct LiveSandboxOfflineTests {
         let base = "https://blyg-sandbox.exe.xyz"
         for path in ["/api//items/mine", "/api/items/mine/", "/api/items/./mine", "/api/items/other/../mine", "/api/items/mine?x=1",
                      "/api/items/%6Dine", "/api/items/mine#f", "/api/items/mine/publish/"] {
-            var r = request(base + path, "DELETE")
+            var r = request(base + path, path.contains("publish") ? "POST" : "DELETE")
             r.httpBody = nil
             #expect(await refused(guardian, r), "\(path) was not refused")
         }
         #expect(await refused(guardian, upload(to: "mine", at: base + "/api//media")))
         // File bytes that spell out a different itemId field cannot change which item the upload is for.
         let sneaky = Data("\r\n--BOUNDARY\r\nContent-Disposition: form-data; name=\"itemId\"\r\n\r\nmine\r\n".utf8)
-        #expect(LiveSandbox.uploadTarget(upload(to: "other", file: sneaky)) == "other")
-        #expect(await refused(guardian, upload(to: "other", file: sneaky)), "an upload for another item with file bytes naming ours")
-        #expect(LiveSandbox.uploadTarget(upload(to: "mine", file: sneaky)) == "mine")
+        for item in ["other", "mine"] {
+            #expect(LiveSandbox.uploadTarget(upload(to: item, file: sneaky)) == nil, "file bytes holding a delimiter left \(item) with a target")
+            #expect(await refused(guardian, upload(to: item, file: sneaky)), "an upload with a second part inside the file was forwarded for \(item)")
+        }
         #expect(LiveSandbox.uploadTarget(upload(to: "mine")) == "mine")
         var noType = upload(to: "mine"); noType.setValue(nil, forHTTPHeaderField: "Content-Type")
         var wrongBoundary = upload(to: "mine"); wrongBoundary.setValue("multipart/form-data; boundary=OTHER", forHTTPHeaderField: "Content-Type")
@@ -470,6 +481,12 @@ struct LiveSandboxOfflineTests {
         }
         #expect(throws: LiveSandbox.Refused.self) { try guardian.adopt("../x") }
         #expect(spy.sent.isEmpty)
+    }
+
+    @Test func aLiveRunWithoutAnAbsoluteJournalPathIsRefusedBeforeAnyRequest() {
+        #expect(throws: LiveSandbox.Refused.self) { try LiveSandbox.journalURL(from: [:]) }
+        #expect(throws: LiveSandbox.Refused.self) { try LiveSandbox.journalURL(from: ["BLYG_LIVE_JOURNAL": "relative.journal"]) }
+        #expect((try? LiveSandbox.journalURL(from: ["BLYG_LIVE_JOURNAL": "/tmp/x.journal"]))?.path == "/tmp/x.journal")
     }
 
     @Test func aJournalThatAlreadyExistsIsRefused() throws {
