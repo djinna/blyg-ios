@@ -129,7 +129,6 @@ struct HTMLTextTests {
         #expect(text == "Tom & Jerry read the \"print\" guide and this.\nno href then last")
         let links = HTMLText.links(in: own, text: text)
         #expect(links.map(\.range) == [17..<34, 39..<43, 58..<62])
-        #expect(links.map(\.href) == ["https://example.org/a?x=1&y=2", "https://example.org/b", "/c"])
         #expect(links.map { String(Array(text)[$0.range]) } == ["the \"print\" guide", "this", "last"])
     }
 
@@ -165,9 +164,8 @@ struct HTMLTextTests {
         let text = HTMLText.plainText(from: html)
         let links = HTMLText.links(in: html, text: text)
         // "/z" starts inside a composed character, so it is left unstyled rather than cut through.
-        #expect(links.map(\.href) == ["/ok", "/quoted", "", "/after"])
         #expect(links.map { String(Array(text)[$0.range]) } == ["fine", "q", "empty", "after"])
-        let styled = HTMLText.styled(text, links: [.init(range: 3..<(text.count + 5), href: "/bad")])
+        let styled = HTMLText.styled(text, links: [.init(range: 3..<(text.count + 5))])
         #expect(styled?.runs.contains { $0.underlineStyle == .single } == false)
     }
 
@@ -177,7 +175,6 @@ struct HTMLTextTests {
         let text = HTMLText.plainText(from: html)
         #expect(text == "x & y after")
         let links = HTMLText.links(in: html, text: text)
-        #expect(links.map(\.href) == ["/after"])
         #expect(links.map { String(Array(text)[$0.range]) } == ["after"])
     }
 
@@ -189,7 +186,6 @@ struct HTMLTextTests {
         let text = HTMLText.plainText(from: html)
         #expect(text == "Start real words bare up")
         let links = HTMLText.links(in: html, text: text)
-        #expect(links.map(\.href) == ["/real", "", "/up"])
         #expect(links.map { String(Array(text)[$0.range]) } == ["real words", "bare", "up"])
         // A cut through the text still finds the link it runs through, shortened, and leaves out the ones past it.
         let cut = String(text.prefix(9))
@@ -241,6 +237,9 @@ struct HTMLTextTests {
         #expect(HTMLText.linkScanWork(in: tail, text: cutText).scalars <= 700)
         // Text inside a textarea is literal on the post page, so a link written there isn't one.
         #expect(underlined("<textarea><a href='/fake'>fake</a></textarea> <a href='/ok'>OK</a>") == ["OK"])
+        // Only the exact element names are literal: `title-card` holds real links, `</textarea-x>` doesn't end a textarea.
+        #expect(underlined("<title-card><a href='/ok'>OK</a></title-card>") == ["OK"])
+        #expect(underlined("<textarea><a href='/f'>f</a></textarea-x><a href='/g'>g</a></textarea> <a href='/ok'>OK</a>") == ["OK"])
         // A character longer than the 32 scalars kept for joining is still one character, whitespace included.
         #expect(underlined(String(repeating: "\u{0600}", count: 32) + "\u{00A0}<a href='/ok'>OK</a>") == ["OK"])
     }

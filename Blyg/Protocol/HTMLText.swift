@@ -15,12 +15,10 @@ nonisolated enum HTMLText {
         normalize(decodeEntities(scan(html, tracker: nil)))
     }
 
-    /// One `<a href>` in the text of a row.
+    /// One `<a href>` in the text of a row; the row styles it and doesn't use where it points.
     nonisolated struct Link: Sendable, Hashable {
         /// Character offsets into the row's text, `plainText` of the same HTML cut to some length; always inside it.
         var range: Range<Int>
-        /// The href as written, entities decoded, possibly empty; it isn't resolved against the post's blyg.
-        var href: String
     }
 
     /// The tag loop `plainText` always ran: the text of `html` before entities and whitespace are dealt with. Where a
@@ -30,7 +28,7 @@ nonisolated enum HTMLText {
     /// tag, and ends. Anchors inside comments aren't real, so they're left out.
     private static func scan(_ html: String, tracker: LinkTracker?) -> String {
         var out = ""
-        var openAt: (index: String.Index, href: String)? // an opening tag whose real end the text hasn't reached yet
+        var openAt: String.Index? // an opening tag whose real end the text hasn't reached yet
         var open = false
         var commentEnd: String.Index? // where a comment or literal-text element ends: no anchors count before it
         var realTagEnd = html.startIndex // where the latest tag really ends, quotes respected
@@ -45,8 +43,8 @@ nonisolated enum HTMLText {
         var index = html.startIndex
         while index < html.endIndex {
             if tracker?.done == true { break }
-            if let pending = openAt, index >= pending.index {
-                tracker?.open(href: pending.href)
+            if let pending = openAt, index >= pending {
+                tracker?.open()
                 open = true
                 openAt = nil
             }
@@ -78,14 +76,11 @@ nonisolated enum HTMLText {
                 } else {
                     let (end, closed) = quoteAwareEnd(in: html, tagStart: tagStart)
                     realTagEnd = end
-                    if closed, !tag.hasPrefix("/"), literalTextTags.contains(name) {
-                        let from = html.index(after: end)
-                        let close = html.range(of: "</\(name)", options: .caseInsensitive, range: from..<html.endIndex)
-                        commentEnd = close.flatMap { html[$0.upperBound...].firstIndex(of: ">") }.map { html.index(after: $0) }
-                            ?? html.endIndex
+                    if closed, !tag.hasPrefix("/"), literalTextTags.contains(exactTagName(tag)) {
+                        commentEnd = literalTextEnd(of: exactTagName(tag), in: html, from: html.index(after: end))
                     } else if closed, let anchor = anchorTag(in: html, tagStart: tagStart, textEnd: close, end: end) {
                         closeAnchor()
-                        if let href = anchor.href { openAt = (html.index(after: end), href) }
+                        if anchor.hasHref { openAt = html.index(after: end) }
                     }
                 }
             }
@@ -113,11 +108,11 @@ nonisolated enum HTMLText {
         let limit: Int
         private(set) var text = ""
         private(set) var count = 0
-        private(set) var links: [(range: Range<Int>, href: String)] = []
+        private(set) var links: [Range<Int>] = []
         private var pending: [Character]? // what follows an "&" until it's known whether it's an entity
-        // Link edges that arrived while `pending` was open: how many of its characters came before, and the href of
-        // an opening edge (nil for a closing one). They're placed once it's known whether it was an entity.
-        private var edges: [(after: Int, href: String?)] = []
+        // Link edges that arrived while `pending` was open: how many of its characters came before, and whether it
+        // opens a link or closes one. They're placed once it's known whether it was an entity.
+        private var edges: [(after: Int, opens: Bool)] = []
         private var held = "" // the decoded scalars of the character being built, which later scalars may join
         private var committed = false // `held` is a character of two or more scalars, already in `text`
         // Tests' view of the work done, kept only when `measuring`, so the launch path doesn't pay for it.
@@ -126,7 +121,8 @@ nonisolated enum HTMLText {
         private(set) var joinWork = 0 // scalars looked at deciding whether scalars join
         private var lineHasWords = false
         private var pendingSpace = false
-        private var started: (at: Int?, href: String)?
+        private var isOpen = false // a link has started; `startedAt` is where, nil when that place was unknown
+        private var startedAt: Int?
 
         init(limit: Int, measuring: Bool = false) {
             self.limit = limit
@@ -148,21 +144,22 @@ nonisolated enum HTMLText {
             char == "\n" || char == " " || char == "\t" || char == "\r" || char == "\u{00A0}"
         }
 
-        func open(href: String) {
-            if let pending { edges.append((pending.count, href)); noteEdges(); return }
-            started = (place, href)
+        func open() {
+            if let pending { edges.append((pending.count, true)); noteEdges(); return }
+            isOpen = true
+            startedAt = place
         }
 
         func close() {
             if let pending {
                 // An opening edge straight before this closing one is an empty link: drop both, so what's held
                 // stays small however many empty anchors follow an "&".
-                if let last = edges.last, last.href != nil, last.after == pending.count { edges.removeLast() } else { edges.append((pending.count, nil)); noteEdges() }
+                if let last = edges.last, last.opens, last.after == pending.count { edges.removeLast() } else { edges.append((pending.count, false)); noteEdges() }
                 return
             }
-            defer { started = nil }
+            defer { isOpen = false; startedAt = nil }
             // A link with no visible words is dropped here, so what's kept grows with the excerpt, not the post.
-            if let started, let from = started.at, let to = place, to > from { links.append((from..<to, started.href)) }
+            if isOpen, let from = startedAt, let to = place, to > from { links.append(from..<to) }
         }
 
         private func noteEdges() {
@@ -197,13 +194,14 @@ nonisolated enum HTMLText {
             pending = nil
             let todo = edges
             edges = []
-            func place(_ edge: (after: Int, href: String?)) {
-                if let href = edge.href { open(href: href) } else { close() }
+            func place(_ edge: (after: Int, opens: Bool)) {
+                if edge.opens { open() } else { close() }
             }
             if after.last == ";", let replacement = HTMLText.entityReplacement(String(after.dropLast())) {
                 replacement.unicodeScalars.forEach(emit)
                 for edge in todo {
-                    if edge.href != nil { started = (nil, edge.href ?? "") } else { started = nil }
+                    isOpen = edge.opens
+                    startedAt = nil
                 }
                 return
             }
@@ -309,25 +307,25 @@ nonisolated enum HTMLText {
         }
         starts[scalars] = shown.count
         return tracker.links.compactMap { link in
-            guard var start = starts[link.range.lowerBound] else { return nil }
-            let end = link.range.upperBound >= scalars ? shown.count : starts[link.range.upperBound]
+            guard var start = starts[link.lowerBound] else { return nil }
+            let end = link.upperBound >= scalars ? shown.count : starts[link.upperBound]
             guard let end else { return nil }
             while start < end, shown[start].isWhitespace { start += 1 }
-            return start < end ? Link(range: start..<end, href: link.href) : nil
+            return start < end ? Link(range: start..<end) : nil
         }
     }
 
     /// For the tag starting at `tagStart` (whose text-wise end is `textEnd`): nil unless it opens or closes an `<a>`;
-    /// else the href of an opening one (nil for a closing one or one without). `<a-b>` and `</abbr>` are other
+    /// else whether an opening one has an href (a closing one doesn't). `<a-b>` and `</abbr>` are other
     /// elements. Attributes are read up to `end`, the tag's real end, though the text goes on from its first `>`.
-    private static func anchorTag(in html: String, tagStart: String.Index, textEnd: String.Index, end: String.Index) -> (href: String?, Void)? {
+    private static func anchorTag(in html: String, tagStart: String.Index, textEnd: String.Index, end: String.Index) -> (hasHref: Bool, Void)? {
         let inner = html[html.index(after: tagStart)..<textEnd]
         let closing = inner.first == "/"
         let body = closing ? inner.drop(while: { $0 == "/" || $0 == " " }) : inner
         guard let first = body.first, first == "a" || first == "A",
               body.dropFirst().first.map({ $0.isWhitespace || $0 == "/" }) ?? true else { return nil }
-        if closing { return (nil, ()) }
-        return (anchorHref(html[html.index(after: tagStart)..<end]), ())
+        if closing { return (false, ()) }
+        return (anchorHasHref(html[html.index(after: tagStart)..<end]), ())
     }
 
     /// Where the tag starting at `tagStart` really ends: its first `>` outside quotes, however long its attributes
@@ -344,21 +342,21 @@ nonisolated enum HTMLText {
         return (i, false)
     }
 
-    /// The href of an `<a ...>` tag's contents (what's between the angle brackets), or nil when it has none:
-    /// `title="x href=y"` holds no attribute. An empty href is still one.
-    private static func anchorHref(_ tag: Substring) -> String? {
+    /// Whether an `<a ...>` tag's contents (what's between the angle brackets) hold an href attribute:
+    /// `title="x href=y"` holds none. An empty or valueless href is still one. The value is never copied.
+    private static func anchorHasHref(_ tag: Substring) -> Bool {
         var rest = tag.dropFirst()
         while true {
             rest = rest.drop(while: { $0.isWhitespace || $0 == "/" })
             let name = rest.prefix(while: { !$0.isWhitespace && $0 != "=" && $0 != "/" })
-            guard !name.isEmpty else { return nil }
+            guard !name.isEmpty else { return false }
             rest = rest.dropFirst(name.count).drop(while: \.isWhitespace)
             guard rest.first == "=" else {
-                if name.lowercased() == "href" { return "" } // present without a value, as `href=""`
+                if name.lowercased() == "href" { return true } // present without a value, as `href=""`
                 continue
             }
             rest = rest.dropFirst().drop(while: \.isWhitespace)
-            var value: Substring
+            let value: Substring
             if let quote = rest.first, quote == "\"" || quote == "'" {
                 rest = rest.dropFirst()
                 value = rest.prefix(while: { $0 != quote })
@@ -367,7 +365,7 @@ nonisolated enum HTMLText {
                 value = rest.prefix(while: { !$0.isWhitespace })
                 rest = rest.dropFirst(value.count)
             }
-            if name.lowercased() == "href" { return decodeEntities(String(value)).trimmingCharacters(in: .whitespacesAndNewlines) }
+            if name.lowercased() == "href" { return true }
         }
     }
 
@@ -472,6 +470,23 @@ nonisolated enum HTMLText {
             if let r = Range(match.range(at: group), in: text) { return String(text[r]) }
         }
         return nil
+    }
+
+    /// The tag's whole name, so `title-card` is not `title`; `tagName` stops at the first non-letter for the text.
+    private static func exactTagName(_ tag: Substring) -> String {
+        tag.drop(while: { $0 == "/" || $0 == " " }).prefix(while: { !$0.isWhitespace && $0 != "/" }).lowercased()
+    }
+
+    /// Where a literal-text element's contents end: after the first closing tag with exactly that name, or the post's end.
+    private static func literalTextEnd(of name: String, in html: String, from: String.Index) -> String.Index {
+        var search = from
+        while let close = html.range(of: "</\(name)", options: .caseInsensitive, range: search..<html.endIndex) {
+            search = close.upperBound
+            guard let next = html[search...].first, next.isWhitespace || next == ">" || next == "/",
+                  let gt = html[search...].firstIndex(of: ">") else { continue }
+            return html.index(after: gt)
+        }
+        return html.endIndex
     }
 
     private static func tagName(_ tag: Substring) -> String {
