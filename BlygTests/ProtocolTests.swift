@@ -232,6 +232,15 @@ struct HTMLTextTests {
         let afterAmpersand = "a &\(empties)x <a href='/r'>real</a>"
         #expect(underlined(afterAmpersand) == ["real"])
         #expect(HTMLText.linkScanWork(in: afterAmpersand, text: HTMLText.plainText(from: afterAmpersand)).peakEdges <= 2)
+        // Nothing past the displayed excerpt is copied, however long the character that crosses it.
+        let words = String(repeating: "abcd ", count: 119) + "abcd" // 599 characters, so the next one ends the excerpt
+        let tail = "<p>\(words) x\(String(repeating: "\u{0301}", count: 200_000))</p><a href='/late'>late</a>"
+        let cutText = String(HTMLText.plainText(from: tail).prefix(600))
+        #expect(cutText.count == 600)
+        #expect(HTMLText.links(in: tail, text: cutText).isEmpty)
+        #expect(HTMLText.linkScanWork(in: tail, text: cutText).scalars <= 700)
+        // Text inside a textarea is literal on the post page, so a link written there isn't one.
+        #expect(underlined("<textarea><a href='/fake'>fake</a></textarea> <a href='/ok'>OK</a>") == ["OK"])
         // A character longer than the 32 scalars kept for joining is still one character, whitespace included.
         #expect(underlined(String(repeating: "\u{0600}", count: 32) + "\u{00A0}<a href='/ok'>OK</a>") == ["OK"])
     }

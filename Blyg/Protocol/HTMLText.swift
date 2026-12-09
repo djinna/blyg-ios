@@ -8,6 +8,8 @@ nonisolated enum HTMLText {
         "hr", "tr", "table", "figure", "figcaption", "section", "article", "math",
     ]
     private static let skippedTags: Set<String> = ["script", "style", "template", "annotation"]
+    /// Elements whose contents are literal text on the post page, not markup, so a link inside isn't one there.
+    private static let literalTextTags: Set<String> = ["textarea", "title", "xmp", "iframe", "noembed", "noframes"]
 
     static func plainText(from html: String) -> String {
         normalize(decodeEntities(scan(html, tracker: nil)))
@@ -30,7 +32,7 @@ nonisolated enum HTMLText {
         var out = ""
         var openAt: (index: String.Index, href: String)? // an opening tag whose real end the text hasn't reached yet
         var open = false
-        var commentEnd: String.Index?
+        var commentEnd: String.Index? // where a comment or literal-text element ends: no anchors count before it
         var realTagEnd = html.startIndex // where the latest tag really ends, quotes respected
         func append(_ char: Character) {
             if let tracker { tracker.feed(char) } else { out.append(char) }
@@ -76,7 +78,12 @@ nonisolated enum HTMLText {
                 } else {
                     let (end, closed) = quoteAwareEnd(in: html, tagStart: tagStart)
                     realTagEnd = end
-                    if closed, let anchor = anchorTag(in: html, tagStart: tagStart, textEnd: close, end: end) {
+                    if closed, !tag.hasPrefix("/"), literalTextTags.contains(name) {
+                        let from = html.index(after: end)
+                        let close = html.range(of: "</\(name)", options: .caseInsensitive, range: from..<html.endIndex)
+                        commentEnd = close.flatMap { html[$0.upperBound...].firstIndex(of: ">") }.map { html.index(after: $0) }
+                            ?? html.endIndex
+                    } else if closed, let anchor = anchorTag(in: html, tagStart: tagStart, textEnd: close, end: end) {
                         closeAnchor()
                         if let href = anchor.href { openAt = (html.index(after: end), href) }
                     }
@@ -112,15 +119,19 @@ nonisolated enum HTMLText {
         // an opening edge (nil for a closing one). They're placed once it's known whether it was an entity.
         private var edges: [(after: Int, href: String?)] = []
         private var held = "" // the decoded scalars of the character being built, which later scalars may join
-        private var heldScalars = 0
         private var committed = false // `held` is a character of two or more scalars, already in `text`
-        private(set) var peakEdges = 0 // for tests: the most edges ever held at once
-        private(set) var joinWork = 0 // for tests: scalars looked at deciding whether scalars join
+        // Tests' view of the work done, kept only when `measuring`, so the launch path doesn't pay for it.
+        let measuring: Bool
+        private(set) var peakEdges = 0 // the most edges ever held at once
+        private(set) var joinWork = 0 // scalars looked at deciding whether scalars join
         private var lineHasWords = false
         private var pendingSpace = false
         private var started: (at: Int?, href: String)?
 
-        init(limit: Int) { self.limit = limit }
+        init(limit: Int, measuring: Bool = false) {
+            self.limit = limit
+            self.measuring = measuring
+        }
 
         var done: Bool { count > limit }
 
@@ -138,7 +149,7 @@ nonisolated enum HTMLText {
         }
 
         func open(href: String) {
-            if let pending { edges.append((pending.count, href)); peakEdges = max(peakEdges, edges.count); return }
+            if let pending { edges.append((pending.count, href)); noteEdges(); return }
             started = (place, href)
         }
 
@@ -146,12 +157,16 @@ nonisolated enum HTMLText {
             if let pending {
                 // An opening edge straight before this closing one is an empty link: drop both, so what's held
                 // stays small however many empty anchors follow an "&".
-                if let last = edges.last, last.href != nil, last.after == pending.count { edges.removeLast() } else { edges.append((pending.count, nil)); peakEdges = max(peakEdges, edges.count) }
+                if let last = edges.last, last.href != nil, last.after == pending.count { edges.removeLast() } else { edges.append((pending.count, nil)); noteEdges() }
                 return
             }
             defer { started = nil }
             // A link with no visible words is dropped here, so what's kept grows with the excerpt, not the post.
             if let started, let from = started.at, let to = place, to > from { links.append((from..<to, started.href)) }
+        }
+
+        private func noteEdges() {
+            if measuring { peakEdges = max(peakEdges, edges.count) }
         }
 
         func finish() {
@@ -168,7 +183,10 @@ nonisolated enum HTMLText {
             } else if char == "&" {
                 pending = []
             } else {
-                char.unicodeScalars.forEach(emit)
+                for scalar in char.unicodeScalars {
+                    if done { break }
+                    emit(scalar)
+                }
             }
         }
 
@@ -203,12 +221,12 @@ nonisolated enum HTMLText {
         /// has two. After that only its last 32 scalars are kept to tell whether the next one joins, so each scalar
         /// costs a bounded amount however long the character grows.
         private func emit(_ scalar: Unicode.Scalar) {
+            if done { return } // the excerpt is complete; nothing past it is copied
             if !held.isEmpty {
                 var joined = held
                 joined.unicodeScalars.append(scalar)
-                joinWork += joined.unicodeScalars.count
+                if measuring { joinWork += joined.unicodeScalars.count }
                 if joined.count == 1 {
-                    heldScalars += 1
                     if committed {
                         text.unicodeScalars.append(scalar)
                         count += 1
@@ -231,13 +249,11 @@ nonisolated enum HTMLText {
             }
             flush()
             held = String(scalar)
-            heldScalars = 1
         }
 
         private func flush() {
             defer {
                 held = ""
-                heldScalars = 0
                 committed = false
             }
             guard !committed, let char = held.first else { return }
@@ -268,7 +284,7 @@ nonisolated enum HTMLText {
     /// How much work finding the links of `html` took, for tests that guard the launch cost: the most link edges held
     /// at once, and the scalars examined deciding which scalars join into one character.
     static func linkScanWork(in html: String, text: String) -> (peakEdges: Int, joinWork: Int, scalars: Int) {
-        let tracker = LinkTracker(limit: text.unicodeScalars.count)
+        let tracker = LinkTracker(limit: text.unicodeScalars.count, measuring: true)
         _ = scan(html, tracker: tracker)
         return (tracker.peakEdges, tracker.joinWork, tracker.count)
     }
