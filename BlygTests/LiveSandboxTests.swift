@@ -8,8 +8,10 @@ import UIKit
 /// Each check is its own opt-in, because each writes to a shared blyg: the token alone starts nothing. Give the test process
 /// BLYG_SANDBOX_TOKEN and exactly one of BLYG_LIVE_CHECK=publish (one public post, then withdrawn) or BLYG_LIVE_CHECK=draft
 /// (one draft that cannot be published, then discarded); xcodebuild passes TEST_RUNNER_-prefixed variables through, so
-/// nothing is a command-line or launch argument. BLYG_LIVE_JOURNAL names a file that records the run's start, the items
-/// that existed before it and every item it made, written before the next request is sent.
+/// nothing is a command-line or launch argument. A run writes a fresh journal (BLYG_LIVE_JOURNAL, which must not exist yet, or a
+/// new file in the temporary folder) with its mode and each item it made, before the next request is sent. Only items whose
+/// create reply the run read are ever changed or removed: a create whose reply was lost is reported as unresolved and left alone,
+/// because a difference in the shared item list is not evidence that an item is this run's.
 enum LiveSandbox {
     static let host = "blyg-sandbox.exe.xyz"
     static let api = URL(string: "https://\(host)/api")!
@@ -18,9 +20,9 @@ enum LiveSandbox {
     static var token: String { env["BLYG_SANDBOX_TOKEN"] ?? "" }
     static func enabled(_ check: String) -> Bool { !token.isEmpty && env["BLYG_LIVE_CHECK"] == check }
 
-    enum Mode { case publish, draft }
+    enum Mode: String { case publish, draft }
 
-    struct Call: Equatable { var method: String; var path: String; var status: Int }
+    struct Call: Equatable { var method: String; var path: String; var status: Int; var item: String? = nil; var code: String? = nil }
     struct Refused: Error { let why: String }
 
     /// The only requests a run may send. `owned` holds the ids of the items this run made.
@@ -28,7 +30,7 @@ enum LiveSandbox {
         let parts = path.split(separator: "/").map(String.init)
         guard parts.count >= 2, parts[0] == "api" else { return false }
         switch (method, parts.dropFirst().joined(separator: "/")) {
-        case ("GET", "items"), ("POST", "items"), ("POST", "media"): return true
+        case ("POST", "items"), ("POST", "media"): return true
         default: break
         }
         guard parts.count >= 3, parts[1] == "items", owned.contains(parts[2]) else { return false }
@@ -39,6 +41,13 @@ enum LiveSandbox {
         }
     }
 
+    /// The item an upload targets: the multipart body's itemId field.
+    static func uploadTarget(_ body: Data?) -> String? {
+        guard let text = body.flatMap({ String(decoding: $0, as: UTF8.self) }),
+              let range = text.range(of: "name=\"itemId\"\r\n\r\n") else { return nil }
+        return text[range.upperBound...].components(separatedBy: "\r\n").first
+    }
+
     /// Never follows a redirect: the 3xx comes back as the answer, and the token goes nowhere else.
     final class NoRedirect: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
         func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
@@ -47,10 +56,9 @@ enum LiveSandbox {
 
     struct RealTransport: HTTPTransport {
         let session: URLSession
-        init() {
-            let config = URLSessionConfiguration.ephemeral
-            config.timeoutIntervalForRequest = 60
-            session = URLSession(configuration: config, delegate: NoRedirect(), delegateQueue: nil)
+        init(configuration: URLSessionConfiguration = .ephemeral) {
+            configuration.timeoutIntervalForRequest = 60
+            session = URLSession(configuration: configuration, delegate: NoRedirect(), delegateQueue: nil)
         }
         func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
             let (data, response) = try await session.data(for: request)
@@ -66,42 +74,72 @@ enum LiveSandbox {
         private var ownedIds: Set<String> = []
         private var log: [Call] = []
         private var mediaURLs: [String] = []
+        private var creates = 0, uploads = 0, publishes = 0
+        private var lostCreates = 0
 
+        /// Refuses a journal that already exists, so a run never mixes with an earlier one.
         init(mode: Mode, inner: any HTTPTransport = RealTransport(), journal: URL) throws {
             self.mode = mode
             self.inner = inner
             self.journal = journal
-            try write("start \(Date())")
+            try Data("mode \(mode.rawValue) run \(UUID().uuidString)\n".utf8).write(to: journal, options: .withoutOverwriting)
         }
 
         var calls: [Call] { lock.withLock { log } }
         var owned: Set<String> { lock.withLock { ownedIds } }
         var uploadedURLs: [String] { lock.withLock { mediaURLs } }
+        /// Creates whose reply wasn't read: possibly an item of this run, left untouched.
+        var unresolvedCreates: Int { lock.withLock { lostCreates } }
 
-        /// Written and flushed before anything else is sent, so an interrupted run can be swept from it.
         func write(_ line: String) throws {
-            let data = Data((line + "\n").utf8)
-            if !FileManager.default.fileExists(atPath: journal.path) { try data.write(to: journal) ; return }
             let handle = try FileHandle(forWritingTo: journal)
             defer { try? handle.close() }
             try handle.seekToEnd()
-            try handle.write(contentsOf: data)
+            try handle.write(contentsOf: Data((line + "\n").utf8))
             try handle.synchronize()
         }
 
-        func adopt(_ id: String) throws { try write("item \(id)"); lock.withLock { _ = ownedIds.insert(id) } }
+        /// The item is remembered first, then journaled; if the journal can't be written the run still knows to clean it up.
+        func adopt(_ id: String) throws {
+            lock.withLock { _ = ownedIds.insert(id) }
+            try write("item \(id)")
+        }
+
+        /// One create, two upload attempts and, when publishing is the point, one publish: counted before the request goes out.
+        private func admit(method: String, url: URL, body: Data?) throws -> String? {
+            let path = url.path
+            guard url.scheme == "https", url.host() == LiveSandbox.host, url.port == nil, url.user == nil,
+                  LiveSandbox.allowed(mode, method: method, path: path, owned: owned) else { throw Refused(why: "\(method) \(url.absoluteString)") }
+            var target: String?
+            if method == "POST", path == "/api/media" {
+                target = LiveSandbox.uploadTarget(body)
+                guard let target, owned.contains(target) else { throw Refused(why: "upload to an item this run didn't make") }
+            }
+            try lock.withLock {
+                if method == "POST", path == "/api/items" { creates += 1; if creates > 1 { throw Refused(why: "second create") } }
+                if method == "POST", path == "/api/media" { uploads += 1; if uploads > 2 { throw Refused(why: "third upload") } }
+                if method == "POST", path.hasSuffix("/publish") { publishes += 1; if publishes > 1 { throw Refused(why: "second publish") } }
+            }
+            return target
+        }
 
         func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
-            guard let url = request.url, url.scheme == "https", url.host() == LiveSandbox.host, url.port == nil, url.user == nil,
-                  LiveSandbox.allowed(mode, method: request.httpMethod ?? "GET", path: url.path, owned: owned)
-            else { throw Refused(why: "\(request.httpMethod ?? "GET") \(request.url?.absoluteString ?? "")") }
-            let (data, response) = try await inner.send(request)
-            lock.withLock { log.append(Call(method: request.httpMethod ?? "GET", path: url.path, status: response.statusCode)) }
-            let json = (try? JSONSerialization.jsonObject(with: data) as? [String: Any]) ?? [:]
-            if request.httpMethod == "POST", url.path == "/api/items", (200..<300).contains(response.statusCode), let id = json["id"] as? String {
-                try adopt(id)
+            let method = request.httpMethod ?? "GET"
+            guard let url = request.url else { throw Refused(why: "no URL") }
+            let target = try admit(method: method, url: url, body: request.httpBody)
+            let creating = method == "POST" && url.path == "/api/items"
+            if creating { try write("create-attempt") }
+            let data: Data, response: HTTPURLResponse
+            do { (data, response) = try await inner.send(request) } catch {
+                if creating { lock.withLock { lostCreates += 1 } }
+                throw error
             }
-            if request.httpMethod == "POST", url.path == "/api/media", (200..<300).contains(response.statusCode), let u = json["url"] as? String {
+            let json = (try? JSONSerialization.jsonObject(with: data) as? [String: Any]) ?? [:]
+            lock.withLock { log.append(Call(method: method, path: url.path, status: response.statusCode, item: target, code: json["code"] as? String)) }
+            if creating {
+                if (200..<300).contains(response.statusCode), let id = json["id"] as? String { try adopt(id) } else { lock.withLock { lostCreates += 1 } }
+            }
+            if method == "POST", url.path == "/api/media", (200..<300).contains(response.statusCode), let u = json["url"] as? String {
                 lock.withLock { mediaURLs.append(u) }
             }
             return (data, response)
@@ -123,41 +161,26 @@ enum LiveSandbox {
         return (response.statusCode, (try? JSONSerialization.jsonObject(with: data) as? [String: Any]) ?? [:])
     }
 
-    /// Every item id on the blyg, following the cursor; throws past ten pages rather than guess.
-    static func itemIds(via transport: Guard) async throws -> Set<String> {
-        var ids: Set<String> = []
-        var cursor: String?
-        for _ in 0..<10 {
-            let page = try await call("GET", "items?limit=100" + (cursor.map { "&cursor=\($0)" } ?? ""), via: transport)
-            guard page.status == 200, let items = page.json["items"] as? [[String: Any]] else { throw Refused(why: "list items: \(page.status)") }
-            ids.formUnion(items.compactMap { $0["id"] as? String })
-            cursor = (page.json["page"] as? [String: Any])?["nextCursor"] as? String
-            if cursor == nil { return ids }
-        }
-        throw Refused(why: "more than ten pages of items")
-    }
-
-    /// Items the run made whose create reply was lost show up as ids that weren't there before it.
-    static func adoptNewItems(before: Set<String>, via transport: Guard) async throws {
-        for id in try await itemIds(via: transport).subtracting(before) { try transport.adopt(id) }
-    }
-
-    /// Removes each item the run owns, reading it first and reading it again afterwards: a draft is discarded (then gone),
-    /// a public item withdrawn (then withdrawn). Returns what could not be confirmed.
+    /// Removes each item the run made, reading it first and again afterwards: a draft is discarded (then gone), a public item
+    /// withdrawn (then withdrawn). In draft mode anything but a draft is left alone. Returns what could not be confirmed.
     static func cleanUp(_ transport: Guard) async -> [String] {
         var left: [String] = []
         for id in transport.owned.sorted() {
             do {
                 let item = try await call("GET", "items/\(id)", via: transport)
-                guard item.status == 200, let revision = item.json["revision"] as? Int, let status = item.json["status"] as? String else { left.append(id); continue }
-                switch status {
-                case "draft":
-                    guard try await call("DELETE", "items/\(id)", ["expectedRevision": revision], via: transport).status == 200,
+                guard item.status == 200, item.json["id"] as? String == id, let revision = item.json["revision"] as? Int,
+                      let status = item.json["status"] as? String else { left.append(id); continue }
+                switch (status, transport.mode) {
+                case ("draft", _):
+                    let gone = try await call("DELETE", "items/\(id)", ["expectedRevision": revision], via: transport)
+                    guard gone.status == 200, gone.json["outcome"] as? String == "discarded",
                           try await call("GET", "items/\(id)", via: transport).status == 404 else { left.append(id); continue }
-                case "public":
-                    guard try await call("POST", "items/\(id)/withdraw", ["expectedRevision": revision], via: transport).status == 200,
-                          try await call("GET", "items/\(id)", via: transport).json["status"] as? String == "withdrawn" else { left.append(id); continue }
-                case "withdrawn": break
+                case ("public", .publish):
+                    let withdrawn = try await call("POST", "items/\(id)/withdraw", ["expectedRevision": revision], via: transport)
+                    let after = try await call("GET", "items/\(id)", via: transport)
+                    guard withdrawn.status == 200, withdrawn.json["ok"] as? Bool == true, after.status == 200,
+                          after.json["id"] as? String == id, after.json["status"] as? String == "withdrawn" else { left.append(id); continue }
+                case ("withdrawn", .publish): break
                 default: left.append(id)
                 }
             } catch { left.append(id) }
@@ -165,8 +188,8 @@ enum LiveSandbox {
         return left
     }
 
-    static func journalURL(_ run: String) -> URL {
-        env["BLYG_LIVE_JOURNAL"].map { URL(fileURLWithPath: $0) } ?? FileManager.default.temporaryDirectory.appending(path: "blyg-live-\(run).journal")
+    static func journalURL(_ run: String, mode: Mode) -> URL {
+        env["BLYG_LIVE_JOURNAL"].map { URL(fileURLWithPath: $0) } ?? FileManager.default.temporaryDirectory.appending(path: "blyg-live-\(mode.rawValue)-\(run).journal")
     }
 
     static func jpeg(_ index: Int) -> Data {
@@ -188,23 +211,22 @@ enum LiveSandbox {
             blocks == images.map { "![\($0.alt)](\($0.target))" }
     }
 
-    /// True when the second photo's upload was the one Studio refused for size, after the first was taken, and nothing but reads and
-    /// a discard followed: no update, no publish.
-    static func refusalWasPhotoTwo(_ calls: [Call]) -> Bool {
+    /// True when, for the item this run made, the second upload was refused with Studio's own too-large error after the first was
+    /// taken, and no update or publish followed.
+    static func refusalWasPhotoTwo(_ calls: [Call], item: String) -> Bool {
         let media = calls.filter { $0.method == "POST" && $0.path == "/api/media" }
-        guard media.count == 2, (200..<300).contains(media[0].status), media[1].status == 413 else { return false }
+        guard media.count == 2, media.allSatisfy({ $0.item == item }), (200..<300).contains(media[0].status),
+              media[1].status == 413, media[1].code == "too-large" else { return false }
         return !calls.contains { $0.method == "PATCH" || $0.path.hasSuffix("/publish") || $0.path.hasSuffix("/withdraw") }
     }
 }
 
-@Suite("Live sandbox: a photos-only post", .serialized, .enabled(if: LiveSandbox.enabled("publish"), "BLYG_LIVE_CHECK=publish"))
+@Suite("Live sandbox: a photos-only post", .serialized, .timeLimit(.minutes(5)), .enabled(if: LiveSandbox.enabled("publish"), "BLYG_LIVE_CHECK=publish"))
 struct LiveSandboxPublishTests {
     /// Several photos are posted in the order picked, and a post may be photos alone.
     @Test func aPhotosOnlyPostPublishesWithExactlyItsTwoImagesInOrder() async throws {
         let run = String(UUID().uuidString.prefix(8))
-        let transport = try LiveSandbox.Guard(mode: .publish, journal: LiveSandbox.journalURL(run))
-        let before = try await LiveSandbox.itemIds(via: transport)
-        try transport.write("before \(before.sorted().joined(separator: " "))")
+        let transport = try LiveSandbox.Guard(mode: .publish, journal: LiveSandbox.journalURL(run, mode: .publish))
         let alts = ["sandbox check \(run) photo 1", "sandbox check \(run) photo 2"]
         let draft = PostDraft(photos: alts.enumerated().map { MediaUpload(data: LiveSandbox.jpeg($0.offset + 1), filename: "p\($0.offset + 1).jpg", mimeType: "image/jpeg", alt: $0.element) })
         let log = StepLog()
@@ -217,9 +239,9 @@ struct LiveSandboxPublishTests {
             body = item["contentMd"] as? String ?? ""
             status = item["status"] as? String ?? ""
         } catch { problem = error }
-        try await LiveSandbox.adoptNewItems(before: before, via: transport)
         let left = await LiveSandbox.cleanUp(transport)
         #expect(left.isEmpty, "items left on the sandbox, to sweep from the journal: \(left)")
+        #expect(transport.unresolvedCreates == 0, "a create's reply was not read; an item may exist that this run did not touch")
         #expect(problem == nil, "\(String(describing: problem))")
         #expect(await log.labels == ["Sending…", "Uploading photo 1 of 2", "Uploading photo 2 of 2", "Publishing…"])
         #expect(status == "public")
@@ -229,14 +251,12 @@ struct LiveSandboxPublishTests {
     }
 }
 
-@Suite("Live sandbox: a refused photo", .serialized, .enabled(if: LiveSandbox.enabled("draft"), "BLYG_LIVE_CHECK=draft"))
+@Suite("Live sandbox: a refused photo", .serialized, .timeLimit(.minutes(5)), .enabled(if: LiveSandbox.enabled("draft"), "BLYG_LIVE_CHECK=draft"))
 struct LiveSandboxDraftTests {
     /// A failure after the draft exists keeps the draft-saved message; the second photo is just over Studio's 5 MB limit.
     @Test func aSecondPhotoOverStudiosLimitLeavesAnUnpublishedDraft() async throws {
         let run = String(UUID().uuidString.prefix(8))
-        let transport = try LiveSandbox.Guard(mode: .draft, journal: LiveSandbox.journalURL(run))
-        let before = try await LiveSandbox.itemIds(via: transport)
-        try transport.write("before \(before.sorted().joined(separator: " "))")
+        let transport = try LiveSandbox.Guard(mode: .draft, journal: LiveSandbox.journalURL(run, mode: .draft))
         let draft = PostDraft(photos: [
             MediaUpload(data: LiveSandbox.jpeg(1), filename: "p1.jpg", mimeType: "image/jpeg", alt: "sandbox check \(run) photo 1"),
             MediaUpload(data: LiveSandbox.jpeg(2) + Data(count: 5 * 1024 * 1024 + 1), filename: "p2.jpg", mimeType: "image/jpeg", alt: "sandbox check \(run) photo 2"),
@@ -247,76 +267,152 @@ struct LiveSandboxDraftTests {
         var status: String?
         if let id = created.first { status = try? await LiveSandbox.call("GET", "items/\(id)", via: transport).json["status"] as? String }
         let calls = transport.calls
-        try await LiveSandbox.adoptNewItems(before: before, via: transport)
         let left = await LiveSandbox.cleanUp(transport)
         #expect(left.isEmpty, "items left on the sandbox, to sweep from the journal: \(left)")
-        #expect(LiveSandbox.refusalWasPhotoTwo(calls), "calls: \(calls)")
+        #expect(transport.unresolvedCreates == 0, "a create's reply was not read; an item may exist that this run did not touch")
         #expect(created.count == 1)
         guard case .draftSaved(let id, let error)? = failure else { Issue.record("expected draftSaved, got \(String(describing: failure))"); return }
         #expect(created == [id])
-        #expect(error.status == 413)
+        #expect(LiveSandbox.refusalWasPhotoTwo(calls, item: id), "calls: \(calls)")
+        #expect(error.status == 413 && error.code == "too-large")
         #expect(status == "draft")
     }
 }
 
-/// What the live checks rely on, shown to reject wrong results with nothing sent anywhere.
+/// What the live checks rely on, shown to reject wrong results with nothing sent to the sandbox.
 struct LiveSandboxOfflineTests {
+    /// Answers each request with the next canned reply for its method and path.
     final class Spy: HTTPTransport, @unchecked Sendable {
         private let lock = NSLock()
         private(set) var sent: [URLRequest] = []
+        var replies: [String: (Int, String)] = [:]
         func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
             lock.withLock { sent.append(request) }
-            return (Data("{}".utf8), HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+            let (status, body) = replies["\(request.httpMethod ?? "GET") \(request.url!.path)"] ?? (200, "{}")
+            return (Data(body.utf8), HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil, headerFields: nil)!)
         }
+    }
+
+    /// Answers the sandbox API with a redirect to another host, and notes every URL asked for.
+    final class RedirectStub: URLProtocol, @unchecked Sendable {
+        nonisolated(unsafe) static var seen: [URL] = []
+        override class func canInit(with request: URLRequest) -> Bool { true }
+        override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+        override func startLoading() {
+            Self.seen.append(request.url!)
+            guard request.url!.host() == LiveSandbox.host else { client?.urlProtocolDidFinishLoading(self); return }
+            let elsewhere = URL(string: "https://example.com/stolen")!
+            let response = HTTPURLResponse(url: request.url!, statusCode: 302, httpVersion: nil, headerFields: ["Location": elsewhere.absoluteString])!
+            client?.urlProtocol(self, wasRedirectedTo: URLRequest(url: elsewhere), redirectResponse: response)
+            // A session that declines the redirect still needs the original answer delivered.
+            client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+            client?.urlProtocolDidFinishLoading(self)
+        }
+        override func stopLoading() {}
     }
 
     private func journal() -> URL { FileManager.default.temporaryDirectory.appending(path: "blyg-live-test-\(UUID().uuidString).journal") }
-
-    private func outcome(_ url: String, _ method: String = "GET", mode: LiveSandbox.Mode = .publish, owned: String? = nil) async throws -> Int {
-        let spy = Spy()
-        let guardian = try LiveSandbox.Guard(mode: mode, inner: spy, journal: journal())
-        if let owned { try guardian.adopt(owned) }
+    private func request(_ url: String, _ method: String = "GET", body: Data? = nil) -> URLRequest {
         var request = URLRequest(url: URL(string: url)!)
         request.httpMethod = method
-        do { _ = try await guardian.send(request) } catch is LiveSandbox.Refused { return spy.sent.count == 0 ? -1 : spy.sent.count }
-        return spy.sent.count
+        request.httpBody = body
+        return request
     }
+    private func refused(_ guardian: LiveSandbox.Guard, _ request: URLRequest) async -> Bool {
+        do { _ = try await guardian.send(request); return false } catch is LiveSandbox.Refused { return true } catch { return false }
+    }
+    private func upload(to item: String) -> Data { Data("--b\r\nContent-Disposition: form-data; name=\"itemId\"\r\n\r\n\(item)\r\n--b--".utf8) }
 
     @Test func nothingIsSentExceptToTheSandboxApiOverHttps() async throws {
+        let spy = Spy()
+        let guardian = try LiveSandbox.Guard(mode: .publish, inner: spy, journal: journal())
         for url in ["https://example.com/api/items", "http://blyg-sandbox.exe.xyz/api/items", "https://blyg-sandbox.exe.xyz:8443/api/items",
                     "https://blyg-sandbox.exe.xyz/studio/login", "https://user@blyg-sandbox.exe.xyz/api/items"] {
-            #expect(try await outcome(url) == -1, "\(url) was not refused")
+            #expect(await refused(guardian, request(url, "POST")), "\(url) was not refused")
         }
-        #expect(try await outcome("https://blyg-sandbox.exe.xyz/api/items") == 1)
+        #expect(spy.sent.isEmpty)
     }
 
     @Test func writesReachOnlyItemsTheRunMadeAndOnlyTheExactOperations() async throws {
         let base = "https://blyg-sandbox.exe.xyz/api/items/"
-        #expect(try await outcome(base + "other", "DELETE") == -1)
-        #expect(try await outcome(base + "mine", "DELETE", owned: "mine") == 1)
-        #expect(try await outcome(base + "mine/publish", "POST", mode: .draft, owned: "mine") == -1)
-        #expect(try await outcome(base + "mine", "PATCH", mode: .draft, owned: "mine") == -1)
-        #expect(try await outcome(base + "mine/withdraw", "POST", mode: .draft, owned: "mine") == -1)
-        #expect(try await outcome(base + "mine/publish", "POST", mode: .publish, owned: "mine") == 1)
-        #expect(try await outcome(base + "mine/generate", "POST", mode: .publish, owned: "mine") == -1)
+        let spy = Spy()
+        let publishing = try LiveSandbox.Guard(mode: .publish, inner: spy, journal: journal())
+        try publishing.adopt("mine")
+        #expect(await refused(publishing, request(base + "other", "DELETE")))
+        #expect(await refused(publishing, request(base + "other", "GET")))
+        #expect(await refused(publishing, request(base + "mine/generate", "POST")))
+        let drafting = try LiveSandbox.Guard(mode: .draft, inner: spy, journal: journal())
+        try drafting.adopt("mine")
+        for (path, method) in [("mine/publish", "POST"), ("mine", "PATCH"), ("mine/withdraw", "POST")] {
+            #expect(await refused(drafting, request(base + path, method)), "\(method) \(path) in a draft run")
+        }
+        #expect(spy.sent.isEmpty)
+        _ = try await drafting.send(request(base + "mine", "DELETE"))
+        _ = try await publishing.send(request(base + "mine/publish", "POST"))
+        #expect(spy.sent.count == 2)
     }
 
-    @Test func aRedirectIsNotFollowed() {
-        var followed: URLRequest? = URLRequest(url: URL(string: "https://example.com/")!)
-        let task = URLSession.shared.dataTask(with: URL(string: "https://blyg-sandbox.exe.xyz/api/items")!)
-        let response = HTTPURLResponse(url: URL(string: "https://blyg-sandbox.exe.xyz/api/items")!, statusCode: 302, httpVersion: nil, headerFields: nil)!
-        LiveSandbox.NoRedirect().urlSession(.shared, task: task, willPerformHTTPRedirection: response,
-                                             newRequest: URLRequest(url: URL(string: "https://blyg-sandbox.exe.xyz/api/other")!)) { followed = $0 }
-        #expect(followed == nil)
+    @Test func createsUploadsAndPublishesAreBoundedAndUploadsMustTargetTheRunsItem() async throws {
+        let spy = Spy()
+        spy.replies["POST /api/items"] = (200, #"{"id":"mine"}"#)
+        let guardian = try LiveSandbox.Guard(mode: .publish, inner: spy, journal: journal())
+        let media = "https://blyg-sandbox.exe.xyz/api/media"
+        #expect(await refused(guardian, request(media, "POST", body: upload(to: "mine"))), "an upload before any item is made")
+        _ = try await guardian.send(request("https://blyg-sandbox.exe.xyz/api/items", "POST"))
+        #expect(await refused(guardian, request("https://blyg-sandbox.exe.xyz/api/items", "POST")), "a second create")
+        #expect(await refused(guardian, request(media, "POST", body: upload(to: "someone-elses"))))
+        _ = try await guardian.send(request(media, "POST", body: upload(to: "mine")))
+        _ = try await guardian.send(request(media, "POST", body: upload(to: "mine")))
+        #expect(await refused(guardian, request(media, "POST", body: upload(to: "mine"))), "a third upload")
+        _ = try await guardian.send(request("https://blyg-sandbox.exe.xyz/api/items/mine/publish", "POST"))
+        #expect(await refused(guardian, request("https://blyg-sandbox.exe.xyz/api/items/mine/publish", "POST")), "a second publish")
+        #expect(spy.sent.count == 4)
     }
 
-    @Test func aCreatedItemIsInTheJournalBeforeTheRunGoesOn() throws {
+    @Test func aRedirectIsNotFollowedByTheRealTransport() async throws {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [RedirectStub.self]
+        RedirectStub.seen = []
+        let guardian = try LiveSandbox.Guard(mode: .draft, inner: LiveSandbox.RealTransport(configuration: configuration), journal: journal())
+        let (_, response) = try await guardian.send(request("https://blyg-sandbox.exe.xyz/api/items", "POST"))
+        #expect(response.statusCode == 302)
+        #expect(!RedirectStub.seen.contains { $0.host() == "example.com" }, "followed to \(RedirectStub.seen)")
+    }
+
+    @Test func aCreatedItemIsJournaledAsTheReplyIsReadAndALostReplyIsUnresolvedNotAdopted() async throws {
         let file = journal()
-        let guardian = try LiveSandbox.Guard(mode: .draft, inner: Spy(), journal: file)
-        try guardian.adopt("item-1")
+        let spy = Spy()
+        spy.replies["POST /api/items"] = (200, #"{"id":"item-1"}"#)
+        let guardian = try LiveSandbox.Guard(mode: .draft, inner: spy, journal: file)
+        _ = try await guardian.send(request("https://blyg-sandbox.exe.xyz/api/items", "POST"))
         let text = try String(contentsOf: file, encoding: .utf8)
-        #expect(text.contains("start") && text.contains("item item-1"))
-        #expect(guardian.owned == ["item-1"])
+        #expect(text.hasPrefix("mode draft run ") && text.contains("item item-1"))
+        #expect(guardian.owned == ["item-1"] && guardian.unresolvedCreates == 0)
+
+        let lost = Spy()
+        lost.replies["POST /api/items"] = (502, #"{"code":"bad-gateway"}"#)
+        let other = try LiveSandbox.Guard(mode: .draft, inner: lost, journal: journal())
+        _ = try? await other.send(request("https://blyg-sandbox.exe.xyz/api/items", "POST"))
+        #expect(other.owned.isEmpty && other.unresolvedCreates == 1)
+    }
+
+    @Test func aJournalThatAlreadyExistsIsRefused() throws {
+        let file = journal()
+        _ = try LiveSandbox.Guard(mode: .draft, inner: Spy(), journal: file)
+        #expect(throws: (any Error).self) { try LiveSandbox.Guard(mode: .publish, inner: Spy(), journal: file) }
+    }
+
+    @Test func cleanUpOnlyConfirmsWhenStudioReadsBackWhatItShouldAndLeavesAmbiguousItemsAlone() async throws {
+        let spy = Spy()
+        spy.replies["POST /api/items"] = (200, #"{"id":"d1"}"#)
+        spy.replies["GET /api/items/d1"] = (200, #"{"id":"d1","revision":3,"status":"draft"}"#)
+        spy.replies["DELETE /api/items/d1"] = (200, #"{"ok":true,"outcome":"discarded"}"#)
+        let guardian = try LiveSandbox.Guard(mode: .draft, inner: spy, journal: journal())
+        _ = try await guardian.send(request("https://blyg-sandbox.exe.xyz/api/items", "POST"))
+        #expect(await LiveSandbox.cleanUp(guardian) == ["d1"], "a draft that still reads back after discard is not cleaned up")
+        spy.replies["GET /api/items/d1"] = (200, #"{"id":"d1","revision":3,"status":"public"}"#)
+        #expect(await LiveSandbox.cleanUp(guardian) == ["d1"], "a public item in a draft run is left alone")
+        #expect(!spy.sent.contains { $0.url!.path.hasSuffix("/withdraw") })
     }
 
     @Test func theBodyCheckRejectsWrongSwappedDuplicateAndExtraImages() {
@@ -329,13 +425,14 @@ struct LiveSandboxOfflineTests {
         #expect(!LiveSandbox.bodyIsExactly("![a]()\n\n![b]()", images: [(alt: "a", target: ""), (alt: "b", target: "")]))
     }
 
-    @Test func theRefusalCheckRejectsAnEarlierOrUnrelatedFailure() {
-        let ok = [LiveSandbox.Call(method: "POST", path: "/api/items", status: 200), .init(method: "POST", path: "/api/media", status: 200),
-                  .init(method: "POST", path: "/api/media", status: 413)]
-        #expect(LiveSandbox.refusalWasPhotoTwo(ok))
-        #expect(!LiveSandbox.refusalWasPhotoTwo([ok[0], .init(method: "POST", path: "/api/media", status: 413)]))
-        #expect(!LiveSandbox.refusalWasPhotoTwo([ok[0], ok[1], .init(method: "POST", path: "/api/media", status: 200)]))
-        #expect(!LiveSandbox.refusalWasPhotoTwo(ok + [.init(method: "PATCH", path: "/api/items/x", status: 200)]))
-        #expect(!LiveSandbox.refusalWasPhotoTwo([ok[0], .init(method: "POST", path: "/api/media", status: 413), ok[2]]))
+    @Test func theRefusalCheckRejectsAnEarlierGenericOrUnrelatedFailure() {
+        func media(_ status: Int, _ code: String? = nil, item: String = "x") -> LiveSandbox.Call { .init(method: "POST", path: "/api/media", status: status, item: item, code: code) }
+        let ok = [media(200), media(413, "too-large")]
+        #expect(LiveSandbox.refusalWasPhotoTwo(ok, item: "x"))
+        #expect(!LiveSandbox.refusalWasPhotoTwo([media(413, "too-large"), media(413, "too-large")], item: "x"), "refused first")
+        #expect(!LiveSandbox.refusalWasPhotoTwo([media(200), media(413)], item: "x"), "a gateway 413 without Studio's code")
+        #expect(!LiveSandbox.refusalWasPhotoTwo(ok, item: "y"), "another item's uploads")
+        #expect(!LiveSandbox.refusalWasPhotoTwo([media(200), media(200)], item: "x"))
+        #expect(!LiveSandbox.refusalWasPhotoTwo(ok + [.init(method: "PATCH", path: "/api/items/x", status: 200)], item: "x"))
     }
 }
