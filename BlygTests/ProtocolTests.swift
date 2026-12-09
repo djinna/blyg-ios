@@ -158,16 +158,27 @@ struct HTMLTextTests {
         #expect(links.last.map { String(Array(text)[$0.range]) } == "w80")
     }
 
-    // Intent: only real links are styled, and a letter joined across a link's edge can't push a range past the text.
+    // Intent: only real links are styled, with exactly their visible words, and a letter joined across a link's
+    // edge can't push a range past the text.
     @Test func onlyRealAnchorsCountAndRangesStayInsideTheText() {
-        let html = "<p><a-b href=\"https://x.example/\">custom</a-b> <a title=\"x href=https://y.example/\">bare</a> <abbr>abbr</abbr> <a href=\"/ok\">fine</a> <a title=\"a>b\" href=\"/quoted\">q</a> <a href=\"\">empty</a> <!-- </a> --> e<a href=\"/z\">\u{0301}x</a></p>"
+        let html = "<p><a-b href=\"https://x.example/\">custom</a-b> <a title=\"x href=https://y.example/\">bare</a> <abbr>abbr</abbr> <a href=\"/ok\">fine</a> <a title=\"a>b\" href=\"/quoted\">q</a> <a href=\"\">empty</a> <!-- <a href=\"/hidden\">hid</a> --> <a href=\"/after\">after</a> e<a href=\"/z\">\u{0301}x</a></p>"
         let text = HTMLText.plainText(from: html)
         let links = HTMLText.links(in: html, text: text)
         // "/z" starts inside a composed character, so it is left unstyled rather than cut through.
-        #expect(links.map(\.href) == ["/ok", "/quoted", ""])
-        #expect(links.allSatisfy { $0.range.upperBound <= text.count && !$0.range.isEmpty })
+        #expect(links.map(\.href) == ["/ok", "/quoted", "", "/after"])
+        #expect(links.map { String(Array(text)[$0.range]) } == ["fine", "q", "empty", "after"])
         let styled = HTMLText.styled(text, links: [.init(range: 3..<(text.count + 5), href: "/bad")])
         #expect(styled?.runs.contains { $0.underlineStyle == .single } == false)
+    }
+
+    // Intent: an entity that a link's edge splits costs that link only; the others are still styled.
+    @Test func aLinkEdgeInsideAnEntityCostsOnlyThatLink() {
+        let html = "<p>x &am<a href=\"/split\">p;</a> y <a href=\"/after\">after</a></p>"
+        let text = HTMLText.plainText(from: html)
+        #expect(text == "x & y after")
+        let links = HTMLText.links(in: html, text: text)
+        #expect(links.map(\.href) == ["/after"])
+        #expect(links.map { String(Array(text)[$0.range]) } == ["after"])
     }
 
     // Intent: the main feed's thread row underlines its three links and nothing else; replies quote the plain text.
