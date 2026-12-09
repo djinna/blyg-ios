@@ -44,6 +44,10 @@ final class FeedLinkUITests: XCTestCase {
         app.swipeUp()
         sleep(1)
         keep(app, as: "largest-text-thread-links")
+        // The row is taller than the screen at this size: scroll on to its last line, where the third link is.
+        app.swipeUp()
+        sleep(1)
+        keep(app, as: "largest-text-thread-links-end")
     }
 
     /// Other looks and color themes, kept as pictures: each takes its own link color. System with Pencil blue takes
