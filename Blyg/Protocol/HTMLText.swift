@@ -10,37 +10,12 @@ nonisolated enum HTMLText {
     private static let skippedTags: Set<String> = ["script", "style", "template", "annotation"]
 
     static func plainText(from html: String) -> String {
-        linkedText(from: html, limit: nil).text
-    }
-
-    /// One `<a href>` in the text `linkedText` returns.
-    nonisolated struct Link: Sendable, Hashable {
-        /// Character offsets into the returned text.
-        var range: Range<Int>
-        /// The href as written, entities decoded; it isn't resolved against the post's blyg.
-        var href: String
-    }
-
-    /// Private-use marks put around an anchor's text while scanning, so its place survives the whitespace
-    /// collapsing and line dropping below; the open mark is followed by one that carries the href's index.
-    private static let linkOpen: Character = "\u{E000}", linkClose: Character = "\u{E001}"
-    private static let linkIndexBase: UInt32 = 0xF000, maxLinks = 0x800
-
-    /// `plainText`, cut to `limit` characters, with where each `<a href>` landed. The ranges are measured on
-    /// the text as returned, so call this on HTML with the baked quotes already removed: the cut is applied
-    /// here, and a link the cut runs through is shortened, one past it dropped.
-    static func linkedText(from html: String, limit: Int?) -> (text: String, links: [Link]) {
-        var hrefs: [String] = []
         var out = ""
-        var anchorOpen = false
         var index = html.startIndex
         while index < html.endIndex {
             let char = html[index]
-            // A mark in the post's own text would be read as ours.
             guard char == "<", let close = html[index...].firstIndex(of: ">") else {
-                if char != linkOpen, char != linkClose, !isLinkIndex(char) {
-                    out.append(char)
-                }
+                out.append(char)
                 index = html.index(after: index)
                 continue
             }
@@ -55,55 +30,92 @@ nonisolated enum HTMLText {
                 }
                 continue
             }
-            if name == "a" {
-                if anchorOpen { out.append(linkClose); anchorOpen = false }
-                if !tag.hasPrefix("/"), hrefs.count < maxLinks,
-                   let href = attribute("href", in: tag.dropFirst("a".count)).map(decodeEntities) {
-                    out.append(linkOpen)
-                    out.unicodeScalars.append(Unicode.Scalar(linkIndexBase + UInt32(hrefs.count))!)
-                    hrefs.append(href)
-                    anchorOpen = true
-                }
-            }
             if blockTags.contains(name) { out.append("\n") }
         }
         let decoded = decodeEntities(out)
         let lines = decoded.split(separator: "\n", omittingEmptySubsequences: true).map { line in
             line.split(whereSeparator: { $0 == " " || $0 == "\t" || $0 == "\r" || $0 == "\u{00A0}" }).joined(separator: " ")
         }
-        let marked = lines.filter { line in line.contains { $0 != linkOpen && $0 != linkClose && !isLinkIndex($0) } }
-            .joined(separator: "\n")
-
-        // Walk the marked text: the visible characters are the result, the marks say where links start and end.
-        var text = ""
-        var count = 0
-        var links: [Link] = []
-        var open: (start: Int, href: String)?
-        var skipIndex = false
-        func finish() {
-            if let open, count > open.start { links.append(Link(range: open.start..<count, href: open.href)) }
-            open = nil
-        }
-        for char in marked {
-            if skipIndex {
-                skipIndex = false
-                if let value = char.unicodeScalars.first?.value, value >= linkIndexBase, Int(value - linkIndexBase) < hrefs.count {
-                    open = (count, hrefs[Int(value - linkIndexBase)])
-                }
-                continue
-            }
-            if char == linkOpen { skipIndex = true; continue }
-            if char == linkClose { finish(); continue }
-            if let limit, count >= limit { break }
-            text.append(char)
-            count += 1
-        }
-        finish()
-        return (text, links)
+        return lines.filter { !$0.isEmpty }.joined(separator: "\n")
     }
 
-    private static func isLinkIndex(_ char: Character) -> Bool {
-        char.unicodeScalars.first.map { $0.value >= linkIndexBase && $0.value < linkIndexBase + UInt32(maxLinks) } ?? false
+    /// One `<a href>` in the text of a row.
+    nonisolated struct Link: Sendable, Hashable {
+        /// Character offsets into the row's text, `plainText` of the same HTML cut to `limit`; always inside it.
+        var range: Range<Int>
+        /// The href as written, entities decoded; it isn't resolved against the post's blyg.
+        var href: String
+    }
+
+    private static let maxLinks = 50
+
+    /// Where each `<a href>` of `html` sits in `text`, which is `plainText(from: html)` cut to some length.
+    /// The text is never touched, so what a row says and what a reply quotes stay what `plainText` gives: a link's
+    /// place is found by asking `plainText` for the HTML before it and through it, and measuring the two on the
+    /// text itself. A link the cut runs through is shortened and one past the cut is left out.
+    static func links(in html: String, text: String) -> [Link] {
+        guard html.contains("<a") || html.contains("<A") else { return [] }
+        let limit = text.count
+        var links: [Link] = []
+        var index = html.startIndex
+        while links.count < maxLinks, let open = html[index...].firstIndex(of: "<"), let gt = html[open...].firstIndex(of: ">") {
+            let tag = html[html.index(after: open)..<gt]
+            index = html.index(after: gt)
+            if skippedTags.contains(tagName(tag)), !tag.hasPrefix("/") {
+                if let end = html.range(of: "</\(tagName(tag))", options: .caseInsensitive, range: index..<html.endIndex) { index = end.upperBound }
+                continue
+            }
+            guard let href = anchorHref(tag), let close = closingAnchor(in: html, from: index) else { continue }
+            let before = plainText(from: String(html[..<open]))
+            let through = plainText(from: String(html[..<close]))
+            guard through.hasPrefix(before), through.hasPrefix(text) || text.hasPrefix(through) else { continue }
+            let chars = Array(through)
+            var start = before.count
+            let end = min(through.count, limit)
+            while start < end, chars[start].isWhitespace { start += 1 }
+            if start >= end { if start >= limit { break } else { continue } }
+            links.append(Link(range: start..<end, href: href))
+        }
+        return links
+    }
+
+    /// The `</a>` that closes an anchor opened before `from`: not `</abbr>` and the like.
+    private static func closingAnchor(in html: String, from: String.Index) -> String.Index? {
+        var search = from
+        while let found = html.range(of: "</a", options: .caseInsensitive, range: search..<html.endIndex) {
+            let next = html[found.upperBound...].first
+            if next == ">" || next?.isWhitespace == true { return found.lowerBound }
+            search = found.upperBound
+        }
+        return nil
+    }
+
+    /// The href of an `<a ...>` tag's contents (what's between the angle brackets), or nil when it isn't an anchor
+    /// with one: `<a-b href>` is another element, and `title="x href=y"` holds no attribute.
+    private static func anchorHref(_ tag: Substring) -> String? {
+        guard let first = tag.first, first == "a" || first == "A", tag.dropFirst().first?.isWhitespace == true else { return nil }
+        var rest = tag.dropFirst()
+        while true {
+            rest = rest.drop(while: { $0.isWhitespace || $0 == "/" })
+            let name = rest.prefix(while: { !$0.isWhitespace && $0 != "=" && $0 != "/" })
+            guard !name.isEmpty else { return nil }
+            rest = rest.dropFirst(name.count).drop(while: \.isWhitespace)
+            guard rest.first == "=" else { continue }
+            rest = rest.dropFirst().drop(while: \.isWhitespace)
+            var value: Substring
+            if let quote = rest.first, quote == "\"" || quote == "'" {
+                rest = rest.dropFirst()
+                value = rest.prefix(while: { $0 != quote })
+                rest = rest.dropFirst(value.count + 1)
+            } else {
+                value = rest.prefix(while: { !$0.isWhitespace })
+                rest = rest.dropFirst(value.count)
+            }
+            if name.lowercased() == "href" {
+                let href = decodeEntities(String(value)).trimmingCharacters(in: .whitespacesAndNewlines)
+                return href.isEmpty ? nil : href
+            }
+        }
     }
 
     /// Spec 0.4 §2's "text content", what a quoted passage is checked against (§10.2): script, style and comments

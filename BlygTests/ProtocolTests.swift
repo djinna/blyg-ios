@@ -116,7 +116,8 @@ struct HTMLTextTests {
         #expect(HTMLText.escape("<b>\"Tom & Jerry\"</b>") == "&lt;b&gt;&quot;Tom &amp; Jerry&quot;&lt;/b&gt;")
     }
 
-    // Intent: links in a feed row's text are found in the row's own text, after quotes are removed and the cut.
+    // Intent: links in a feed row's text are found in the row's own text (after quotes are removed, entities
+    // decoded and the cut), and finding them never changes that text.
     @Test func linksLandOnTheirTextAfterQuotesEntitiesAndTheCut() {
         let html = """
         <blockquote class="blyg-transclusion" data-blyg-id="a"><p>Theirs <a href="https://theirs.example/">link</a></p></blockquote>\
@@ -124,29 +125,49 @@ struct HTMLTextTests {
         <a href="https://example.org/b"><em>this</em></a>.</p><p><a name="anchor">no href</a> then <a href='/c'>last</a></p>
         """
         let own = HTMLText.withoutTransclusions(html).html
-        let result = HTMLText.linkedText(from: own, limit: nil)
-        #expect(result.text == "Tom & Jerry read the \"print\" guide and this.\nno href then last")
-        let words = result.links.map { (String(Array(result.text)[$0.range]), $0.href) }
-        #expect(words.map(\.0) == ["the \"print\" guide", "this", "last"])
-        #expect(words.map(\.1) == ["https://example.org/a?x=1&y=2", "https://example.org/b", "/c"])
-        #expect(result.text == HTMLText.plainText(from: own))
-
-        // The cut runs through the first link and leaves the others out.
-        let cut = HTMLText.linkedText(from: own, limit: 24)
-        #expect(cut.text == "Tom & Jerry read the \"pr")
-        #expect(cut.links.count == 1)
-        #expect(String(Array(cut.text)[cut.links[0].range]) == "the \"pr")
+        let text = HTMLText.plainText(from: own)
+        #expect(text == "Tom & Jerry read the \"print\" guide and this.\nno href then last")
+        let links = HTMLText.links(in: own, text: text)
+        #expect(links.map(\.range) == [17..<34, 39..<43, 58..<62])
+        #expect(links.map(\.href) == ["https://example.org/a?x=1&y=2", "https://example.org/b", "/c"])
+        #expect(links.map { String(Array(text)[$0.range]) } == ["the \"print\" guide", "this", "last"])
     }
 
-    @Test func aRowsLinkedTextHoldsOnlyTheAuthorsWordsAndLinks() throws {
+    // Intent: the 600-character cut of a row. A link the cut runs through is shortened; one past it is left out.
+    @Test func aLinkAtTheCutIsShortenedAndOnePastItIsDropped() {
+        let html = "<p>" + String(repeating: "a", count: 590) + " <a href=\"https://example.org/x\">linked words</a> <a href=\"https://example.org/y\">later</a></p>"
+        let text = String(HTMLText.plainText(from: html).prefix(600))
+        #expect(text.count == 600)
+        let links = HTMLText.links(in: html, text: text)
+        #expect(links.map(\.range) == [591..<600])
+        #expect(links.map(\.href) == ["https://example.org/x"])
+        #expect(String(Array(text)[591..<600]) == "linked wo")
+    }
+
+    // Intent: only real links are styled, and a letter joined across a link's edge can't push a range past the text.
+    @Test func onlyRealAnchorsCountAndRangesStayInsideTheText() {
+        let html = "<p><a-b href=\"https://x.example/\">custom</a-b> <a title=\"x href=https://y.example/\">bare</a> <abbr>abbr</abbr> <a href=\"/ok\">fine</a> e<a href=\"/z\">\u{0301}x</a></p>"
+        let text = HTMLText.plainText(from: html)
+        let links = HTMLText.links(in: html, text: text)
+        // "/z" starts inside a composed character, so it is left unstyled rather than cut through.
+        #expect(links.map(\.href) == ["/ok"])
+        #expect(links.allSatisfy { $0.range.upperBound <= text.count && !$0.range.isEmpty })
+        let styled = HTMLText.styled(text, links: [.init(range: 3..<(text.count + 5), href: "/bad")])
+        #expect(styled?.runs.contains { $0.underlineStyle == .single } == false)
+    }
+
+    // Intent: the main feed's thread row underlines its three links and nothing else; replies quote the plain text.
+    @Test func aFeedRowUnderlinesTheAuthorsLinksOnly() throws {
         let doc = try decode(ItemDocument.self, Fixtures.threadDocument)
         var blyg = SavedBlyg(origin: URL(string: "https://sample.example/")!, manifest: Manifest(blyg: "0.4"), addedAt: .now)
         blyg.items[doc.id] = SavedItem(id: doc.id, kind: doc.kind, version: doc.version, versionSeenAt: .now, document: doc)
         let row = try #require(Library(blygs: [blyg]).timeline(now: feedNow).first)
+        #expect(row.excerpt == "Two notes, one thought.\nBoth are about pace.\nElsewhere someone said so too, and I took back what I said here.")
         let styled = try #require(row.styledExcerpt)
-        #expect(String(styled.characters) == row.excerpt)
-        let linked = styled.runs.filter { $0[FeedLinkAttribute.self] == true }.map { String(styled[$0.range].characters) }
-        #expect(linked == ["someone", "I took back", "here"])
+        let underlined = styled.runs.filter { $0.underlineStyle == .single }.map { String(styled[$0.range].characters) }
+        #expect(underlined == ["someone", "I took back", "here"])
+        // A blyg's own page and a direct open build rows without styling.
+        #expect(blyg.posts().first?.styledExcerpt == nil)
     }
 
     @Test func quotedPostsAreNotTheAuthorsWords() {
