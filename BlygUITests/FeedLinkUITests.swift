@@ -1,7 +1,7 @@
 import XCTest
 
-/// Links in a feed row's text: styled, but the row is still one tap that opens the post (the captain's link_taps
-/// answer, "row"). Offline, on the app's DEBUG fixtures.
+/// Links in a feed row's text are styled, but the row is still one tap that opens the post, wherever the tap lands.
+/// Offline, on the app's DEBUG fixtures.
 final class FeedLinkUITests: XCTestCase {
     override func setUpWithError() throws {
         continueAfterFailure = false

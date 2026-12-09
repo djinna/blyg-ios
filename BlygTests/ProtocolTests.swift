@@ -183,7 +183,7 @@ struct HTMLTextTests {
 
     // Intent: a row's links are found when long whitespace runs, empty anchors and a valueless href come first.
     @Test func linksSurviveWhitespaceRunsEmptyAnchorsAndValuelessHrefs() {
-        let gap = String(repeating: " \n\t", count: 400)
+        let gap = String(repeating: " \n\t", count: 3000)
         let empties = String(repeating: "<a href=\"/e\"></a><a href=\"/f\">  </a>", count: 300)
         let html = "<p>\(gap)Start \(empties) <a href=\"/real\">real words</a> <a href>bare</a> <a HREF=\"/up\">up</a></p>"
         let text = HTMLText.plainText(from: html)
@@ -194,6 +194,19 @@ struct HTMLTextTests {
         // A cut through the text still finds the link it runs through, shortened, and leaves out the ones past it.
         let cut = String(text.prefix(9))
         #expect(HTMLText.links(in: html, text: cut).map { String(Array(cut)[$0.range]) } == ["rea"])
+    }
+
+    // Intent: styling follows the finished text, not the scanner's pieces: an accent that joins the letter before it,
+    // a literal ampersand before or after a link, and markup quoted inside an attribute.
+    @Test func linksFollowTheFinishedTextAroundAccentsAmpersandsAndQuotedMarkup() {
+        func underlined(_ html: String) -> [String] {
+            let text = HTMLText.plainText(from: html)
+            return HTMLText.links(in: html, text: text).map { String(Array(text)[$0.range]) }
+        }
+        #expect(underlined("e&#769;<a href='/ok'>OK</a>!") == ["OK"])
+        #expect(underlined("Fish & <a href='/chips'>chips</a> today") == ["chips"])
+        #expect(underlined("a & <a href='/x'>x</a> & &") == ["x"])
+        #expect(underlined("<span title=\"> <a href='/fake'>\">plain</span> <a href='/real'>real</a>") == ["real"])
     }
 
     // Intent: the main feed's thread row underlines its three links and nothing else; replies quote the plain text.
