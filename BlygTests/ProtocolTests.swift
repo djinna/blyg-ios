@@ -207,6 +207,10 @@ struct HTMLTextTests {
         #expect(underlined("Fish & <a href='/chips'>chips</a> today") == ["chips"])
         #expect(underlined("a & <a href='/x'>x</a> & &") == ["x"])
         #expect(underlined("<span title=\"> <a href='/fake'>\">plain</span> <a href='/real'>real</a>") == ["real"])
+        #expect(underlined("<span title=\"> <!-- literal\">plain</span> <a href='/ok'>OK</a>") == ["OK"])
+        #expect(underlined("<p>one&#13;&#10;two <a href='/ok'>OK</a></p>") == ["OK"])
+        #expect(underlined("<a href='/org'>AT&T</a> today &amp; <a href='/x'>x</a>") == ["AT&T", "x"])
+        #expect(underlined("Fish &<a href='/c'>chips</a> and &am<a href='/split'>p;</a> <a href='/d'>done</a>") == ["chips", "done"])
     }
 
     // Intent: the main feed's thread row underlines its three links and nothing else; replies quote the plain text.
