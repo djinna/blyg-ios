@@ -1,5 +1,8 @@
 # AGENTLOG
 
+- 2026-12-09 · claude-code (in Infinitary) · anthropic/claude-sonnet-5-5
+  Built the posting-only Apple Watch app (route A through the iPhone; complication; "Post to Blyglet" App Intent), as one change on top of build 14 (details in `BUILD.md`). A first run crashed the iPhone app in my simulator (WatchConnectivity calls the bridge off the main actor; fixed with `nonisolated`), which showed as two "Blyg quit unexpectedly" dialogs. Simulator proof, on-wrist check and `backup.sh` still to do.
+
 - 2026-12-09 14:45 ET · claude-code (in Infinitary) · anthropic/claude-opus-5-5 · task da471ec6
   The "From" line under a quote from a blyg you don't follow linked `f/{id}/`, which is nothing for a thread: Studio serves a thread at `t/{id}/`, and on the sandbox blyg (public reads only) a thread's `f/` returns 404. It now links the page the quoting post's citation names (`transclusions[].cited.url`, newly decoded), else the quoted post's own page read from its blyg when the post opens, else the blyg's front page. A card for a withdrawn post no longer guesses `f/` either. Version entry, decision and lesson in `BUILD.md`; the README and privacy page say what's now fetched. Built and tested with Xcode 27.2 on an iOS 27.2 simulator made as `Blyglet-agent-quotes`, because another session was testing on `Blyglet-agent`. 223 unit tests and 12 UI tests pass. Each of the five new tests failed with its behavior broken, and the link tests passed ten times in a row. On fixtures, a throwaway UI test tapped From and read Safari's address: `…/blyg/f/9t…/` before, `…/blyg/t/9t…/` after. Not tried on a phone. Build number unchanged, nothing uploaded, and `backup.sh` not run, since no local-only file changed.
 

@@ -6,7 +6,7 @@
 #   scripts/use-my-team.sh ABCDE12345 com.example.blyg
 #
 # Your team ID is the 10-character code in Xcode (Settings → Accounts) or at developer.apple.com/account.
-# The Share extension gets <BUNDLE_ID>.share. Run it once on a fresh clone, then build in Xcode.
+# The Share extension gets <BUNDLE_ID>.share, the Apple Watch app <BUNDLE_ID>.watchkitapp (its complication .watchkitapp.widget). Run it once on a fresh clone, then build in Xcode.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -22,6 +22,8 @@ OLD_BUNDLE=$(sed -n 's/.*"PRODUCT_BUNDLE_IDENTIFIER": "\([^"]*\)".*/\1/p' Blyg.x
 sed -i '' -e "s/\"DEVELOPMENT_TEAM\": \"$OLD_TEAM\"/\"DEVELOPMENT_TEAM\": \"$TEAM\"/g" \
           -e "s/\"PRODUCT_BUNDLE_IDENTIFIER\": \"$OLD_BUNDLE/\"PRODUCT_BUNDLE_IDENTIFIER\": \"$BUNDLE/g" \
           Blyg.xcodeproj/project.xcproj
+# The watch app names its iPhone app too; without this a fork's watch app would pair with net.jdbb.blyg.
+sed -i '' "s/\"INFOPLIST_KEY_WKCompanionAppBundleIdentifier\": \"$OLD_BUNDLE\"/\"INFOPLIST_KEY_WKCompanionAppBundleIdentifier\": \"$BUNDLE\"/" Blyg.xcodeproj/project.xcproj
 sed -i '' "s#<key>teamID</key><string>$OLD_TEAM</string>#<key>teamID</key><string>$TEAM</string>#" scripts/ExportOptions.plist
 sed -i '' "s/BUNDLE=$OLD_BUNDLE /BUNDLE=$BUNDLE /" scripts/phone.sh
 

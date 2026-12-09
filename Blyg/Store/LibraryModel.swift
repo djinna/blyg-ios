@@ -33,6 +33,7 @@ final class LibraryModel {
     private let store: (any LibraryPersisting)?
     private let fetcher: any Fetching
     private let tokens: any TokenStore
+    var tokenStore: any TokenStore { tokens }
     private let transport: any HTTPTransport
     private let buildTimeline: @Sendable (Library) -> [TimelineEntry]
     /// While several blygs are being refreshed at once, the least time between one timeline rebuild finishing
@@ -42,6 +43,8 @@ final class LibraryModel {
     /// to another process, and views ask on every redraw: once per blyg during a refresh. Only this model
     /// saves or removes tokens (the Share extension just reads them), so it can't go stale while the app runs.
     private var tokenHolders: Set<URL> = []
+    /// Called after a token is saved or removed, so the Apple Watch app hears which blygs it can post to.
+    @ObservationIgnored var onConnectionsChanged: (@MainActor () -> Void)?
     /// Blogrolls being followed (`followBlogroll`), and the blygs unfollowed meanwhile, which they skip.
     @ObservationIgnored private var blogrollsUnderWay = 0
     @ObservationIgnored private var unfollowedDuringBlogroll: Set<URL> = []
@@ -196,6 +199,7 @@ final class LibraryModel {
     func remove(_ origin: URL) {
         tokens.remove(for: origin)
         tokenHolders.remove(origin)
+        onConnectionsChanged?()
         library.blygs.removeAll { $0.origin == origin }
         // A Studio's list may be asking after this very blyg right now: its answer mustn't follow it again.
         // (Or it may be further down a list being worked through, its turn still to come.)
@@ -668,6 +672,7 @@ final class LibraryModel {
             throw .other("Couldn't save the token to the Keychain.")
         }
         tokenHolders.insert(origin)
+        onConnectionsChanged?()
         library.blygs[index].postingAPI = advertised
         save()
     }
@@ -675,6 +680,7 @@ final class LibraryModel {
     func disconnect(_ origin: URL) {
         tokens.remove(for: origin)
         tokenHolders.remove(origin)
+        onConnectionsChanged?()
         guard let index = library.blygs.firstIndex(where: { $0.origin == origin }) else { return }
         library.blygs[index].postingAPI = nil
         library.blygs[index].studioFollows = nil
