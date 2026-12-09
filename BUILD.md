@@ -14,6 +14,11 @@
 - **A card for a withdrawn post,** named by `[[id]]` on a blyg you follow, linked `f/{id}/` too. It now reads the withdrawn post's data for its page, so a withdrawn thread's card opens `t/{id}/`.
 - Found while fixing build 14's "Replying to". Verified on Xcode 27.2 with an iOS 27.2 simulator; not yet tried on a phone.
 
+### Unreleased: several photos in one post
+- The composer and the share sheet take up to 4 photos, each with a preview, its own description and Remove, posted in the order picked. Progress reads "Uploading photo 2 of 3". A failure after the draft exists keeps the draft-saved message.
+- Studio 0.65.0 on the sandbox (2026-12-09, Studio's SDK and its `/api/media`): 25 uploads attached to one draft, each answering the next revision, and a file over 5 MB answers 413 `too-large`. Studio sets no count per post, so 4 is the app's own cap (`PostLimits.maxPhotos`, Jenna's default).
+- Feed rows still show the first picture. Tried on the simulator only, with generated pictures (`-seedPhotos`, DEBUG); the system picker wasn't driven.
+
 ### v0.1, build 14: three link fixes (2026-12-01; uploaded 2026-12-09)
 - **Edit in Studio** opens the post's own editor (`{blyg}/studio/edit/{id}`), not Studio's home. Safari has to be signed in to Studio: signed out, Studio asks for the password and then shows its home, not the post (read in Studio's `spa.ts`: its sign-in returns only to its own authorization pages).
 - **"Replying to"** opens the answered post's page. It opened `items/{id}.json`, raw data, when the replying Studio didn't hold that post. A post on a blyg you follow opens in the app.

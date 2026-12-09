@@ -24,6 +24,10 @@ final class FakeTransport: HTTPTransport, @unchecked Sendable {
 
     func set(_ key: String, _ answer: (Int, String)) { lock.withLock { answers[key] = answer } }
 
+    /// The next answers for `key`, one per request in order; once used up, the table's answer for it applies.
+    func queue(_ key: String, _ next: [(Int, String)]) { lock.withLock { queued[key] = next } }
+    private var queued: [String: [(Int, String)]] = [:]
+
     var keys: [String] { lock.withLock { sent.map { "\($0.httpMethod ?? "") \($0.url!.absoluteString)" } } }
 
     func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
@@ -35,7 +39,14 @@ final class FakeTransport: HTTPTransport, @unchecked Sendable {
             return gates[key]
         }
         await gate?.wait()
-        let answer = lock.withLock { answers[key] } // as it is once the wait is over
+        let answer = lock.withLock { () -> (Int, String)? in // as it is once the wait is over
+            if var next = queued[key], !next.isEmpty {
+                let first = next.removeFirst()
+                queued[key] = next
+                return first
+            }
+            return answers[key]
+        }
         let (status, body) = answer ?? (404, #"{"code":"not-found","message":"not found"}"#)
         return (Data(body.utf8), HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil, headerFields: nil)!)
     }
@@ -66,6 +77,11 @@ enum SandboxResponses {
 
 private func body(_ request: URLRequest) -> [String: Any] {
     (try? JSONSerialization.jsonObject(with: request.httpBody ?? Data())) as? [String: Any] ?? [:]
+}
+
+actor StepLog {
+    private(set) var labels: [String] = []
+    func add(_ step: PostStep) { labels.append(step.label) }
 }
 
 @Suite("Studio API requests")
@@ -237,12 +253,66 @@ struct PosterTests {
     @Test func aPhotoIsUploadedAddedToTheTextThenPublished() async throws {
         let transport = SandboxResponses.happyPath()
         let photo = MediaUpload(data: Data([1, 2, 3]), filename: "photo.jpg", mimeType: "image/jpeg", alt: "a dot")
-        _ = try await poster(transport).post(PostDraft(text: "Hello", photo: photo))
+        _ = try await poster(transport).post(PostDraft(text: "Hello", photos: [photo]))
         #expect(transport.keys.map { $0.split(separator: " ")[0] } == ["POST", "POST", "PATCH", "POST"])
         let patch = body(transport.sent[2])
         #expect(patch["expectedRevision"] as? Int == 2) // from the upload's response
         #expect((patch["contentMd"] as? String)?.hasSuffix("\n\n![a dot](media/r1zx2ewh/c414cd0e204de974f73753c7e28d7638e7b3691bb8b1a2bab6b25bb7fed7ce77.png)") == true)
         #expect(body(transport.sent[3])["expectedRevision"] as? Int == 3) // from the update's response
+    }
+
+    /// Studio 0.65.0 on the sandbox, 2026-12-09: three uploads to one draft, each answering the revision the next must send.
+    static let threeUploads: [(Int, String)] = [
+        (201, #"{"id":"vnr2y62p","url":"https://blyg-sandbox.exe.xyz/media/vnr2y62p/3491234e0aa7d7c4302c1b39d01d29ad99b3f433e9486a215de5c561b5dc7163.png","mime":"image/png","revision":2}"#),
+        (201, #"{"id":"47c5z72j","url":"https://blyg-sandbox.exe.xyz/media/47c5z72j/1737b5a544beaf1e7c7b91fa170f9b595a6520deb4a6a5723dd1922e1333f93e.png","mime":"image/png","revision":3}"#),
+        (201, #"{"id":"e6tev9bt","url":"https://blyg-sandbox.exe.xyz/media/e6tev9bt/f15dd0e995a2c561277f4f2d3e24571f3c7bfa7a83cf5c7ae41914d7a978d54c.png","mime":"image/png","revision":4}"#),
+    ]
+    static let tooLarge = #"{"code":"too-large","message":"file exceeds 5 MB"}"#
+
+    private func dots(_ count: Int) -> [MediaUpload] {
+        (1...count).map { MediaUpload(data: Data([UInt8($0)]), filename: "photo.jpg", mimeType: "image/jpeg", alt: "dot \($0)") }
+    }
+
+    private func sentText(_ request: URLRequest) -> String { String(decoding: request.httpBody ?? Data(), as: UTF8.self) }
+
+    @Test func severalPhotosAreUploadedInOrderEachWithTheRevisionTheLastReturned() async throws {
+        let transport = SandboxResponses.happyPath()
+        transport.queue("POST https://blyg-sandbox.exe.xyz/api/media", Self.threeUploads)
+        _ = try await poster(transport).post(PostDraft(text: "Hello", photos: dots(3)))
+        #expect(transport.keys.map { $0.split(separator: " ")[0] } == ["POST", "POST", "POST", "POST", "PATCH", "POST"])
+        for (index, revision) in [1, 2, 3].enumerated() {
+            let upload = sentText(transport.sent[1 + index])
+            #expect(upload.contains("name=\"expectedRevision\"\r\n\r\n\(revision)\r\n"))
+            #expect(upload.contains("name=\"alt\"\r\n\r\ndot \(index + 1)\r\n"))
+        }
+        let patch = body(transport.sent[4])
+        #expect(patch["expectedRevision"] as? Int == 4)
+        let lines = try #require(patch["contentMd"] as? String).components(separatedBy: "\n\n").suffix(3)
+        #expect(Array(lines) == [
+            "![dot 1](media/vnr2y62p/3491234e0aa7d7c4302c1b39d01d29ad99b3f433e9486a215de5c561b5dc7163.png)",
+            "![dot 2](media/47c5z72j/1737b5a544beaf1e7c7b91fa170f9b595a6520deb4a6a5723dd1922e1333f93e.png)",
+            "![dot 3](media/e6tev9bt/f15dd0e995a2c561277f4f2d3e24571f3c7bfa7a83cf5c7ae41914d7a978d54c.png)",
+        ])
+    }
+
+    @Test func progressNamesEachPhotoOfTheTotal() async throws {
+        let transport = SandboxResponses.happyPath()
+        transport.queue("POST https://blyg-sandbox.exe.xyz/api/media", Self.threeUploads)
+        let steps = StepLog()
+        _ = try await poster(transport).post(PostDraft(text: "Hello", photos: dots(3))) { await steps.add($0) }
+        #expect(await steps.labels == ["Sending…", "Uploading photo 1 of 3", "Uploading photo 2 of 3", "Uploading photo 3 of 3", "Publishing…"])
+        #expect(PostStep.uploadingPhoto(number: 1, total: 1).label == "Uploading photo…")
+    }
+
+    @Test func aPhotoStudioRefusesAfterTheDraftExistsKeepsTheDraftSavedMessage() async {
+        let transport = SandboxResponses.happyPath()
+        transport.queue("POST https://blyg-sandbox.exe.xyz/api/media", [Self.threeUploads[0], (413, Self.tooLarge)])
+        let failure = StudioError(status: 413, code: "too-large", message: "file exceeds 5 MB")
+        await #expect(throws: PostFailure.draftSaved(id: SandboxResponses.id, failure)) {
+            _ = try await poster(transport).post(PostDraft(text: "Hello", photos: dots(3)))
+        }
+        #expect(transport.keys.map { $0.split(separator: " ")[0] } == ["POST", "POST", "POST"]) // nothing after the refusal
+        #expect(Poster.describe(.draftSaved(id: SandboxResponses.id, failure), blygTitle: "Sandbox").hasSuffix("A draft was saved in Studio; you can finish it there."))
     }
 
     @Test func aFailureAfterCreatingLeavesADraft() async {

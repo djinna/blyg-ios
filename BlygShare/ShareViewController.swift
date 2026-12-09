@@ -25,9 +25,7 @@ final class ShareModel {
     var text = ""
     var link = ""
     var linkTitle = ""
-    var photo: MediaUpload?
-    var photoPreview: UIImage?
-    var alt = ""
+    var photos: [PickedPhoto] = []
     var step: PostStep?
     var error: String?
     var loading = true
@@ -48,9 +46,7 @@ final class ShareModel {
     }
 
     var draft: PostDraft {
-        var draft = PostDraft(text: text, link: linkURL, linkTitle: linkTitle, photo: photo)
-        draft.photo?.alt = alt
-        return draft
+        PostDraft(text: text, link: linkURL, linkTitle: linkTitle, photos: photos.map(\.upload))
     }
 
     /// Reads what was shared: a page (URL plus title), text, or a photo.
@@ -72,7 +68,7 @@ final class ShareModel {
                     } else {
                         text = string
                     }
-                } else if photo == nil, provider.hasItemConformingToTypeIdentifier(UTType.image.identifier) {
+                } else if photos.count < PostLimits.maxPhotos, provider.hasItemConformingToTypeIdentifier(UTType.image.identifier) {
                     await loadImage(provider)
                 }
             }
@@ -85,12 +81,11 @@ final class ShareModel {
         if let url = item as? URL { data = try? Data(contentsOf: url) }
         else if let image = item as? UIImage { data = image.jpegData(compressionQuality: 0.9) }
         else if let raw = item as? Data { data = raw }
-        guard let data, let upload = try? PhotoPrep.upload(from: data, alt: "") else {
+        guard let data, let photo = try? PickedPhoto(data: data) else {
             error = "Couldn't read that photo."
             return
         }
-        photo = upload
-        photoPreview = UIImage(data: upload.data)
+        photos.append(photo)
     }
 
     func post() {
@@ -146,8 +141,11 @@ struct ShareView: View {
                 }
                 if !model.connections.isEmpty {
                     ToolbarItem(placement: .confirmationAction) {
-                        if model.step != nil {
-                            ProgressView()
+                        if let step = model.step {
+                            HStack(spacing: 6) {
+                                ProgressView()
+                                Text(step.label).font(.footnote)
+                            }
                         } else {
                             Button("Post") { model.post() }
                                 .disabled(model.loading || model.draft.isEmpty || model.target == nil
@@ -194,11 +192,12 @@ struct ShareView: View {
                         .font(.footnote).foregroundStyle(.orange)
                 }
             }
-            if let preview = model.photoPreview {
-                Section("Photo") {
-                    Image(uiImage: preview).resizable().scaledToFit().frame(maxHeight: 200)
+            ForEach($model.photos) { $photo in
+                Section(model.photos.count > 1 ? "Photo \((model.photos.firstIndex { $0.id == photo.id } ?? 0) + 1)" : "Photo") {
+                    photo.preview.resizable().scaledToFit().frame(maxHeight: 200)
                         .accessibilityHidden(true)
-                    TextField("Describe the photo for people who can't see it", text: $model.alt, axis: .vertical)
+                    TextField("Describe the photo for people who can't see it", text: $photo.upload.alt, axis: .vertical)
+                    Button("Remove photo", role: .destructive) { model.photos.removeAll { $0.id == photo.id } }
                 }
             }
             if let error = model.error {

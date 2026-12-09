@@ -86,16 +86,17 @@ struct QuotingTests {
         #expect(body(transport.sent[2])["expectedRevision"] as? Int == 3)
     }
 
-    @Test func thePhotoStaysWithYourWordsBelowTheQuote() async throws {
+    @Test func thePhotosStayWithYourWordsBelowTheQuote() async throws {
         let transport = QuoteResponses.transport()
         let photo = MediaUpload(data: Data([1, 2, 3]), filename: "photo.jpg", mimeType: "image/jpeg", alt: "a dot")
         let quote = ReplyQuote(subscriptionId: "sub1", passage: "words", wordsAbove: false)
-        _ = try await poster(transport).post(PostDraft(text: "Mine.", photo: photo), replyTo: reply, quote: quote)
-        #expect(transport.keys.map { $0.split(separator: " ")[0] } == ["POST", "POST", "PATCH", "POST"]) // one update, after the upload
-        let patch = body(transport.sent[2])
+        _ = try await poster(transport).post(PostDraft(text: "Mine.", photos: [photo, MediaUpload(data: Data([4]), filename: "photo.jpg", mimeType: "image/jpeg", alt: "a second dot")]), replyTo: reply, quote: quote)
+        #expect(transport.keys.map { $0.split(separator: " ")[0] } == ["POST", "POST", "POST", "PATCH", "POST"]) // one update, after both uploads
+        let patch = body(transport.sent[3])
         #expect(patch["expectedRevision"] as? Int == 2) // the upload's revision
         let markdown = try #require(patch["contentMd"] as? String)
         #expect(markdown.hasPrefix(QuoteResponses.block + "Mine.\n\n![a dot](media/r1zx2ewh/"))
+        #expect(markdown.contains(")\n\n![a second dot](media/r1zx2ewh/")) // the second photo follows the first, on the same side
     }
 
     @Test func aPassageStudioCantFindPostsNothing() async {

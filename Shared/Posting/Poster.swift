@@ -5,15 +5,33 @@ nonisolated struct PostDraft: Sendable, Equatable {
     var text: String = ""
     var link: URL?
     var linkTitle: String = ""
-    var photo: MediaUpload?
+    /// In the order picked; each becomes one image line, in that order.
+    var photos: [MediaUpload] = []
 
     var isEmpty: Bool {
-        text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && link == nil && photo == nil
+        text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && link == nil && photos.isEmpty
     }
 }
 
+nonisolated enum PostLimits {
+    /// Most photos in one post. Studio's own limit is 5 MB a file and no count (tried on 0.65.0 with 25 uploads to one
+    /// draft), so this is the app's choice and the lower of the two.
+    static let maxPhotos = 4
+}
+
 nonisolated enum PostStep: Sendable, Equatable {
-    case creating, uploadingPhoto, publishing
+    case creating
+    /// `number` of `total`, counting from 1.
+    case uploadingPhoto(number: Int, total: Int)
+    case publishing
+
+    var label: String {
+        switch self {
+        case .creating: "Sending…"
+        case .uploadingPhoto(let number, let total): total > 1 ? "Uploading photo \(number) of \(total)" : "Uploading photo…"
+        case .publishing: "Publishing…"
+        }
+    }
 }
 
 nonisolated enum PostFailure: Error, Equatable {
@@ -70,7 +88,7 @@ nonisolated enum PostMarkdown {
     }
 }
 
-/// Publishes a draft through Studio's owner API: create, attach the photo, put it in the text, publish.
+/// Publishes a draft through Studio's owner API: create, attach each photo in order, put them in the text, publish.
 /// Each step sends the revision the previous one returned, so a concurrent edit in Studio is a conflict, not a lost update.
 nonisolated struct Poster: Sendable {
     let client: StudioClient
@@ -82,7 +100,7 @@ nonisolated struct Poster: Sendable {
     }
 
     /// With a `quote` (only with `replyTo`), Studio makes the draft and writes the quote; the author's words,
-    /// link and photo then go above or below it in one update, before publishing.
+    /// link and photos then go above or below it in one update, before publishing.
     func post(_ draft: PostDraft, replyTo: ReplyTarget? = nil, quote: ReplyQuote? = nil,
               step: @Sendable (PostStep) async -> Void = { _ in }) async throws(PostFailure) -> Result {
         await step(.creating)
@@ -104,22 +122,22 @@ nonisolated struct Poster: Sendable {
 
         var revision = created.revision
         do {
-            var image: String?
-            if let photo = draft.photo {
-                await step(.uploadingPhoto)
+            var images: [String] = []
+            for (index, photo) in draft.photos.enumerated() {
+                await step(.uploadingPhoto(number: index + 1, total: draft.photos.count))
                 let media = try await client.uploadMedia(photo, itemId: created.id, expectedRevision: revision)
                 revision = media.revision ?? revision
-                image = PostMarkdown.image(alt: photo.alt, mediaURL: media.url, origin: origin)
+                images.append(PostMarkdown.image(alt: photo.alt, mediaURL: media.url, origin: origin))
             }
             if let quote {
-                // The photo stays with the author's words, on their side of the quote.
-                let own = [PostMarkdown.compose(draft), image].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "\n\n")
+                // The photos stay with the author's words, on their side of the quote.
+                let own = ([PostMarkdown.compose(draft)] + images).filter { !$0.isEmpty }.joined(separator: "\n\n")
                 let markdown = QuoteBody.join(own: own, quoteBlock: created.contentMd, wordsAbove: quote.wordsAbove)
                 revision = try await client.updateItem(id: created.id, contentMd: markdown, expectedRevision: revision).revision
-            } else if let image {
+            } else if !images.isEmpty {
                 var markdown = created.contentMd
                 if !markdown.isEmpty { markdown += "\n\n" }
-                markdown += image
+                markdown += images.joined(separator: "\n\n")
                 revision = try await client.updateItem(id: created.id, contentMd: markdown, expectedRevision: revision).revision
             }
             await step(.publishing)
