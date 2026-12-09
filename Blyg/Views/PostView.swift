@@ -9,6 +9,7 @@ struct PostView: View {
     @State private var replying = false
     @State private var linked: [LinkedPost]?
     @State private var replyPage: URL?
+    @State private var quotePages: [LinkedPosts.Candidate: URL] = [:]
 
     /// The post as a reply target: what Reply sends as `stubOf`.
     private var replyTarget: ReplyTarget {
@@ -33,13 +34,9 @@ struct PostView: View {
         if let pageURL, LinkedPosts.samePage(url, pageURL) { openInSafari(url) } else { openURL(url) }
     }
 
-    /// Names a quoted post from what's already saved; nothing is fetched. A blyg you don't follow is named by its host,
-    /// and its post is linked by Studio's page convention, as Studio itself does.
     private func quoteSource(origin: URL, id: String) -> QuoteSources.Source {
-        let blyg = model.blyg(origin)
-        let title = blyg?.title ?? origin.host() ?? origin.absoluteString
-        if let document = blyg?.items[id]?.document { return .init(title: title, page: BlygURL.page(for: document, origin: origin)) }
-        return .init(title: title, page: BlygURL.resolve("f/\(id)/", against: origin))
+        model.quoteSource(LinkedPosts.Candidate(origin: origin, id: id, href: nil), in: entry.document, origin: entry.origin,
+                          pages: quotePages)
     }
 
     var body: some View {
@@ -51,6 +48,7 @@ struct PostView: View {
         // A feed entry is never a source of cards (§13.6): its links are the feed's own, not blyg posts.
         .task(id: entry.id) { if !entry.isFeed { linked = await model.linkedPosts(for: entry.document, origin: entry.origin) } }
         .task(id: entry.id) { replyPage = await model.replyPage(for: entry.document) }
+        .task(id: entry.id) { if !entry.isFeed { quotePages = await model.quotePages(for: entry.document, origin: entry.origin) } }
         .accessibilityIdentifier("postWebView")
         .background(theme.page.ignoresSafeArea())
         .sheet(isPresented: $replying) {

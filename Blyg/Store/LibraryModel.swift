@@ -546,19 +546,63 @@ final class LibraryModel {
         return post.link
     }
 
+    // MARK: Quote sources
+
+    /// Where a quote's "From" line goes, as far as this phone can tell without the network: the quoted post's own
+    /// page, from the saved post, an earlier fetch or the quoting post's citation. Nil when only the quoted post's
+    /// data can say. `origin` is the quoting post's.
+    func knownQuotePage(_ quote: LinkedPosts.Candidate, in document: ItemDocument, origin: URL) -> URL? {
+        if let saved = blyg(quote.origin)?.items[quote.id]?.document { return BlygURL.page(for: saved, origin: quote.origin) }
+        return linkedCache[Self.cacheKey(quote)]?.link ?? document.citedPage(ofQuote: quote, origin: origin)
+    }
+
+    /// The page of each post `document` quotes, reading the `blyg.json` and data of those `knownQuotePage` can't
+    /// place (two small JSON files each, as for a quote card). A post that can't be read is left out.
+    func quotePages(for document: ItemDocument, origin: URL) async -> [LinkedPosts.Candidate: URL] {
+        var pages: [LinkedPosts.Candidate: URL] = [:]
+        var missing: [LinkedPosts.Candidate] = []
+        for quote in QuoteSources.quoted(in: document.contentHTML, ownOrigin: origin) {
+            if let known = knownQuotePage(quote, in: document, origin: origin) { pages[quote] = known } else { missing.append(quote) }
+        }
+        guard !missing.isEmpty else { return pages }
+        let loader = LinkedPostLoader(fetcher: fetcher)
+        let fetched = await withTaskGroup(of: (LinkedPosts.Candidate, LinkedPost?).self) { group in
+            for quote in missing { group.addTask { (quote, await loader.load(quote)) } }
+            var out: [(LinkedPosts.Candidate, LinkedPost?)] = []
+            for await result in group { out.append(result) }
+            return out
+        }
+        for case let (quote, post?) in fetched {
+            linkedCache[Self.cacheKey(quote)] = post
+            pages[quote] = post.link
+        }
+        return pages
+    }
+
+    /// The line under a quote: the quoted blyg's title when it's followed, else its host, linking the quoted post's
+    /// page from `pages` or `knownQuotePage`, else the blyg's front page. A post's address is never guessed from its
+    /// id: a thread's differs from a fragment's, and only the post says which it is.
+    func quoteSource(_ quote: LinkedPosts.Candidate, in document: ItemDocument, origin: URL,
+                     pages: [LinkedPosts.Candidate: URL] = [:]) -> QuoteSources.Source {
+        let title = blyg(quote.origin)?.title ?? quote.origin.host() ?? quote.origin.absoluteString
+        return .init(title: title, page: pages[quote] ?? knownQuotePage(quote, in: document, origin: origin) ?? quote.origin)
+    }
+
     /// `.some(card)` or `.some(nil)` (known not to be a card) when the answer is already here; nil when it needs a fetch.
     private func savedLinkedPost(_ candidate: LinkedPosts.Candidate) -> LinkedPost?? {
         if let cached = linkedCache[Self.cacheKey(candidate)] { return .some(cached) }
         guard let blyg = blyg(candidate.origin), let item = blyg.items[candidate.id] else { return nil }
-        let fallback = candidate.href ?? BlygURL.resolve("f/\(candidate.id)/", against: candidate.origin) ?? candidate.origin
         if item.kind == ItemKind.withdrawn.rawValue {
-            return .some(LinkedPost.from(nil, id: candidate.id, origin: candidate.origin, blygTitle: blyg.title, fallbackLink: fallback))
+            // A withdrawn post's page is named only in its document, which isn't kept (§13.4): a link names it, or a fetch.
+            guard let href = candidate.href else { return nil }
+            return .some(LinkedPost.from(nil, id: candidate.id, origin: candidate.origin, blygTitle: blyg.title, fallbackLink: href))
         }
         guard item.isShowable, let document = item.document else { return nil }
         if let href = candidate.href {
             guard let page = BlygURL.page(for: document, origin: candidate.origin), LinkedPosts.samePage(page, href) else { return .some(nil) }
         }
-        return .some(LinkedPost.from(document, id: candidate.id, origin: candidate.origin, blygTitle: blyg.title, fallbackLink: fallback))
+        return .some(LinkedPost.from(document, id: candidate.id, origin: candidate.origin, blygTitle: blyg.title,
+                                     fallbackLink: candidate.href ?? candidate.origin))
     }
 
     private static func cacheKey(_ candidate: LinkedPosts.Candidate) -> String {
