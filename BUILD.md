@@ -15,7 +15,7 @@
 - Found while fixing build 14's "Replying to". Verified on Xcode 27.2 with an iOS 27.2 simulator; not yet tried on a phone.
 
 ### Unreleased: several photos in one post
-- The composer and the share sheet take up to 4 photos, each with a preview, its own description and Remove, posted in the order picked. Progress reads "Uploading photo 2 of 3". A failure after the draft exists keeps the draft-saved message.
+- The composer and the share sheet take up to 4 photos, each with a preview, its own description and Remove, posted in the order picked. Progress reads "Uploading photo 2 of 3". A failure before publishing, after the draft exists, keeps the draft-saved message; a publish that timed out or got no answer is reported as unconfirmed, since the post may already be public.
 - Studio 0.65.0 on the sandbox (2026-12-09, Studio's SDK and its `/api/media`): 25 uploads attached to one draft, each answering the next revision, and a file over 5 MB answers 413 `too-large`. No per-post count limit was seen, so 4 is the approved cap (`PostLimits.maxPhotos`, Jenna's default), and the tested capacity is at least four. The share extension's activation rule (`BlygShare/Info.plist`) says four too, because iOS reads it before the extension loads.
 - The probe signed in to the sandbox as its owner from the VM, and created, uploaded to and deleted one draft there. No approval for that access was recorded first; I made no further shared-sandbox checks.
 - Feed rows still show the first picture. Tried on the simulator only, with generated pictures (`-seedPhotos`, DEBUG); the system picker and share sheet weren't driven.

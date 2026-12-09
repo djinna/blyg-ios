@@ -256,6 +256,7 @@ struct PosterTests {
         let transport = SandboxResponses.happyPath()
         let photo = MediaUpload(data: Data([1, 2, 3]), filename: "photo.jpg", mimeType: "image/jpeg", alt: "a dot")
         _ = try await poster(transport).post(PostDraft(text: "Hello", photos: [photo]))
+        try #require(transport.sent.count == 4)
         #expect(transport.keys.map { $0.split(separator: " ")[0] } == ["POST", "POST", "PATCH", "POST"])
         let patch = body(transport.sent[2])
         #expect(patch["expectedRevision"] as? Int == 2) // from the upload's response
@@ -331,6 +332,19 @@ struct PosterTests {
             guard case .draftSaved(let id, _) = error else { Issue.record("wrong failure \(error)"); return }
             #expect(id == SandboxResponses.id)
             #expect(Poster.describe(error, blygTitle: "Sandbox").hasSuffix("A draft was saved in Studio; you can finish it there."))
+        }
+    }
+
+    @Test func aPublishGatewayTimeoutIsUnconfirmedNotADraft() async {
+        let transport = SandboxResponses.happyPath()
+        transport.set("POST https://blyg-sandbox.exe.xyz/api/items/\(SandboxResponses.id)/publish", (504, "<html>Gateway Timeout</html>"))
+        do {
+            _ = try await poster(transport).post(PostDraft(text: "Hello"))
+            Issue.record("expected a failure")
+        } catch {
+            guard case .transport(let message) = error else { Issue.record("wrong failure \(error)"); return }
+            #expect(message.contains("may already be public"))
+            #expect(!Poster.describe(error, blygTitle: "Sandbox").contains("finish it there"))
         }
     }
 

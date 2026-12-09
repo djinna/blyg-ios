@@ -133,6 +133,7 @@ struct ComposerView: View {
                                 .font(theme.apparatus).foregroundStyle(theme.soft)
                         }
                     }
+                    .disabled(step != nil) // what is sent was snapshotted at Post; editing now would only look effective
                     .id("photos")
                     Text("Markdown · line breaks are kept · a blank line starts a paragraph · \(text.unicodeScalars.count) characters")
                         .font(theme.apparatus)

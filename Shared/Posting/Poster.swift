@@ -151,11 +151,16 @@ nonisolated struct Poster: Sendable {
     }
 
     /// A draft exists. Before publishing, any failure leaves it unpublished, so the recovery hint holds for a
-    /// transport error too. A publish whose answer was lost may have gone through, so that stays a plain connection error.
+    /// transport error too. A publish whose answer was lost or came back as a gateway timeout may have gone through,
+    /// so that is reported as unconfirmed, never as a saved draft.
     private static func failure(_ error: Error, draftId: String?, publishing: Bool = false) -> PostFailure {
         guard let studio = error as? StudioError else {
             if let draftId, !publishing { return .draftSaved(id: draftId, StudioError(status: 0, code: "transport", message: "Couldn't reach the blyg: \(error.localizedDescription).")) }
             return .transport(error.localizedDescription)
+        }
+        // A gateway that gave up on the publish request doesn't say whether Studio finished it.
+        if publishing, [502, 503, 504].contains(studio.status) {
+            return .transport("the answer to publishing was \(studio.status), so the post may already be public. Check before posting again.")
         }
         if let draftId { return .draftSaved(id: draftId, studio) }
         return .notPosted(studio)
