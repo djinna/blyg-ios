@@ -1,8 +1,8 @@
 import XCTest
 
 /// Several photos in the composer, with generated pictures standing in for the system picker (`-seedPhotos`, DEBUG):
-/// the simulator's photo library can't be filled from here. Source: the captain's brief, up to four photos, each with
-/// its own description and Remove.
+/// the simulator's photo library can't be filled by script. This checks the composer's cap, descriptions and Remove
+/// against fixture answers; it does not exercise the real picker or a real publish.
 final class PhotoUITests: XCTestCase {
     override func setUpWithError() throws { continueAfterFailure = false }
 
