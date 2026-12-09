@@ -155,16 +155,19 @@ nonisolated struct Poster: Sendable {
     /// so that is reported as unconfirmed, never as a saved draft.
     private static func failure(_ error: Error, draftId: String?, publishing: Bool = false) -> PostFailure {
         guard let studio = error as? StudioError else {
+            if publishing { return .transport(Self.unconfirmed("the connection failed or the answer couldn't be read")) }
             if let draftId, !publishing { return .draftSaved(id: draftId, StudioError(status: 0, code: "transport", message: "Couldn't reach the blyg: \(error.localizedDescription).")) }
             return .transport(error.localizedDescription)
         }
         // A gateway that gave up on the publish request doesn't say whether Studio finished it.
         if publishing, [502, 503, 504].contains(studio.status) {
-            return .transport("the answer to publishing was \(studio.status), so the post may already be public. Check before posting again.")
+            return .transport(Self.unconfirmed("the answer to publishing was \(studio.status)"))
         }
         if let draftId { return .draftSaved(id: draftId, studio) }
         return .notPosted(studio)
     }
+
+    private static func unconfirmed(_ why: String) -> String { "\(why), so the post may already be public. Check before posting again." }
 
     /// Words for the person posting. 401 and 403 mean the token, not the post.
     static func describe(_ failure: PostFailure, blygTitle: String) -> String {

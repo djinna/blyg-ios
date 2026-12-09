@@ -348,6 +348,22 @@ struct PosterTests {
         }
     }
 
+    @Test func aPublishWhoseAnswerIsLostOrUnreadableIsUnconfirmedNotADraft() async {
+        let publish = "POST https://blyg-sandbox.exe.xyz/api/items/\(SandboxResponses.id)/publish"
+        for answer in [(-1, ""), (200, "not json")] {
+            let transport = SandboxResponses.happyPath()
+            transport.queue(publish, [answer])
+            do {
+                _ = try await poster(transport).post(PostDraft(text: "Hello"))
+                Issue.record("expected a failure")
+            } catch {
+                guard case .transport(let message) = error else { Issue.record("wrong failure \(error) for \(answer.0)"); continue }
+                #expect(message.contains("may already be public"))
+                #expect(!Poster.describe(error, blygTitle: "Sandbox").contains("finish it there"))
+            }
+        }
+    }
+
     @Test func aFailureAfterCreatingLeavesADraft() async {
         let conflict = FakeTransport([
             "POST https://blyg-sandbox.exe.xyz/api/items": (201, SandboxResponses.created),
