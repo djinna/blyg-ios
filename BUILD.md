@@ -4,6 +4,11 @@
 
 ## Versions
 
+### Not uploaded yet: Apple Watch app (2026-12-09)
+- **Post from your wrist:** New post (speak, scribble or type), check the words and blyg, Post. Text only, no reading. A complication opens New post, and "Post to Blyglet" works in Siri, Shortcuts and the Action button.
+- **Needs the iPhone nearby** with Blyglet connected to a blyg; the watch holds no token (decision below).
+- Verified on simulators only so far; the on-wrist check (including Siri, and a post with Blyglet swiped away) is still to do.
+
 ### v0.1, build 15 (not uploaded yet): quotes link to the quoted post (2026-12-09)
 - **The "From" line under a quote** opens the quoted post's page. For a post this phone doesn't hold it guessed `f/{id}/`, which is nothing for a thread: Studio serves a thread at `t/{id}/`, and on the sandbox blyg a thread's `f/` address returns 404. It now takes the page the quoting post cites, else reads it from the quoted post's own data when the post opens, else links the blyg's front page (decision below).
 - **A card for a withdrawn post,** named by `[[id]]` on a blyg you follow, linked `f/{id}/` too. It now reads the withdrawn post's data for its page, so a withdrawn thread's card opens `t/{id}/`.
@@ -113,6 +118,13 @@
 - v0.2: OAuth sign-in, edits with revision conflicts, threads and reply stubs, transclusion previews.
 
 ## Decisions
+
+- **The Apple Watch app only posts (2026-12-09).** Jenna's ask: "No reading, just quick posts". Plan agreed on a card:
+  - Route A: the watch holds no token. It sends `{draft id, origin, text}` to the iPhone over WatchConnectivity and the iPhone posts with its Keychain token, so the privacy page's "tied to this phone" still holds. The iPhone sends the watch origins and titles as application context. Cost: the phone must be nearby.
+  - Targets: `BlygWatch` (`net.jdbb.blyg.watchkitapp`, watchOS 11, embedded at `Blyg.app/Watch`) and `BlygWatchWidget` (complication). Every target keeps the same `CURRENT_PROJECT_VERSION` and `MARKETING_VERSION`.
+  - Check, then Post (a mistaken dictation is public once sent); text only; the blyg is always named; nothing is queued, a failed draft stays with Try again; one post per draft id.
+  - "Post to Blyglet" (Siri, Shortcuts, Action button) is an App Intent in the watch app. Whether a spoken post reaches a phone with Blyglet swiped away is proved only on a real watch; if not, Siri fills in the check screen.
+  - `Shared/` compiles for watchOS minus `PhotoPrep.swift`. Project-file keys found by `xcodebuild -convert-project`: the embed phase uses `relative-path`, and a wrong key is ignored silently.
 
 - **"Replying to" never guesses a page (2026-12-01).** Studio cites the answered post's data document when it doesn't hold the post (its decision #85), so a cited `.json` address isn't linked.
   - The page is, in order: the saved post's; one fetched earlier this session; the cited page; else the one the post itself names, read from its blyg (`blyg.json` and the item) when the reply is opened, with the checks quote cards use.

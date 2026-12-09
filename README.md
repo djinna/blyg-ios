@@ -1,6 +1,6 @@
 # Blyglet
 
-A little iPhone app for [Blygger](https://blygger.org): post to your blyg from your phone, including from the Share sheet, and read the blygs you follow, and plain RSS and Atom feeds too.
+A little iPhone and Apple Watch app for [Blygger](https://blygger.org): post to your blyg from your phone, including from the Share sheet and, on an Apple Watch, with a few spoken or typed words ("Post to Blyglet" in Siri, Shortcuts or the Action button), and read the blygs you follow, and plain RSS and Atom feeds too.
 
 Blyglet was called Blyg until 2026-11-22. The app's name is Blyglet, but the repo, bundle ID, Xcode targets, scheme and folders still say Blyg, on purpose: renaming them would break links and installs and gain nothing. See the naming decision in `BUILD.md`.
 
