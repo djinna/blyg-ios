@@ -12,7 +12,13 @@ struct PhotoSizePicker: View {
     var body: some View {
         Group {
             if typeSize.isAccessibilitySize {
-                picker.pickerStyle(.menu)
+                // A Picker's own menu style insets its label from the leading edge, unlike everything around it.
+                Menu {
+                    ForEach(PhotoSize.allCases, id: \.self) { option in Button(option.label) { size = option } }
+                } label: {
+                    HStack { Text(size.label); Image(systemName: "chevron.up.chevron.down") }
+                }
+                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
             } else {
                 picker.pickerStyle(.segmented)
             }
