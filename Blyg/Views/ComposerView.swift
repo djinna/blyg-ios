@@ -385,7 +385,8 @@ struct ComposerView: View {
     /// One photo with its preview, its description and Remove.
     @ViewBuilder private func photoRow(_ photo: Binding<PickedPhoto>) -> some View {
         VStack(alignment: .leading, spacing: 4) {
-            photo.wrappedValue.preview.resizable().scaledToFit().frame(maxHeight: 220)
+            photo.wrappedValue.preview.resizable().scaledToFit()
+                .frame(maxWidth: .infinity, maxHeight: 220, alignment: .leading)
                 .clipShape(.rect(cornerRadius: 2))
                 .accessibilityHidden(true)
             TextField("Describe the photo for people who can't see it", text: photo.upload.alt, axis: .vertical)

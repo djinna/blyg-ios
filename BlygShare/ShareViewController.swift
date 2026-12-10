@@ -201,7 +201,8 @@ struct ShareView: View {
             }
             ForEach($model.photos) { $photo in
                 Section(model.photos.count > 1 ? "Photo \((model.photos.firstIndex { $0.id == photo.id } ?? 0) + 1)" : "Photo") {
-                    photo.preview.resizable().scaledToFit().frame(maxHeight: 200)
+                    photo.preview.resizable().scaledToFit()
+                        .frame(maxWidth: .infinity, maxHeight: 200, alignment: .leading)
                         .accessibilityHidden(true)
                     TextField("Describe the photo for people who can't see it", text: $photo.upload.alt, axis: .vertical)
                     let id = photo.id
