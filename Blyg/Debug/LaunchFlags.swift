@@ -28,6 +28,8 @@ nonisolated enum LaunchFlags {
     static let openReply = "-openReply"
     /// `-quotePassage <words>`, with -openReply: the reply quotes these words from the post.
     static let quotePassage = "-quotePassage"
+    /// `-seedPhotos <n>` (DEBUG), with the composer open: it starts with n generated photos, since simctl can't use the picker.
+    static let seedPhotos = "-seedPhotos"
     /// Open the composer at launch.
     static let openComposer = "-openComposer"
     /// Open the seeded blyg's list of all its posts at launch.

@@ -5,15 +5,33 @@ nonisolated struct PostDraft: Sendable, Equatable {
     var text: String = ""
     var link: URL?
     var linkTitle: String = ""
-    var photo: MediaUpload?
+    /// In the order picked; each becomes one image line, in that order.
+    var photos: [MediaUpload] = []
 
     var isEmpty: Bool {
-        text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && link == nil && photo == nil
+        text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && link == nil && photos.isEmpty
     }
 }
 
+nonisolated enum PostLimits {
+    /// Most photos in one post: the approved cap. Studio 0.65.0 took 25 uploads to one draft and refused a file over
+    /// 5 MB, so at least four fit; no per-post count limit was seen, and the lower of the two is this.
+    static let maxPhotos = 4
+}
+
 nonisolated enum PostStep: Sendable, Equatable {
-    case creating, uploadingPhoto, publishing
+    case creating
+    /// `number` of `total`, counting from 1.
+    case uploadingPhoto(number: Int, total: Int)
+    case publishing
+
+    var label: String {
+        switch self {
+        case .creating: "Sending…"
+        case .uploadingPhoto(let number, let total): total > 1 ? "Uploading photo \(number) of \(total)" : "Uploading photo…"
+        case .publishing: "Publishing…"
+        }
+    }
 }
 
 nonisolated enum PostFailure: Error, Equatable {
@@ -70,7 +88,7 @@ nonisolated enum PostMarkdown {
     }
 }
 
-/// Publishes a draft through Studio's owner API: create, attach the photo, put it in the text, publish.
+/// Publishes a draft through Studio's owner API: create, attach each photo in order, put them in the text, publish.
 /// Each step sends the revision the previous one returned, so a concurrent edit in Studio is a conflict, not a lost update.
 nonisolated struct Poster: Sendable {
     let client: StudioClient
@@ -82,7 +100,7 @@ nonisolated struct Poster: Sendable {
     }
 
     /// With a `quote` (only with `replyTo`), Studio makes the draft and writes the quote; the author's words,
-    /// link and photo then go above or below it in one update, before publishing.
+    /// link and photos then go above or below it in one update, before publishing.
     func post(_ draft: PostDraft, replyTo: ReplyTarget? = nil, quote: ReplyQuote? = nil,
               step: @Sendable (PostStep) async -> Void = { _ in }) async throws(PostFailure) -> Result {
         await step(.creating)
@@ -103,38 +121,53 @@ nonisolated struct Poster: Sendable {
         }
 
         var revision = created.revision
+        var publishing = false
         do {
-            var image: String?
-            if let photo = draft.photo {
-                await step(.uploadingPhoto)
+            var images: [String] = []
+            for (index, photo) in draft.photos.enumerated() {
+                await step(.uploadingPhoto(number: index + 1, total: draft.photos.count))
                 let media = try await client.uploadMedia(photo, itemId: created.id, expectedRevision: revision)
                 revision = media.revision ?? revision
-                image = PostMarkdown.image(alt: photo.alt, mediaURL: media.url, origin: origin)
+                images.append(PostMarkdown.image(alt: photo.alt, mediaURL: media.url, origin: origin))
             }
             if let quote {
-                // The photo stays with the author's words, on their side of the quote.
-                let own = [PostMarkdown.compose(draft), image].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "\n\n")
+                // The photos stay with the author's words, on their side of the quote.
+                let own = ([PostMarkdown.compose(draft)] + images).filter { !$0.isEmpty }.joined(separator: "\n\n")
                 let markdown = QuoteBody.join(own: own, quoteBlock: created.contentMd, wordsAbove: quote.wordsAbove)
                 revision = try await client.updateItem(id: created.id, contentMd: markdown, expectedRevision: revision).revision
-            } else if let image {
+            } else if !images.isEmpty {
                 var markdown = created.contentMd
                 if !markdown.isEmpty { markdown += "\n\n" }
-                markdown += image
+                markdown += images.joined(separator: "\n\n")
                 revision = try await client.updateItem(id: created.id, contentMd: markdown, expectedRevision: revision).revision
             }
             await step(.publishing)
+            publishing = true
             let published = try await client.publishItem(id: created.id, expectedRevision: revision)
             return Result(id: created.id, version: Int(published.version))
         } catch {
-            throw Self.failure(error, draftId: created.id)
+            throw Self.failure(error, draftId: created.id, publishing: publishing)
         }
     }
 
-    private static func failure(_ error: Error, draftId: String?) -> PostFailure {
-        guard let studio = error as? StudioError else { return .transport(error.localizedDescription) }
+    /// A draft exists. Before publishing, any failure leaves it unpublished, so the recovery hint holds for a
+    /// transport error too. A publish whose answer was lost or came back as a gateway timeout may have gone through,
+    /// so that is reported as unconfirmed, never as a saved draft.
+    private static func failure(_ error: Error, draftId: String?, publishing: Bool = false) -> PostFailure {
+        guard let studio = error as? StudioError else {
+            if publishing { return .transport(Self.unconfirmed("the connection failed or the answer couldn't be read")) }
+            if let draftId, !publishing { return .draftSaved(id: draftId, StudioError(status: 0, code: "transport", message: "Couldn't reach the blyg: \(error.localizedDescription).")) }
+            return .transport(error.localizedDescription)
+        }
+        // A gateway that gave up on the publish request doesn't say whether Studio finished it.
+        if publishing, [502, 503, 504].contains(studio.status) {
+            return .transport(Self.unconfirmed("the answer to publishing was \(studio.status)"))
+        }
         if let draftId { return .draftSaved(id: draftId, studio) }
         return .notPosted(studio)
     }
+
+    private static func unconfirmed(_ why: String) -> String { "\(why), so the post may already be public. Check before posting again." }
 
     /// Words for the person posting. 401 and 403 mean the token, not the post.
     static func describe(_ failure: PostFailure, blygTitle: String) -> String {

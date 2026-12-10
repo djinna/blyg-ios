@@ -86,16 +86,28 @@ struct QuotingTests {
         #expect(body(transport.sent[2])["expectedRevision"] as? Int == 3)
     }
 
-    @Test func thePhotoStaysWithYourWordsBelowTheQuote() async throws {
+    @Test func thePhotosStayWithYourWordsBelowTheQuote() async throws {
         let transport = QuoteResponses.transport()
-        let photo = MediaUpload(data: Data([1, 2, 3]), filename: "photo.jpg", mimeType: "image/jpeg", alt: "a dot")
+        // Studio 0.65.0 sandbox answers for two uploads to one draft: distinct media, successive revisions.
+        transport.queue("POST https://blyg-sandbox.exe.xyz/api/media", [
+            (201, #"{"id":"vnr2y62p","url":"https://blyg-sandbox.exe.xyz/media/vnr2y62p/3491234e0aa7d7c4302c1b39d01d29ad99b3f433e9486a215de5c561b5dc7163.png","mime":"image/png","revision":2}"#),
+            (201, #"{"id":"47c5z72j","url":"https://blyg-sandbox.exe.xyz/media/47c5z72j/1737b5a544beaf1e7c7b91fa170f9b595a6520deb4a6a5723dd1922e1333f93e.png","mime":"image/png","revision":3}"#),
+        ])
+        transport.queue("PATCH https://blyg-sandbox.exe.xyz/api/items/\(QuoteResponses.id)",
+                        [(200, QuoteResponses.draft.replacingOccurrences(of: #""revision":1"#, with: #""revision":6"#))])
+        let photos = [MediaUpload(data: Data([1, 2, 3]), filename: "photo.jpg", mimeType: "image/jpeg", alt: "a dot"),
+                      MediaUpload(data: Data([4]), filename: "photo.jpg", mimeType: "image/jpeg", alt: "a second dot")]
         let quote = ReplyQuote(subscriptionId: "sub1", passage: "words", wordsAbove: false)
-        _ = try await poster(transport).post(PostDraft(text: "Mine.", photo: photo), replyTo: reply, quote: quote)
-        #expect(transport.keys.map { $0.split(separator: " ")[0] } == ["POST", "POST", "PATCH", "POST"]) // one update, after the upload
-        let patch = body(transport.sent[2])
-        #expect(patch["expectedRevision"] as? Int == 2) // the upload's revision
+        _ = try await poster(transport).post(PostDraft(text: "Mine.", photos: photos), replyTo: reply, quote: quote)
+        try #require(transport.sent.count == 5)
+        #expect(transport.keys.map { $0.split(separator: " ")[0] } == ["POST", "POST", "POST", "PATCH", "POST"]) // one update, after both uploads
+        let patch = body(transport.sent[3])
+        #expect(patch["expectedRevision"] as? Int == 3) // the second upload's revision
         let markdown = try #require(patch["contentMd"] as? String)
-        #expect(markdown.hasPrefix(QuoteResponses.block + "Mine.\n\n![a dot](media/r1zx2ewh/"))
+        #expect(markdown == QuoteResponses.block + "Mine.\n\n"
+                + "![a dot](media/vnr2y62p/3491234e0aa7d7c4302c1b39d01d29ad99b3f433e9486a215de5c561b5dc7163.png)\n\n"
+                + "![a second dot](media/47c5z72j/1737b5a544beaf1e7c7b91fa170f9b595a6520deb4a6a5723dd1922e1333f93e.png)")
+        #expect(body(transport.sent[4])["expectedRevision"] as? Int == 6) // the update's answer
     }
 
     @Test func aPassageStudioCantFindPostsNothing() async {

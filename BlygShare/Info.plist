@@ -6,7 +6,7 @@
 	<dict>
 		<key>NSExtensionAttributes</key>
 		<dict>
-			<!-- Offered for a web page, a bit of text, or one photo. App Review rejects TRUEPREDICATE. -->
+			<!-- Offered for a web page, a bit of text, or up to four photos (the most one post takes). iOS checks this count before the extension loads, so it must match PostLimits.maxPhotos. App Review rejects TRUEPREDICATE. -->
 			<key>NSExtensionActivationRule</key>
 			<dict>
 				<key>NSExtensionActivationSupportsWebURLWithMaxCount</key>
@@ -16,7 +16,7 @@
 				<key>NSExtensionActivationSupportsText</key>
 				<true/>
 				<key>NSExtensionActivationSupportsImageWithMaxCount</key>
-				<integer>1</integer>
+				<integer>4</integer>
 			</dict>
 		</dict>
 		<key>NSExtensionPointIdentifier</key>

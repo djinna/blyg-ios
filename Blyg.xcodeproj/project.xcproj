@@ -14,7 +14,7 @@
     { "kind": "folder", "path": "Blyg", "target-membership": [ "Blyg" ] },
     { "kind": "folder", "path": "BlygTests", "target-membership": [ "BlygTests" ] },
     { "kind": "folder", "path": "BlygUITests", "target-membership": [ "BlygUITests" ] },
-    { "kind": "folder", "path": "Shared", "target-membership": [ "Blyg", "BlygShare", "BlygWatch" ], "membership-exceptions": [ { "target": "BlygWatch", "exclusions": [ "Posting/PhotoPrep.swift" ] } ] },
+    { "kind": "folder", "path": "Shared", "target-membership": [ "Blyg", "BlygShare", "BlygWatch" ], "membership-exceptions": [ { "target": "BlygWatch", "exclusions": [ "Posting/PhotoPrep.swift", "Posting/PickedPhoto.swift" ] } ] },
     { "kind": "folder", "path": "BlygWatch", "target-membership": [ "BlygWatch" ], "membership-exceptions": [ { "target": "BlygWatch", "exclusions": [ "PrivacyInfo.xcprivacy" ] } ] },
     { "kind": "folder", "path": "BlygWatchWidget", "target-membership": [ "BlygWatchWidget" ], "membership-exceptions": [ { "target": "BlygWatchWidget", "exclusions": [ "Info.plist" ] } ] },
     {

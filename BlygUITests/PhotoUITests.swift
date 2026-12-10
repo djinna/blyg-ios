@@ -1,0 +1,40 @@
+import XCTest
+
+/// Several photos in the composer, with generated pictures standing in for the system picker (`-seedPhotos`, DEBUG):
+/// the simulator's photo library can't be filled by script. This checks the composer's cap, descriptions and Remove
+/// against fixture answers; it does not exercise the real picker or a real publish.
+final class PhotoUITests: XCTestCase {
+    override func setUpWithError() throws { continueAfterFailure = false }
+
+    @MainActor
+    func testFourPhotosFillTheCapRemoveTheSecondThenPost() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["-useFixtures", "-inMemoryLibrary", "-seedBlyg", "sample.example", "-connectToken", "fixture-token",
+                               "-openComposer", "-seedPhotos", "4"]
+        app.launch()
+
+        let remove = app.buttons.matching(identifier: "Remove photo")
+        XCTAssertTrue(remove.firstMatch.waitForExistence(timeout: 15), "the photos show:\n\(app.debugDescription)")
+        XCTAssertEqual(remove.count, 4)
+        XCTAssertFalse(app.buttons["addPhotos"].exists, "no more photos can be added at the cap")
+        XCTAssertTrue(app.staticTexts["Up to 4 photos in a post."].exists)
+
+        let descriptions = app.textFields.matching(NSPredicate(format: "value BEGINSWITH %@", "Sample photo"))
+        XCTAssertEqual(descriptions.count, 4, "each photo has its own description")
+        let shot = XCTAttachment(screenshot: app.screenshot())
+        shot.name = "four-photos"
+        shot.lifetime = .keepAlways
+        add(shot)
+
+        remove.element(boundBy: 1).tap()
+        XCTAssertEqual(remove.count, 3)
+        XCTAssertEqual(descriptions.allElementsBoundByIndex.map { $0.value as? String }, ["Sample photo 1", "Sample photo 3", "Sample photo 4"],
+                       "Remove drops only the second photo; the others keep their order and descriptions")
+        XCTAssertTrue(app.buttons["addPhotos"].waitForExistence(timeout: 5), "below the cap, more can be added")
+
+        let post = app.buttons["postButton"]
+        XCTAssertTrue(post.isEnabled, "photos alone are enough to post")
+        post.tap()
+        XCTAssertTrue(app.buttons["composeButton"].waitForExistence(timeout: 15), "the composer closes after posting")
+    }
+}

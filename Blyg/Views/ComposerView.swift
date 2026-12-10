@@ -12,10 +12,11 @@ struct ComposerView: View {
     @State private var text: String
     @State private var link: String
     @State private var linkTitle: String
-    @State private var photoItem: PhotosPickerItem?
-    @State private var photo: MediaUpload?
-    @State private var photoPreview: Image?
-    @State private var alt = ""
+    /// What the picker hands back; emptied as soon as each pick is read into `photos`.
+    @State private var pickedItems: [PhotosPickerItem] = []
+    /// True while picked photos are being read; Add and Post wait for it, so no photo is missed or reordered.
+    @State private var importing = false
+    @State private var photos: [PickedPhoto] = []
     @State private var step: PostStep?
     @State private var error: String?
     @FocusState private var textFocused: Bool
@@ -50,14 +51,13 @@ struct ComposerView: View {
         return url
     }
     private var draft: PostDraft {
-        var draft = PostDraft(text: text, link: linkURL, linkTitle: linkTitle, photo: photo)
-        draft.photo?.alt = alt
-        return draft
+        PostDraft(text: text, link: linkURL, linkTitle: linkTitle, photos: photos.map(\.upload))
     }
     private var linkIsInvalid: Bool { !link.trimmingCharacters(in: .whitespaces).isEmpty && linkURL == nil }
 
     var body: some View {
         NavigationStack {
+            ScrollViewReader { scroller in
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
                     if let replyTo { replyHeader(replyTo) }
@@ -107,26 +107,34 @@ struct ComposerView: View {
                                 .font(theme.apparatus).foregroundStyle(.orange)
                         }
                     }
-                    section("Photo") {
-                        if let photoPreview {
-                            photoPreview.resizable().scaledToFit().frame(maxHeight: 220)
-                                .clipShape(.rect(cornerRadius: 2))
-                                .accessibilityHidden(true)
-                            TextField("Describe the photo for people who can't see it", text: $alt, axis: .vertical)
-                                .font(theme.prose().italic())
-                                .frame(minHeight: 44)
-                            Button("Remove photo", role: .destructive) { clearPhoto() }
-                                .font(theme.apparatus)
-                                .frame(minHeight: 44)
+                    section(photos.count > 1 ? "Photos" : "Photo") {
+                        ForEach($photos) { $photo in
+                            photoRow($photo)
                         }
-                        let pickLabel = photo == nil ? "Add a photo" : "Choose a different photo"
-                        let pickFont = theme.apparatus
-                        PhotosPicker(selection: $photoItem, matching: .images) {
-                            Label(pickLabel, systemImage: "photo")
-                                .font(pickFont)
-                                .frame(minHeight: 44)
+                        if photos.count < PostLimits.maxPhotos {
+                            let pickLabel = photos.isEmpty ? "Add photos" : "Add more photos"
+                            let pickFont = theme.apparatus
+                            PhotosPicker(selection: $pickedItems, maxSelectionCount: PostLimits.maxPhotos - photos.count,
+                                         selectionBehavior: .ordered, matching: .images) {
+                                Label(pickLabel, systemImage: "photo")
+                                    .font(pickFont)
+                                    .frame(minHeight: 44)
+                            }
+                            .disabled(importing)
+                            .accessibilityIdentifier("addPhotos")
+                            if importing {
+                                HStack(spacing: 6) {
+                                    ProgressView()
+                                    Text("Reading photos…").font(theme.apparatus).foregroundStyle(theme.soft)
+                                }
+                            }
+                        } else {
+                            Text("Up to \(PostLimits.maxPhotos) photos in a post.")
+                                .font(theme.apparatus).foregroundStyle(theme.soft)
                         }
                     }
+                    .disabled(step != nil) // what is sent was snapshotted at Post; editing now would only look effective
+                    .id("photos")
                     Text("Markdown · line breaks are kept · a blank line starts a paragraph · \(text.unicodeScalars.count) characters")
                         .font(theme.apparatus)
                         .foregroundStyle(theme.soft)
@@ -143,6 +151,17 @@ struct ComposerView: View {
                 .padding(.bottom, 32)
             }
             .scrollDismissesKeyboard(.interactively)
+            #if DEBUG
+            .task(id: photos.count) {
+                if photos.count > 0, LaunchFlags.has(LaunchFlags.seedPhotos) {
+                    try? await Task.sleep(for: .seconds(1.5)) // after onAppear's own focus
+                    textFocused = false
+                    try? await Task.sleep(for: .seconds(0.8))
+                    scroller.scrollTo("photos", anchor: .top)
+                }
+            }
+            #endif
+            }
             .background(theme.page)
             .navigationTitle(replyTo == nil ? "New fragment" : "Reply")
             .navigationBarTitleDisplayMode(.inline)
@@ -157,7 +176,7 @@ struct ComposerView: View {
                             Text(label(for: step)).font(.footnote)
                         }
                     } else {
-                        let canPost = !(draft.isEmpty || linkIsInvalid || target == nil || (passage != nil && quoteSubscription == nil))
+                        let canPost = !(importing || draft.isEmpty || linkIsInvalid || target == nil || (passage != nil && quoteSubscription == nil))
                         // Text on blue only when enabled; disabled, the system's own gray reads properly.
                         Button(action: post) { Text("Post").foregroundStyle(canPost ? AnyShapeStyle(theme.onPencil) : AnyShapeStyle(.secondary)) }
                             .buttonStyle(.borderedProminent)
@@ -174,8 +193,11 @@ struct ComposerView: View {
                                                lastUsed: PostTarget.lastUsed)
                 }
                 textFocused = true
+                #if DEBUG
+                if photos.isEmpty, let count = LaunchFlags.value(after: LaunchFlags.seedPhotos).flatMap(Int.init) { photos = Self.seededPhotos(count) }
+                #endif
             }
-            .onChange(of: photoItem) { _, item in loadPhoto(item) }
+            .onChange(of: pickedItems) { _, items in loadPhotos(items) }
             .task(id: target) {
                 guard let replyTo, let target, !passageText.isEmpty else { return }
                 quoting = nil
@@ -341,26 +363,64 @@ struct ComposerView: View {
     }
 
     private func label(for step: PostStep) -> String {
-        switch step {
-        case .creating: "Sending…"
-        case .uploadingPhoto: "Uploading photo…"
-        case .publishing: "Publishing…"
-        }
+        step.label
     }
 
-    private func loadPhoto(_ item: PhotosPickerItem?) {
-        guard let item else { return }
-        error = nil
-        Task {
-            do {
-                guard let data = try await item.loadTransferable(type: Data.self) else { throw PhotoPrep.Failure.unreadable }
-                let upload = try PhotoPrep.upload(from: data, alt: alt)
-                photo = upload
-                photoPreview = UIImage(data: upload.data).map(Image.init(uiImage:))
-            } catch {
-                clearPhoto()
-                self.error = "Couldn't use that photo."
+    #if DEBUG
+    /// Generated pictures in distinct colors, for screenshots.
+    private static func seededPhotos(_ count: Int) -> [PickedPhoto] {
+        (0..<min(count, PostLimits.maxPhotos)).compactMap { index in
+            let size = CGSize(width: 1200, height: 800)
+            let format = UIGraphicsImageRendererFormat.default()
+            format.scale = 1
+            let image = UIGraphicsImageRenderer(size: size, format: format).image { context in
+                UIColor(hue: CGFloat(index) / 5 + 0.05, saturation: 0.55, brightness: 0.85, alpha: 1).setFill()
+                context.fill(CGRect(origin: .zero, size: size))
             }
+            return image.jpegData(compressionQuality: 0.8).flatMap { try? PickedPhoto(data: $0, alt: "Sample photo \(index + 1)") }
+        }
+    }
+    #endif
+
+    /// One photo with its preview, its description and Remove.
+    @ViewBuilder private func photoRow(_ photo: Binding<PickedPhoto>) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            photo.wrappedValue.preview.resizable().scaledToFit()
+                .frame(maxWidth: .infinity, maxHeight: 220, alignment: .leading)
+                .clipShape(.rect(cornerRadius: 2))
+                .accessibilityHidden(true)
+            TextField("Describe the photo for people who can't see it", text: photo.upload.alt, axis: .vertical)
+                .font(theme.prose().italic())
+                .frame(minHeight: 44)
+            let id = photo.wrappedValue.id // read before the list changes, not from the row's binding while it does
+            Button("Remove photo", role: .destructive) { photos.removeAll { $0.id == id } }
+                .font(theme.apparatus)
+                .frame(minHeight: 44)
+        }
+        .padding(.bottom, 8)
+        .accessibilityElement(children: .contain)
+    }
+
+    /// Reads the picks in the order picked, adds them after the photos already here, and clears the picker.
+    private func loadPhotos(_ items: [PhotosPickerItem]) {
+        guard !items.isEmpty, !importing else { return }
+        error = nil
+        importing = true
+        Task {
+            defer { importing = false }
+            var failed = false
+            var added: [PickedPhoto] = []
+            for item in items {
+                do {
+                    guard let data = try await item.loadTransferable(type: Data.self) else { throw PhotoPrep.Failure.unreadable }
+                    added.append(try PickedPhoto(data: data))
+                } catch {
+                    failed = true
+                }
+            }
+            photos = Array((photos + added).prefix(PostLimits.maxPhotos))
+            pickedItems = []
+            if failed { error = "Couldn't use some of those photos." }
         }
     }
 
@@ -372,12 +432,6 @@ struct ComposerView: View {
         case 404: return "Your Studio hasn't fetched this post yet. Try again later, or remove the quote to reply without it. Nothing was posted."
         default: return nil
         }
-    }
-
-    private func clearPhoto() {
-        photo = nil
-        photoPreview = nil
-        photoItem = nil
     }
 
     private func post() {
