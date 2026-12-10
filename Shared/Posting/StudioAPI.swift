@@ -327,10 +327,12 @@ nonisolated enum Requests {
 
     static let widthProbe = "![](/media/probe.jpg){width=33%}"
 
-    /// The probe's own image tag carries the width as an attribute, rather than the braces printing after it as text.
+    /// The probe's own image tag carries the width as an attribute, and no braces are left printed as text.
+    /// Attributes are matched with the space before them, so `data-src` and `data-width` don't count.
     static func probeBakedWidth(in html: String) -> Bool {
-        html.matches(of: /<img\b[^>]*>/).contains { tag in
-            tag.output.contains(#"src="/media/probe.jpg""#) && tag.output.contains(#" width="33%""#)
+        guard !html.contains("{width=") else { return false }
+        return html.matches(of: /<img\b[^>]*>/).contains { tag in
+            tag.output.contains(#" src="/media/probe.jpg""#) && tag.output.contains(#" width="33%""#)
         }
     }
 

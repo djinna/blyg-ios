@@ -392,14 +392,28 @@ struct ComposerView: View {
     }
     #endif
 
+    /// Previews are decorative (the description beside each says what the photo shows): only the fixture UI tests,
+    /// which measure them, expose one to accessibility.
+    private var measuresPreviews: Bool {
+        #if DEBUG
+        LaunchFlags.has(LaunchFlags.seedPhotos)
+        #else
+        false
+        #endif
+    }
+
     /// One photo with its preview, its description and Remove.
     @ViewBuilder private func photoRow(_ photo: Binding<PickedPhoto>) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             photo.wrappedValue.preview.resizable().scaledToFit()
                 .photoPreviewSize(canSizePhotos ? photo.wrappedValue.upload.size : .full, maxHeight: 220)
                 .clipShape(.rect(cornerRadius: 2))
-                .accessibilityLabel("Photo preview")
+                .accessibilityHidden(!measuresPreviews)
                 .accessibilityIdentifier("photoPreview")
+                #if DEBUG
+                // The fixture UI tests read each preview's frame, and wait for the size check's answer before asserting.
+                .accessibilityValue(target.flatMap { bakesWidth[$0] } == nil ? "checking" : "checked")
+                #endif
             TextField("Describe the photo for people who can't see it", text: photo.upload.alt, axis: .vertical)
                 .font(theme.prose().italic())
                 .frame(minHeight: 44)

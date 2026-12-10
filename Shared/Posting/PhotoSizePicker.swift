@@ -17,6 +17,7 @@ struct PhotoSizePicker: View {
                 picker.pickerStyle(.segmented)
             }
         }
+        .accessibilityLabel("Photo size")
         .accessibilityIdentifier("photoSize")
         .accessibilityHint("How wide the photo shows in the post")
     }

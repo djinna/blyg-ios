@@ -218,7 +218,7 @@ struct ShareView: View {
                 Section(model.photos.count > 1 ? "Photo \((model.photos.firstIndex { $0.id == photo.id } ?? 0) + 1)" : "Photo") {
                     photo.preview.resizable().scaledToFit()
                         .photoPreviewSize(model.canSizePhotos ? photo.upload.size : .full, maxHeight: 200)
-                        .accessibilityLabel("Photo preview")
+                        .accessibilityHidden(true)
                     TextField("Describe the photo for people who can't see it", text: $photo.upload.alt, axis: .vertical)
                     if model.canSizePhotos { PhotoSizePicker(size: $photo.upload.size) }
                     let id = photo.id

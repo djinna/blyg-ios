@@ -54,6 +54,7 @@ final class PhotoUITests: XCTestCase {
         let previews = app.images.matching(identifier: "photoPreview")
         XCTAssertTrue(previews.firstMatch.waitForExistence(timeout: 15), "the photos show:\n\(app.debugDescription)")
         let sizes = app.segmentedControls.matching(identifier: "photoSize")
+        XCTAssertTrue(sizes.firstMatch.waitForExistence(timeout: 15), "the picker shows once the Studio's answer is in")
         XCTAssertEqual(sizes.count, 2, "one Size control per photo")
         XCTAssertTrue(sizes.element(boundBy: 0).buttons["Full"].isSelected, "each photo starts at Full")
         XCTAssertTrue(sizes.element(boundBy: 1).buttons["Full"].isSelected)
@@ -82,7 +83,9 @@ final class PhotoUITests: XCTestCase {
         let app = launch(bakesWidth: false)
         XCTAssertTrue(app.images.matching(identifier: "photoPreview").firstMatch.waitForExistence(timeout: 15))
         XCTAssertTrue(app.buttons["Remove photo"].firstMatch.exists)
-        sleep(2) // the control would appear once the Studio's answer arrived
+        let checked = NSPredicate(format: "value == %@", "checked")
+        expectation(for: checked, evaluatedWith: app.images.matching(identifier: "photoPreview").firstMatch)
+        waitForExpectations(timeout: 15) // the Studio's answer is in, so a control would be showing by now
         XCTAssertEqual(app.segmentedControls.matching(identifier: "photoSize").count, 0)
         XCTAssertFalse(app.buttons["Small"].exists)
     }
