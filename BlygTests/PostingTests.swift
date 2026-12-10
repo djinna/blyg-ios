@@ -765,6 +765,7 @@ struct PhotoSizeTests {
         photos[2].size = .medium
         _ = try await Poster(client: StudioClient(api: SandboxResponses.api, token: "t", transport: transport), origin: SandboxResponses.origin)
             .post(PostDraft(text: "Hello", photos: photos))
+        try #require(transport.sent.count == 6)
         let patch = try #require(try JSONSerialization.jsonObject(with: transport.sent[4].httpBody ?? Data()) as? [String: Any])
         let lines = try #require(patch["contentMd"] as? String).components(separatedBy: "\n\n").suffix(3).map(String.init)
         #expect(lines == [
@@ -782,11 +783,12 @@ struct PhotoSizeTests {
         #expect(draft.sizing(true).photos.map(\.size) == [.medium])
     }
 
-    @Test func theProbeIsAPreviewOfOneSizedImageLine() async {
+    @Test func theProbeIsAPreviewOfOneSizedImageLine() async throws {
         let (client, transport) = client((200, Self.baked))
         _ = await client.bakesPhotoWidth()
         #expect(transport.keys == [previewKey])
-        let sent = try? JSONSerialization.jsonObject(with: transport.sent[0].httpBody ?? Data()) as? [String: String]
+        let request = try #require(transport.sent.first)
+        let sent = try? JSONSerialization.jsonObject(with: request.httpBody ?? Data()) as? [String: String]
         #expect(sent == ["contentMd": "![](/media/probe.jpg){width=33%}"])
     }
 
