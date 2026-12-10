@@ -1131,6 +1131,12 @@ final class LibraryModel {
         case unknown(String)
     }
 
+    /// Whether posting from `origin` can size photos: its own Studio bakes `{width=N%}` (see `StudioClient.bakesPhotoWidth`).
+    func bakesPhotoWidth(postingFrom origin: URL) async -> Bool {
+        guard let client = poster(for: origin)?.client else { return false }
+        return await client.bakesPhotoWidth()
+    }
+
     func quoteAvailability(postingFrom: URL, replyingTo: URL) async -> QuoteAvailability {
         if postingFrom == replyingTo { return .available(subscriptionId: ReplyQuote.ownSubscription) }
         guard let client = poster(for: postingFrom)?.client else { return .unknown("This phone isn't connected to that blyg any more.") }

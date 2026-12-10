@@ -249,6 +249,17 @@ nonisolated struct StudioClient: Sendable {
     }
 
     /// Every blyg subscription, following the cursor through each page.
+    /// True when this blyg's own Studio bakes `{width=N%}` into the image (Studio 0.78.0 and later; older ones print
+    /// the braces as text). Asked by rendering a test line, which writes nothing: a feature test, never a version
+    /// check. Any failure (an old Studio, a token without draft permission) counts as no.
+    func bakesPhotoWidth() async -> Bool {
+        guard StudioClient.isHTTPS(api),
+              let (data, response) = try? await transport.send(Requests.preview(api: api, token: token, contentMd: Requests.widthProbe)),
+              (200..<300).contains(response.statusCode),
+              let text = String(data: data, encoding: .utf8) else { return false }
+        return Requests.probeBakedWidth(in: text)
+    }
+
     func listSubscriptions() async throws -> [StudioSubscription] {
         var all: [StudioSubscription] = []
         var cursor: String?
@@ -297,6 +308,7 @@ nonisolated struct MediaUpload: Sendable, Equatable {
     var filename: String
     var mimeType: String
     var alt: String
+    var size: PhotoSize = .full
 }
 
 /// Request builders, kept pure so tests can check exactly what goes on the wire.
@@ -309,6 +321,19 @@ nonisolated enum Requests {
         var body: [String: Any] = ["mode": "blank", "kind": kind, "contentMd": contentMd]
         if let stubOf { body["stubOf"] = stubOf }
         return json("POST", api.appending(path: "items"), token: token, body)
+    }
+
+    static let widthProbe = "![](/media/probe.jpg){width=33%}"
+
+    /// The test line's image came back with the width on the tag, not printed after it as text.
+    static func probeBakedWidth(in rendered: String) -> Bool {
+        let unescaped = rendered.replacingOccurrences(of: "\\\"", with: "\"")
+        return unescaped.contains("width=\"33%\"") && !unescaped.contains("{width=33%}")
+    }
+
+    /// Renders markdown without saving it (needs the draft permission).
+    static func preview(api: URL, token: String, contentMd: String) -> URLRequest {
+        json("POST", api.appending(path: "preview"), token: token, ["contentMd": contentMd])
     }
 
     static func createResponse(api: URL, token: String, subscriptionId: String, remoteId: String, selection: String) -> URLRequest {

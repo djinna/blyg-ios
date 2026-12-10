@@ -8,8 +8,39 @@ nonisolated struct PostDraft: Sendable, Equatable {
     /// In the order picked; each becomes one image line, in that order.
     var photos: [MediaUpload] = []
 
+    /// With `allowed` false every photo goes at full width: a blyg that doesn't bake `{width=N%}` would print it as text.
+    func sizing(_ allowed: Bool) -> PostDraft {
+        guard !allowed else { return self }
+        var plain = self
+        for index in plain.photos.indices { plain.photos[index].size = .full }
+        return plain
+    }
+
     var isEmpty: Bool {
         text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && link == nil && photos.isEmpty
+    }
+}
+
+/// How wide a photo shows in a post. Spec 0.4 §16.10 writes it as `{width=N%}` straight after the image line;
+/// Studio's own picker offers these three.
+nonisolated enum PhotoSize: String, CaseIterable, Sendable, Equatable {
+    case full, medium, small
+
+    var label: String {
+        switch self {
+        case .full: "Full"
+        case .medium: "Medium"
+        case .small: "Small"
+        }
+    }
+
+    /// Nothing for full: a photo with no size already fills the post.
+    var attribute: String {
+        switch self {
+        case .full: ""
+        case .medium: "{width=66%}"
+        case .small: "{width=33%}"
+        }
     }
 }
 
@@ -72,10 +103,11 @@ nonisolated enum PostMarkdown {
 
     /// An image line pointing at uploaded media, origin-relative when it lives under the blyg
     /// (spec §5.2: an origin-relative spelling follows the blyg if it moves).
-    static func image(alt: String, mediaURL: String, origin: URL) -> String {
+    static func image(alt: String, mediaURL: String, origin: URL, size: PhotoSize = .full) -> String {
         var target = mediaURL
         if mediaURL.hasPrefix(origin.absoluteString) { target = String(mediaURL.dropFirst(origin.absoluteString.count)) }
-        return "![\(escape(alt))](\(target))"
+        // No space before the brace: with one, Studio prints the braces as text.
+        return "![\(escape(alt))](\(target))\(size.attribute)"
     }
 
     static func escape(_ text: String) -> String {
@@ -128,7 +160,7 @@ nonisolated struct Poster: Sendable {
                 await step(.uploadingPhoto(number: index + 1, total: draft.photos.count))
                 let media = try await client.uploadMedia(photo, itemId: created.id, expectedRevision: revision)
                 revision = media.revision ?? revision
-                images.append(PostMarkdown.image(alt: photo.alt, mediaURL: media.url, origin: origin))
+                images.append(PostMarkdown.image(alt: photo.alt, mediaURL: media.url, origin: origin, size: photo.size))
             }
             if let quote {
                 // The photos stay with the author's words, on their side of the quote.

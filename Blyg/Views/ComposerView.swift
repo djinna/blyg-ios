@@ -17,6 +17,8 @@ struct ComposerView: View {
     /// True while picked photos are being read; Add and Post wait for it, so no photo is missed or reordered.
     @State private var importing = false
     @State private var photos: [PickedPhoto] = []
+    /// Whether the blyg posted to bakes photo widths; the Size control shows only then.
+    @State private var canSizePhotos = false
     @State private var step: PostStep?
     @State private var error: String?
     @FocusState private var textFocused: Bool
@@ -51,7 +53,7 @@ struct ComposerView: View {
         return url
     }
     private var draft: PostDraft {
-        PostDraft(text: text, link: linkURL, linkTitle: linkTitle, photos: photos.map(\.upload))
+        PostDraft(text: text, link: linkURL, linkTitle: linkTitle, photos: photos.map(\.upload)).sizing(canSizePhotos)
     }
     private var linkIsInvalid: Bool { !link.trimmingCharacters(in: .whitespaces).isEmpty && linkURL == nil }
 
@@ -199,6 +201,8 @@ struct ComposerView: View {
             }
             .onChange(of: pickedItems) { _, items in loadPhotos(items) }
             .task(id: target) {
+                canSizePhotos = false
+                if let target { canSizePhotos = await model.bakesPhotoWidth(postingFrom: target) }
                 guard let replyTo, let target, !passageText.isEmpty else { return }
                 quoting = nil
                 quoting = await model.quoteAvailability(postingFrom: target, replyingTo: replyTo.origin)
@@ -392,6 +396,7 @@ struct ComposerView: View {
             TextField("Describe the photo for people who can't see it", text: photo.upload.alt, axis: .vertical)
                 .font(theme.prose().italic())
                 .frame(minHeight: 44)
+            if canSizePhotos { PhotoSizePicker(size: photo.upload.size).frame(minHeight: 44) }
             let id = photo.wrappedValue.id // read before the list changes, not from the row's binding while it does
             Button("Remove photo", role: .destructive) { photos.removeAll { $0.id == id } }
                 .font(theme.apparatus)

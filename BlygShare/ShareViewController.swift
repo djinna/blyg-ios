@@ -29,6 +29,8 @@ final class ShareModel {
     var step: PostStep?
     var error: String?
     var loading = true
+    /// Whether the chosen blyg bakes photo widths; the Size control shows only then.
+    var canSizePhotos = false
 
     private let context: NSExtensionContext?
     private let tokens = KeychainTokenStore()
@@ -46,7 +48,7 @@ final class ShareModel {
     }
 
     var draft: PostDraft {
-        PostDraft(text: text, link: linkURL, linkTitle: linkTitle, photos: photos.map(\.upload))
+        PostDraft(text: text, link: linkURL, linkTitle: linkTitle, photos: photos.map(\.upload)).sizing(canSizePhotos)
     }
 
     /// Reads what was shared: a page (URL plus title), text, or photos.
@@ -93,6 +95,15 @@ final class ShareModel {
             return
         }
         photos.append(photo)
+    }
+
+    func checkPhotoSizing() async {
+        canSizePhotos = false
+        guard let target, let connection = connections.first(where: { $0.origin == target }),
+              let token = tokens.token(for: target) else { return }
+        let client = StudioClient(api: connection.api, token: token, transport: URLSessionTransport())
+        let supported = await client.bakesPhotoWidth()
+        if self.target == target { canSizePhotos = supported }
     }
 
     func post() {
@@ -142,6 +153,7 @@ struct ShareView: View {
             }
             .navigationTitle(title)
             .navigationBarTitleDisplayMode(.inline)
+            .task(id: model.target) { await model.checkPhotoSizing() }
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Cancel") { model.cancel() }.disabled(model.step != nil)
@@ -205,6 +217,7 @@ struct ShareView: View {
                         .frame(maxWidth: .infinity, maxHeight: 200, alignment: .leading)
                         .accessibilityHidden(true)
                     TextField("Describe the photo for people who can't see it", text: $photo.upload.alt, axis: .vertical)
+                    if model.canSizePhotos { PhotoSizePicker(size: $photo.upload.size) }
                     let id = photo.id
                     Button("Remove photo", role: .destructive) { model.photos.removeAll { $0.id == id } }
                 }
