@@ -263,7 +263,9 @@ struct TimelineRow: View {
                     .foregroundStyle(theme.soft)
             }
             if !entry.excerpt.isEmpty {
-                Text(entry.excerpt)
+                Group {
+                    if let styled = entry.styledExcerpt { Text(styled.coloringLinks(theme.pencil)) } else { Text(entry.excerpt) }
+                }
                     .font(theme.prose())
                     .lineSpacing(theme.proseLineSpacing)
                     .foregroundStyle(theme.ink)

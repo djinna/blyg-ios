@@ -116,6 +116,148 @@ struct HTMLTextTests {
         #expect(HTMLText.escape("<b>\"Tom & Jerry\"</b>") == "&lt;b&gt;&quot;Tom &amp; Jerry&quot;&lt;/b&gt;")
     }
 
+    // Intent: links in a feed row's text are found in the row's own text (after quotes are removed, entities
+    // decoded and the cut), and finding them never changes that text.
+    @Test func linksLandOnTheirTextAfterQuotesEntitiesAndTheCut() {
+        let html = """
+        <blockquote class="blyg-transclusion" data-blyg-id="a"><p>Theirs <a href="https://theirs.example/">link</a></p></blockquote>\
+        <p>Tom &amp; Jerry read <a href="https://example.org/a?x=1&amp;y=2">the &quot;print&quot;   guide</a> and \
+        <a href="https://example.org/b"><em>this</em></a>.</p><p><a name="anchor">no href</a> then <a href='/c'>last</a></p>
+        """
+        let own = HTMLText.withoutTransclusions(html).html
+        let text = HTMLText.plainText(from: own)
+        #expect(text == "Tom & Jerry read the \"print\" guide and this.\nno href then last")
+        let links = HTMLText.links(in: own, text: text)
+        #expect(links.map(\.range) == [17..<34, 39..<43, 58..<62])
+        #expect(links.map { String(Array(text)[$0.range]) } == ["the \"print\" guide", "this", "last"])
+    }
+
+    // Intent: the 600-character cut of a main-feed row. A link the cut runs through is shortened; one past it is dropped.
+    @Test func aLinkAtTheRowsCutIsShortenedAndOnePastItIsDropped() throws {
+        let html = "<p>" + String(repeating: "a", count: 590) + " <a href=\\\"https://example.org/x\\\">linked words</a> <a href=\\\"https://example.org/y\\\">later</a></p>"
+        let json = """
+        {"blyg":"0.4","id":"\(Fixtures.fragmentPlain)","kind":"fragment","origin":"https://sample.example/","created":"2026-11-15T07:30:00Z","updated":"2026-11-15T07:30:00Z","version":1,"content_md":"x","content_html":"\(html)","media":[]}
+        """
+        let doc = try decode(ItemDocument.self, json)
+        var blyg = SavedBlyg(origin: URL(string: "https://sample.example/")!, manifest: Manifest(blyg: "0.4"), addedAt: .now)
+        blyg.items[doc.id] = SavedItem(id: doc.id, kind: doc.kind, version: doc.version, versionSeenAt: .now, document: doc)
+        let row = try #require(Library(blygs: [blyg]).timeline(now: feedNow).first)
+        #expect(row.excerpt == String(repeating: "a", count: 590) + " linked wo")
+        let styled = try #require(row.styledExcerpt)
+        let underlined = styled.runs.filter { $0.underlineStyle == .single }.map { String(styled[$0.range].characters) }
+        #expect(underlined == ["linked wo"])
+    }
+
+    // Intent: every link inside the excerpt is found, however many.
+    @Test func everyLinkInTheExcerptIsFound() {
+        let html = "<p>" + (1...80).map { "<a href=\"/\($0)\">w\($0)</a>" }.joined(separator: " ") + "</p>"
+        let text = String(HTMLText.plainText(from: html).prefix(600))
+        let links = HTMLText.links(in: html, text: text)
+        #expect(links.count == 80)
+        #expect(links.last.map { String(Array(text)[$0.range]) } == "w80")
+    }
+
+    // Intent: only real links are styled, with exactly their visible words, and a letter joined across a link's
+    // edge can't push a range past the text.
+    @Test func onlyRealAnchorsCountAndRangesStayInsideTheText() {
+        let html = "<p><a-b href=\"https://x.example/\">custom</a-b> <a title=\"x href=https://y.example/\">bare</a> <abbr>abbr</abbr> <a href=\"/ok\">fine</a> <a title=\"a>b\" href=\"/quoted\">q</a> <a href=\"\">empty</a> <!-- <a href=\"/hidden\">hid</a> --> <a href=\"/after\">after</a> e<a href=\"/z\">\u{0301}x</a></p>"
+        let text = HTMLText.plainText(from: html)
+        let links = HTMLText.links(in: html, text: text)
+        // "/z" starts inside a composed character, so it is left unstyled rather than cut through.
+        #expect(links.map { String(Array(text)[$0.range]) } == ["fine", "q", "empty", "after"])
+        let styled = HTMLText.styled(text, links: [.init(range: 3..<(text.count + 5))])
+        #expect(styled?.runs.contains { $0.underlineStyle == .single } == false)
+    }
+
+    // Intent: an entity that a link's edge splits costs that link only; the others are still styled.
+    @Test func aLinkEdgeInsideAnEntityCostsOnlyThatLink() {
+        let html = "<p>x &am<a href=\"/split\">p;</a> y <a href=\"/after\">after</a></p>"
+        let text = HTMLText.plainText(from: html)
+        #expect(text == "x & y after")
+        let links = HTMLText.links(in: html, text: text)
+        #expect(links.map { String(Array(text)[$0.range]) } == ["after"])
+    }
+
+    // Intent: a row's links are found when long whitespace runs, empty anchors and a valueless href come first.
+    @Test func linksSurviveWhitespaceRunsEmptyAnchorsAndValuelessHrefs() {
+        let gap = String(repeating: " \n\t", count: 3000)
+        let empties = String(repeating: "<a href=\"/e\"></a><a href=\"/f\">  </a>", count: 300)
+        let html = "<p>\(gap)Start \(empties) <a href=\"/real\">real words</a> <a href>bare</a> <a HREF=\"/up\">up</a></p>"
+        let text = HTMLText.plainText(from: html)
+        #expect(text == "Start real words bare up")
+        let links = HTMLText.links(in: html, text: text)
+        #expect(links.map { String(Array(text)[$0.range]) } == ["real words", "bare", "up"])
+        // A cut through the text still finds the link it runs through, shortened, and leaves out the ones past it.
+        let cut = String(text.prefix(9))
+        #expect(HTMLText.links(in: html, text: cut).map { String(Array(cut)[$0.range]) } == ["rea"])
+    }
+
+    // Intent: styling follows the finished text, not the scanner's pieces: an accent that joins the letter before it,
+    // a literal ampersand before or after a link, and markup quoted inside an attribute.
+    @Test func linksFollowTheFinishedTextAroundAccentsAmpersandsAndQuotedMarkup() {
+        func underlined(_ html: String) -> [String] {
+            let text = HTMLText.plainText(from: html)
+            return HTMLText.links(in: html, text: text).map { String(Array(text)[$0.range]) }
+        }
+        #expect(underlined("e&#769;<a href='/ok'>OK</a>!") == ["OK"])
+        #expect(underlined("Fish & <a href='/chips'>chips</a> today") == ["chips"])
+        #expect(underlined("a & <a href='/x'>x</a> & &") == ["x"])
+        #expect(underlined("<span title=\"> <a href='/fake'>\">plain</span> <a href='/real'>real</a>") == ["real"])
+        #expect(underlined("<span title=\"> <!-- literal\">plain</span> <a href='/ok'>OK</a>") == ["OK"])
+        #expect(underlined("<p>one&#13;&#10;two <a href='/ok'>OK</a></p>") == ["OK"])
+        #expect(underlined("<a href='/org'>AT&T</a> today &amp; <a href='/x'>x</a>") == ["AT&T", "x"])
+        #expect(underlined("Fish &<a href='/c'>chips</a> and &am<a href='/split'>p;</a> <a href='/d'>done</a>") == ["chips", "done"])
+    }
+
+    // Intent: a row's links are found, with bounded work, in a post with a huge run of combining marks, a very long
+    // attribute and many empty anchors after an ampersand.
+    @Test func linksSurviveLongMarksLongTagsAndEmptyAnchorsAfterAnAmpersand() {
+        func underlined(_ html: String) -> [String] {
+            let text = HTMLText.plainText(from: html)
+            return HTMLText.links(in: html, text: text).map { String(Array(text)[$0.range]) }
+        }
+        let marks = String(repeating: "\u{0301}", count: 20_000)
+        let html = "x\(marks)<a href='/ok'>OK</a>"
+        #expect(underlined(html) == ["OK"])
+        // Deciding what joins costs a bounded number of scalars each, not a growing number.
+        let work = HTMLText.linkScanWork(in: html, text: HTMLText.plainText(from: html))
+        #expect(work.joinWork <= 40 * work.scalars)
+        let longTitle = String(repeating: "t", count: 6000) + " <a href='/fake'>fake</a> "
+        #expect(underlined("<a title=\"\(longTitle)\" href='/ok'>OK</a> <b>plain</b>") == ["OK"])
+        let empties = String(repeating: "<a href=\"/e\"></a>", count: 5000)
+        let afterAmpersand = "a &\(empties)x <a href='/r'>real</a>"
+        #expect(underlined(afterAmpersand) == ["real"])
+        #expect(HTMLText.linkScanWork(in: afterAmpersand, text: HTMLText.plainText(from: afterAmpersand)).peakEdges <= 2)
+        // Nothing past the displayed excerpt is copied, however long the character that crosses it.
+        let words = String(repeating: "abcd ", count: 119) + "abcd" // 599 characters, so the next one ends the excerpt
+        let tail = "<p>\(words) x\(String(repeating: "\u{0301}", count: 200_000))</p><a href='/late'>late</a>"
+        let cutText = String(HTMLText.plainText(from: tail).prefix(600))
+        #expect(cutText.count == 600)
+        #expect(HTMLText.links(in: tail, text: cutText).isEmpty)
+        #expect(HTMLText.linkScanWork(in: tail, text: cutText).scalars <= 700)
+        // Text inside a textarea is literal on the post page, so a link written there isn't one.
+        #expect(underlined("<textarea><a href='/fake'>fake</a></textarea> <a href='/ok'>OK</a>") == ["OK"])
+        // Only the exact element names are literal: `title-card` holds real links, `</textarea-x>` doesn't end a textarea.
+        #expect(underlined("<title-card><a href='/ok'>OK</a></title-card>") == ["OK"])
+        #expect(underlined("<textarea><a href='/f'>f</a></textarea-x><a href='/g'>g</a></textarea> <a href='/ok'>OK</a>") == ["OK"])
+        // A character longer than the 32 scalars kept for joining is still one character, whitespace included.
+        #expect(underlined(String(repeating: "\u{0600}", count: 32) + "\u{00A0}<a href='/ok'>OK</a>") == ["OK"])
+    }
+
+    // Intent: the main feed's thread row underlines its three links and nothing else; replies quote the plain text.
+    @Test func aFeedRowUnderlinesTheAuthorsLinksOnly() throws {
+        let doc = try decode(ItemDocument.self, Fixtures.threadDocument)
+        var blyg = SavedBlyg(origin: URL(string: "https://sample.example/")!, manifest: Manifest(blyg: "0.4"), addedAt: .now)
+        blyg.items[doc.id] = SavedItem(id: doc.id, kind: doc.kind, version: doc.version, versionSeenAt: .now, document: doc)
+        let row = try #require(Library(blygs: [blyg]).timeline(now: feedNow).first)
+        #expect(row.excerpt == "Two notes, one thought.\nBoth are about pace.\nElsewhere someone said so too, and I took back what I said here.")
+        let styled = try #require(row.styledExcerpt)
+        let underlined = styled.runs.filter { $0.underlineStyle == .single }.map { String(styled[$0.range].characters) }
+        #expect(underlined == ["someone", "I took back", "here"])
+        // A blyg's own page and a direct open build rows without styling.
+        #expect(blyg.posts().first?.styledExcerpt == nil)
+    }
+
     @Test func quotedPostsAreNotTheAuthorsWords() {
         // A thread that opens with a quote, whose quote holds an ordinary blockquote and an image.
         let html = """

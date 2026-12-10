@@ -88,6 +88,9 @@ nonisolated struct TimelineEntry: Sendable, Identifiable, Hashable {
     var sortDate: Date
     /// Plain text for the row, worked out once rather than on every redraw.
     var excerpt: String
+    /// `excerpt` with its links underlined and marked, when it has any (not for a plain feed's entries, which stay as they are).
+    /// Kept apart from `excerpt`, which replies quote.
+    var styledExcerpt: AttributedString?
     var imageURL: URL?
     /// How many other posts a thread quotes (baked transclusions, §10). They're kept out of `excerpt`.
     var quoteCount = 0
@@ -104,11 +107,14 @@ nonisolated struct TimelineEntry: Sendable, Identifiable, Hashable {
 nonisolated extension TimelineEntry {
     /// The row for one post. This is the costly part of building a timeline: the post's HTML is read through
     /// for its text and first picture. So it's done only for posts that will be shown.
-    init(blyg: SavedBlyg, document: ItemDocument, sortDate: Date) {
+    /// `styled`: also underline the links in the text, which only the main feed shows.
+    init(blyg: SavedBlyg, document: ItemDocument, sortDate: Date, styled: Bool = false) {
         // Only the author's own words and pictures: quoted posts are someone else's.
         let own = HTMLText.withoutTransclusions(document.contentHTML)
+        let excerpt = String(HTMLText.plainText(from: own.html).prefix(600))
         self.init(origin: blyg.origin, blygTitle: blyg.title, document: document, sortDate: sortDate,
-                  excerpt: String(HTMLText.plainText(from: own.html).prefix(600)),
+                  excerpt: excerpt,
+                  styledExcerpt: styled && !blyg.isFeed ? HTMLText.styled(excerpt, links: HTMLText.links(in: own.html, text: excerpt)) : nil,
                   imageURL: HTMLText.firstImageURL(in: own.html, origin: blyg.origin),
                   quoteCount: own.quotes, isFeed: blyg.isFeed)
     }
@@ -172,9 +178,9 @@ nonisolated extension Library {
     /// Rows are built only for the posts that make it in. Every saved post is still looked at, but cheaply: one
     /// first seen before the cut-off is passed over without even parsing its date (its sort date can't be later
     /// than when it was seen), and the rest are sorted by date alone before any row is made.
-    /// `row` is `TimelineEntry.init(blyg:document:sortDate:)` in the app; tests pass their own to count the rows built.
+    /// `row` is `TimelineEntry.init(blyg:document:sortDate:styled:)`, styled, in the app; tests pass their own to count the rows built.
     func timeline(now: Date = .now,
-                  row: (SavedBlyg, ItemDocument, Date) -> TimelineEntry = TimelineEntry.init(blyg:document:sortDate:)) -> [TimelineEntry] {
+                  row: (SavedBlyg, ItemDocument, Date) -> TimelineEntry = { TimelineEntry(blyg: $0, document: $1, sortDate: $2, styled: true) }) -> [TimelineEntry] {
         struct Candidate {
             var blyg: Int
             var document: ItemDocument
