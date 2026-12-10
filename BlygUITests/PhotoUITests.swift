@@ -40,10 +40,11 @@ final class PhotoUITests: XCTestCase {
 
     /// Fixture Studios stand in for Studio 0.78.1 (bakes the width) and 0.65.0 (prints the braces).
     @MainActor
-    private func launch(bakesWidth: Bool) -> XCUIApplication {
+    private func launch(bakesWidth: Bool, largestText: Bool = false) -> XCUIApplication {
         let app = XCUIApplication()
         app.launchArguments = ["-useFixtures", "-inMemoryLibrary", "-seedBlyg", "sample.example", "-connectToken", "fixture-token",
                                "-openComposer", "-seedPhotos", "2"] + (bakesWidth ? [] : ["-noPhotoWidth"])
+            + (largestText ? ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"] : [])
         app.launch()
         return app
     }
@@ -76,6 +77,22 @@ final class PhotoUITests: XCTestCase {
         XCTAssertGreaterThan(medium.width, smaller.width)
         XCTAssertLessThan(medium.width, first.width)
         XCTAssertEqual(medium.minX, first.minX, accuracy: 1)
+    }
+
+    /// At the accessibility text sizes the segments become a menu; reopening it must still mark the chosen size.
+    @MainActor
+    func testLargestTextMenuMarksTheChosenSizeAndLeavesTheOtherPhotoAtFull() throws {
+        let app = launch(bakesWidth: true, largestText: true)
+        let menus = app.buttons.matching(identifier: "photoSize")
+        XCTAssertTrue(menus.firstMatch.waitForExistence(timeout: 15), "the menu shows once the Studio's answer is in:\n\(app.debugDescription)")
+        XCTAssertEqual(menus.element(boundBy: 0).value as? String, "Full")
+        menus.element(boundBy: 0).tap()
+        app.buttons["Small"].tap()
+        XCTAssertEqual(menus.element(boundBy: 0).value as? String, "Small")
+        XCTAssertEqual(menus.element(boundBy: 1).value as? String, "Full", "the other photo is unchanged")
+        menus.element(boundBy: 0).tap()
+        XCTAssertTrue(app.buttons["Small"].isSelected, "reopened, the menu marks Small:\n\(app.debugDescription)")
+        XCTAssertFalse(app.buttons["Full"].isSelected)
     }
 
     @MainActor
