@@ -252,6 +252,13 @@ nonisolated enum Fixtures {
             guard authorization == "Bearer \(fixtureToken)" else {
                 return Response(status: 401, contentType: "application/json", body: #"{"code":"unauthorized","message":"unauthorized"}"#)
             }
+            if method == "POST", url.absoluteString == "https://sample.example/api/preview" {
+                // Studio 0.78.1 bakes the width; 0.65.0 prints the braces. `-noPhotoWidth` plays the older one.
+                let probe = LaunchFlags.has(LaunchFlags.noPhotoWidth)
+                    ? #"<p><img src="/media/probe.jpg" alt="">{width=33%}</p>"# : #"<p><img src="/media/probe.jpg" alt="" width="33%"></p>"#
+                let html = try? String(data: JSONEncoder().encode(["html": probe + "\n"]), encoding: .utf8)
+                return Response(status: 200, contentType: "application/json", body: html ?? "{}")
+            }
             return apiResponses["\(method) \(url.absoluteString)"]
                 ?? Response(status: 404, contentType: "application/json", body: #"{"code":"not-found","message":"not found"}"#)
         }

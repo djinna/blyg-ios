@@ -739,6 +739,8 @@ struct PostTargetTests {
 @Suite("Photo size")
 struct PhotoSizeTests {
     static let baked = #"{"html":"<p><img src=\"/media/probe.jpg\" alt=\"\" width=\"33%\"></p>\n"}"#
+    /// Text on the page that merely mentions a width, and a different image carrying one.
+    static let elsewhere = #"{"html":"<p><img src=\"/media/probe.jpg\" alt=\"\" data-width=\"33%\"></p><p>width=\"33%\"</p><p><img src=\"/media/other.jpg\" width=\"33%\"></p>"}"#
     static let printed = #"{"html":"<p><img src=\"/media/probe.jpg\" alt=\"\">{width=33%}</p>\n"}"#
     let previewKey = "POST https://blyg-sandbox.exe.xyz/api/preview"
 
@@ -763,6 +765,20 @@ struct PhotoSizeTests {
         #expect((patch["contentMd"] as? String)?.hasSuffix("![a dot](media/r1zx2ewh/c414cd0e204de974f73753c7e28d7638e7b3691bb8b1a2bab6b25bb7fed7ce77.png){width=33%}") == true)
     }
 
+    @Test func eachPhotoKeepsItsOwnSizeInOrder() async throws {
+        let transport = SandboxResponses.happyPath()
+        transport.queue("POST https://blyg-sandbox.exe.xyz/api/media", PosterTests.threeUploads)
+        var photos = (1...3).map { MediaUpload(data: Data([UInt8($0)]), filename: "p.jpg", mimeType: "image/jpeg", alt: "dot \($0)") }
+        photos[0].size = .small
+        photos[2].size = .medium
+        _ = try await Poster(client: StudioClient(api: SandboxResponses.api, token: "t", transport: transport), origin: SandboxResponses.origin)
+            .post(PostDraft(text: "Hello", photos: photos))
+        let patch = try #require(try JSONSerialization.jsonObject(with: transport.sent[4].httpBody ?? Data()) as? [String: Any])
+        let lines = try #require(patch["contentMd"] as? String).components(separatedBy: "\n\n").suffix(3).map(String.init)
+        #expect(lines.map { $0.hasSuffix(".png)") ? "" : String($0.drop { $0 != "{" }) } == ["{width=33%}", "", "{width=66%}"])
+        #expect(lines.map { $0.hasPrefix("![dot ") } == [true, true, true])
+    }
+
     @Test func aBlygThatCannotBakeTheWidthGetsFullWidthPhotos() {
         var photo = MediaUpload(data: Data([1]), filename: "p.jpg", mimeType: "image/jpeg", alt: "")
         photo.size = .medium
@@ -775,15 +791,15 @@ struct PhotoSizeTests {
         let (client, transport) = client((200, Self.baked))
         _ = await client.bakesPhotoWidth()
         #expect(transport.keys == [previewKey])
-        let sent = String(decoding: transport.sent[0].httpBody ?? Data(), as: UTF8.self)
-        #expect(sent.contains("{width=33%}"))
+        let sent = try? JSONSerialization.jsonObject(with: transport.sent[0].httpBody ?? Data()) as? [String: String]
+        #expect(sent == ["contentMd": "![](/media/probe.jpg){width=33%}"])
     }
 
     @Test func anyStudioThatBakesTheWidthShowsTheControl() async {
         #expect(await client((200, Self.baked)).0.bakesPhotoWidth())
     }
 
-    @Test(arguments: [(200, PhotoSizeTests.printed), (404, #"{"code":"not-found","message":"not found"}"#), (403, #"{"code":"forbidden","message":"no"}"#)])
+    @Test(arguments: [(200, PhotoSizeTests.printed), (200, PhotoSizeTests.elsewhere), (200, "not json"), (404, #"{"code":"not-found","message":"not found"}"#), (403, #"{"code":"forbidden","message":"no"}"#)])
     func anOlderStudioOrARefusalHidesIt(status: Int, answer: String) async {
         #expect(await client((status, answer)).0.bakesPhotoWidth() == false)
     }

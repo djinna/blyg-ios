@@ -1,5 +1,8 @@
 # AGENTLOG
 
+- 2026-12-10 · claude-code (in Infinitary) · anthropic/claude-sonnet-5-5
+  Added an optional Size control (Full, Medium 66%, Small 33%) under each photo in the composer and share sheet. It writes spec 0.4 §16.10's `{width=N%}` after the image line, and shows only when the blyg's Studio bakes the width, found by a `POST {api}/preview` trial render (`BUILD.md`, privacy page and home page say so). A first width-scaling attempt with `containerRelativeFrame` sent the composer into a layout loop; a small custom layout replaced it. Unit and UI tests pass on `Blyglet-agent`; the live check on the sandbox upgraded to Studio 0.78.1 is not yet done.
+
 - 2026-12-10 00:05 ET · claude-code (in Infinitary) · anthropic/claude-haiku-5-5
   Bumped `CURRENT_PROJECT_VERSION` to 15 in all six target settings (commit `01cd83f`, on `inf/testflight-build-15-c8d8`, which matched `main` at that point), then ran `scripts/testflight.sh`: "Upload succeeded". The upload was Jenna's "Upload now with the multi-photo posting change" choice; responses (BLI-20) was discarded and isn't in it. Build 15 also carries the Apple Watch app and the feed link styling already on `main`. Not run: the unit and UI tests for this bump (a version-only change), the on-phone check, adding build 15 to a tester group (Jenna), and `backup.sh`.
 

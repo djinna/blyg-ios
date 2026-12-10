@@ -34,6 +34,15 @@ nonisolated enum PhotoSize: String, CaseIterable, Sendable, Equatable {
         }
     }
 
+    /// How much of the post's width the photo takes, for the preview under the picker.
+    var fraction: Double {
+        switch self {
+        case .full: 1
+        case .medium: 0.66
+        case .small: 0.33
+        }
+    }
+
     /// Nothing for full: a photo with no size already fills the post.
     var attribute: String {
         switch self {

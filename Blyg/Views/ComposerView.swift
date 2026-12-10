@@ -17,8 +17,10 @@ struct ComposerView: View {
     /// True while picked photos are being read; Add and Post wait for it, so no photo is missed or reordered.
     @State private var importing = false
     @State private var photos: [PickedPhoto] = []
-    /// Whether the blyg posted to bakes photo widths; the Size control shows only then.
-    @State private var canSizePhotos = false
+    /// What each blyg's Studio said when asked whether it bakes photo widths, by blyg. Only a confirmed answer for the
+    /// blyg being posted to shows the Size control or writes a width.
+    @State private var bakesWidth: [URL: Bool] = [:]
+    private var canSizePhotos: Bool { target.flatMap { bakesWidth[$0] } ?? false }
     @State private var step: PostStep?
     @State private var error: String?
     @FocusState private var textFocused: Bool
@@ -200,9 +202,13 @@ struct ComposerView: View {
                 #endif
             }
             .onChange(of: pickedItems) { _, items in loadPhotos(items) }
+            .task(id: SizeProbe(target: target, hasPhotos: !photos.isEmpty)) {
+                guard let target, !photos.isEmpty, bakesWidth[target] == nil else { return }
+                let answer = await model.bakesPhotoWidth(postingFrom: target)
+                guard !Task.isCancelled else { return }
+                bakesWidth[target] = answer
+            }
             .task(id: target) {
-                canSizePhotos = false
-                if let target { canSizePhotos = await model.bakesPhotoWidth(postingFrom: target) }
                 guard let replyTo, let target, !passageText.isEmpty else { return }
                 quoting = nil
                 quoting = await model.quoteAvailability(postingFrom: target, replyingTo: replyTo.origin)
@@ -390,9 +396,10 @@ struct ComposerView: View {
     @ViewBuilder private func photoRow(_ photo: Binding<PickedPhoto>) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             photo.wrappedValue.preview.resizable().scaledToFit()
-                .frame(maxWidth: .infinity, maxHeight: 220, alignment: .leading)
+                .photoPreviewSize(canSizePhotos ? photo.wrappedValue.upload.size : .full, maxHeight: 220)
                 .clipShape(.rect(cornerRadius: 2))
-                .accessibilityHidden(true)
+                .accessibilityLabel("Photo preview")
+                .accessibilityIdentifier("photoPreview")
             TextField("Describe the photo for people who can't see it", text: photo.upload.alt, axis: .vertical)
                 .font(theme.prose().italic())
                 .frame(minHeight: 44)

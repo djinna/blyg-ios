@@ -29,8 +29,10 @@ final class ShareModel {
     var step: PostStep?
     var error: String?
     var loading = true
-    /// Whether the chosen blyg bakes photo widths; the Size control shows only then.
-    var canSizePhotos = false
+    /// What each blyg's Studio said when asked whether it bakes photo widths. Only a confirmed answer for the blyg
+    /// being posted to shows the Size control or writes a width.
+    var bakesWidth: [URL: Bool] = [:]
+    var canSizePhotos: Bool { target.flatMap { bakesWidth[$0] } ?? false }
 
     private let context: NSExtensionContext?
     private let tokens = KeychainTokenStore()
@@ -98,12 +100,13 @@ final class ShareModel {
     }
 
     func checkPhotoSizing() async {
-        canSizePhotos = false
-        guard let target, let connection = connections.first(where: { $0.origin == target }),
+        guard let target, !photos.isEmpty, bakesWidth[target] == nil,
+              let connection = connections.first(where: { $0.origin == target }),
               let token = tokens.token(for: target) else { return }
         let client = StudioClient(api: connection.api, token: token, transport: URLSessionTransport())
-        let supported = await client.bakesPhotoWidth()
-        if self.target == target { canSizePhotos = supported }
+        let answer = await client.bakesPhotoWidth()
+        guard !Task.isCancelled else { return }
+        bakesWidth[target] = answer
     }
 
     func post() {
@@ -153,7 +156,7 @@ struct ShareView: View {
             }
             .navigationTitle(title)
             .navigationBarTitleDisplayMode(.inline)
-            .task(id: model.target) { await model.checkPhotoSizing() }
+            .task(id: SizeProbe(target: model.target, hasPhotos: !model.photos.isEmpty)) { await model.checkPhotoSizing() }
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Cancel") { model.cancel() }.disabled(model.step != nil)
@@ -214,8 +217,8 @@ struct ShareView: View {
             ForEach($model.photos) { $photo in
                 Section(model.photos.count > 1 ? "Photo \((model.photos.firstIndex { $0.id == photo.id } ?? 0) + 1)" : "Photo") {
                     photo.preview.resizable().scaledToFit()
-                        .frame(maxWidth: .infinity, maxHeight: 200, alignment: .leading)
-                        .accessibilityHidden(true)
+                        .photoPreviewSize(model.canSizePhotos ? photo.upload.size : .full, maxHeight: 200)
+                        .accessibilityLabel("Photo preview")
                     TextField("Describe the photo for people who can't see it", text: $photo.upload.alt, axis: .vertical)
                     if model.canSizePhotos { PhotoSizePicker(size: $photo.upload.size) }
                     let id = photo.id

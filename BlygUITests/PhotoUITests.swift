@@ -37,4 +37,53 @@ final class PhotoUITests: XCTestCase {
         post.tap()
         XCTAssertTrue(app.buttons["composeButton"].waitForExistence(timeout: 15), "the composer closes after posting")
     }
+
+    /// Fixture Studios stand in for Studio 0.78.1 (bakes the width) and 0.65.0 (prints the braces).
+    @MainActor
+    private func launch(bakesWidth: Bool) -> XCUIApplication {
+        let app = XCUIApplication()
+        app.launchArguments = ["-useFixtures", "-inMemoryLibrary", "-seedBlyg", "sample.example", "-connectToken", "fixture-token",
+                               "-openComposer", "-seedPhotos", "2"] + (bakesWidth ? [] : ["-noPhotoWidth"])
+        app.launch()
+        return app
+    }
+
+    @MainActor
+    func testSizeControlStartsAtFullAndResizesOnlyItsOwnPreviewFromTheSameLeftEdge() throws {
+        let app = launch(bakesWidth: true)
+        let previews = app.images.matching(identifier: "photoPreview")
+        XCTAssertTrue(previews.firstMatch.waitForExistence(timeout: 15), "the photos show:\n\(app.debugDescription)")
+        let sizes = app.segmentedControls.matching(identifier: "photoSize")
+        XCTAssertEqual(sizes.count, 2, "one Size control per photo")
+        XCTAssertTrue(sizes.element(boundBy: 0).buttons["Full"].isSelected, "each photo starts at Full")
+        XCTAssertTrue(sizes.element(boundBy: 1).buttons["Full"].isSelected)
+
+        let first = previews.element(boundBy: 0).frame, second = previews.element(boundBy: 1).frame
+        sizes.element(boundBy: 0).buttons["Small"].tap()
+        XCTAssertTrue(sizes.element(boundBy: 0).buttons["Small"].isSelected)
+        let smaller = previews.element(boundBy: 0).frame
+        XCTAssertLessThan(smaller.width, first.width * 0.5, "Small shows about a third of the width")
+        XCTAssertEqual(smaller.minX, first.minX, accuracy: 1, "the left edge stays put")
+        XCTAssertEqual(previews.element(boundBy: 1).frame.width, second.width, accuracy: 1, "the other photo is unchanged")
+        let shot = XCTAttachment(screenshot: app.screenshot())
+        shot.name = "photo-size-small"
+        shot.lifetime = .keepAlways
+        add(shot)
+
+        sizes.element(boundBy: 0).buttons["Medium"].tap()
+        let medium = previews.element(boundBy: 0).frame
+        XCTAssertGreaterThan(medium.width, smaller.width)
+        XCTAssertLessThan(medium.width, first.width)
+        XCTAssertEqual(medium.minX, first.minX, accuracy: 1)
+    }
+
+    @MainActor
+    func testSizeControlIsHiddenWhenTheStudioPrintsTheBraces() throws {
+        let app = launch(bakesWidth: false)
+        XCTAssertTrue(app.images.matching(identifier: "photoPreview").firstMatch.waitForExistence(timeout: 15))
+        XCTAssertTrue(app.buttons["Remove photo"].firstMatch.exists)
+        sleep(2) // the control would appear once the Studio's answer arrived
+        XCTAssertEqual(app.segmentedControls.matching(identifier: "photoSize").count, 0)
+        XCTAssertFalse(app.buttons["Small"].exists)
+    }
 }
