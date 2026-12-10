@@ -1,5 +1,8 @@
 # AGENTLOG
 
+- 2026-12-10 00:05 ET · claude-code (in Infinitary) · anthropic/claude-haiku-5-5
+  Bumped `CURRENT_PROJECT_VERSION` to 15 in all six target settings (commit `01cd83f`, on `inf/testflight-build-15-c8d8`, which matched `main` at that point), then ran `scripts/testflight.sh`: "Upload succeeded". The upload was Jenna's "Upload now with the multi-photo posting change" choice; responses (BLI-20) was discarded and isn't in it. Build 15 also carries the Apple Watch app and the feed link styling already on `main`. Not run: the unit and UI tests for this bump (a version-only change), the on-phone check, adding build 15 to a tester group (Jenna), and `backup.sh`.
+
 - 2026-12-09 · claude-code (in Infinitary) · anthropic/claude-sonnet-5-5
   Built the posting-only Apple Watch app (route A through the iPhone; complication; "Post to Blyglet" App Intent), as one change on top of build 14 (details in `BUILD.md`). A first run crashed the iPhone app in my simulator (WatchConnectivity calls the bridge off the main actor; fixed with `nonisolated`), which showed as two "Blyg quit unexpectedly" dialogs. Simulator proof, on-wrist check and `backup.sh` still to do.
 
