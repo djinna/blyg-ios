@@ -130,7 +130,7 @@
   - Targets: `BlygWatch` (`net.jdbb.blyg.watchkitapp`, watchOS 11, embedded at `Blyg.app/Watch`) and `BlygWatchWidget` (complication). Every target keeps the same `CURRENT_PROJECT_VERSION` and `MARKETING_VERSION`.
   - Check, then Post (a mistaken dictation is public once sent); text only; the blyg is always named; nothing is queued, a failed draft stays with Try again; one post per draft id.
   - "Post to Blyglet" (Siri, Shortcuts, Action button) is an App Intent in the watch app. Whether a spoken post reaches a phone with Blyglet swiped away is proved only on a real watch; if not, Siri fills in the check screen.
-  - `Shared/` compiles for watchOS minus `PhotoPrep.swift`. Project-file keys found by `xcodebuild -convert-project`: the embed phase uses `relative-path`, and a wrong key is ignored silently.
+  - `Shared/` compiles for watchOS minus `PhotoPrep.swift` and `PickedPhoto.swift` (both iOS-only image code). Project-file keys found by `xcodebuild -convert-project`: the embed phase uses `relative-path`, and a wrong key is ignored silently.
 
 - **"Replying to" never guesses a page (2026-12-01).** Studio cites the answered post's data document when it doesn't hold the post (its decision #85), so a cited `.json` address isn't linked.
   - The page is, in order: the saved post's; one fetched earlier this session; the cited page; else the one the post itself names, read from its blyg (`blyg.json` and the item) when the reply is opened, with the checks quote cards use.
