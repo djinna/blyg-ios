@@ -277,10 +277,11 @@ struct StampTests {
 
     /// "The preview matches what posts": with no bytes at all, nothing can be posted.
     @Test func aPhotoThatCannotBeEncodedBlocksThePost() throws {
-        var photo = try PickedPhoto(data: Self.photo())
+        // Added with the stamp on, so there are no unstamped bytes to keep.
+        var photo = try PickedPhoto(data: Self.photo(), stamp: PhotoStamp(isOn: true))
         #expect(!photo.blocksPosting)
         photo.encode = { _ in throw PhotoPrep.Failure.tooLarge }
-        photo.setStamp(true)
+        photo.setCorner(.topLeft)
         #expect(!photo.isPrepared)
         #expect(photo.blocksPosting)
     }
