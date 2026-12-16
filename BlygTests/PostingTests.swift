@@ -24,6 +24,10 @@ final class FakeTransport: HTTPTransport, @unchecked Sendable {
 
     func set(_ key: String, _ answer: (Int, String)) { lock.withLock { answers[key] = answer } }
 
+    /// An `ETag` header to send with every answer for `key`.
+    func tag(_ key: String, _ etag: String) { lock.withLock { etags[key] = etag } }
+    private var etags: [String: String] = [:]
+
     /// The next answers for `key`, one per request in order; once used up, the table's answer for it applies.
     /// Status -1 is a connection that times out.
     func queue(_ key: String, _ next: [(Int, String)]) { lock.withLock { queued[key] = next } }
@@ -50,7 +54,8 @@ final class FakeTransport: HTTPTransport, @unchecked Sendable {
         }
         if answer?.0 == -1 { throw URLError(.timedOut) }
         let (status, body) = answer ?? (404, #"{"code":"not-found","message":"not found"}"#)
-        return (Data(body.utf8), HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil, headerFields: nil)!)
+        let headers = lock.withLock { etags[key] }.map { ["ETag": $0] }
+        return (Data(body.utf8), HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil, headerFields: headers)!)
     }
 }
 
@@ -58,6 +63,11 @@ final class FakeTransport: HTTPTransport, @unchecked Sendable {
 enum SandboxResponses {
     static let api = URL(string: "https://blyg-sandbox.exe.xyz/api")!
     static let origin = URL(string: "https://blyg-sandbox.exe.xyz/")!
+
+    /// `listContacts` (Studio 0.80.0, 2026-12-16), recorded with Studio's JS SDK, with its ETag. The sandbox's one
+    /// contact is a real blyg's owner, so their handle, name and address are swapped for fictional ones.
+    static let contacts = #"{"contacts":[{"id":"c1c1c1c1c1c1c1c1c1c1c1c1c1","handle":"ada","name":"Ada Example","url":"https://ada.example/","ids":[],"created":"2026-01-05T12:00:00Z","updated":"2026-01-05T12:00:00Z"}]}"#
+    static let contactsETag = #"W/"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef""#
     static let id = "751gper24gax515bjszqjhjdd1"
     static let created = #"{"id":"751gper24gax515bjszqjhjdd1","revision":1,"kind":"fragment","status":"draft","created":"2026-11-20T21:37:10Z","updated":"2026-11-20T21:37:10Z","version":0,"contentMd":"Probe from the Blyg iOS build: [a link](https://example.org/)","dirty":true,"stubOf":null,"forkedFrom":null,"forkCite":null,"provenance":[],"responses":"default","highlight":"default"}"#
     static let media = #"{"id":"r1zx2ewh","url":"https://blyg-sandbox.exe.xyz/media/r1zx2ewh/c414cd0e204de974f73753c7e28d7638e7b3691bb8b1a2bab6b25bb7fed7ce77.png","mime":"image/png","revision":2}"#

@@ -38,6 +38,19 @@ nonisolated struct StudioMedia: Decodable, Sendable, Equatable {
     var revision: Int?
 }
 
+/// One person in a Studio's address book (`listContacts`). Studio turns `@handle` into a link to them when the
+/// post is published, so the app only ever writes the handle. Shapes recorded on Studio 0.80.0.
+nonisolated struct StudioContact: Decodable, Sendable, Equatable {
+    var handle: String
+    var name: String
+}
+
+/// A Studio's address book as last read, with the validator that asks whether it has changed since.
+nonisolated struct ContactBook: Sendable, Equatable {
+    var contacts: [StudioContact]
+    var etag: String?
+}
+
 /// One of a Studio's subscriptions (`listSubscriptions`): a blyg (`kind: "blyg"`) or a plain feed (`kind: "rss"`,
 /// whose `origin` Studio sets to its `feedUrl`). The app follows both, but not a hopper subscription.
 nonisolated struct StudioSubscription: Decodable, Sendable, Equatable {
@@ -273,6 +286,16 @@ nonisolated struct StudioClient: Sendable {
         return all
     }
 
+    /// The address book (Studio 0.55.0 and later; older ones answer 404), or nil when it hasn't changed since
+    /// `etag`. Needs the read permission, like `listSubscriptions`.
+    func listContacts(etag: String? = nil) async throws -> ContactBook? {
+        struct Answer: Decodable { var contacts: [StudioContact] }
+        let (data, response) = try await exchange(Requests.listContacts(api: api, token: token, etag: etag))
+        if response.statusCode == 304, etag != nil { return nil }
+        let answer: Answer = try Self.decode(data, response)
+        return ContactBook(contacts: answer.contacts, etag: response.value(forHTTPHeaderField: "ETag"))
+    }
+
     func updateItem(id: String, contentMd: String, expectedRevision: Int) async throws -> StudioItem {
         try await send(Requests.updateItem(api: api, token: token, id: id, contentMd: contentMd, expectedRevision: expectedRevision))
     }
@@ -287,11 +310,19 @@ nonisolated struct StudioClient: Sendable {
     }
 
     private func send<T: Decodable>(_ request: URLRequest) async throws -> T {
+        let (data, response) = try await exchange(request)
+        return try Self.decode(data, response)
+    }
+
+    private func exchange(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
         // Every request made here carries the token, so none leaves over anything but https.
         guard let url = request.url, Self.isHTTPS(url) else { throw Self.needsHTTPS }
-        let (data, response) = try await transport.send(request)
+        return try await transport.send(request)
+    }
+
+    private static func decode<T: Decodable>(_ data: Data, _ response: HTTPURLResponse) throws -> T {
         guard (200..<300).contains(response.statusCode) else {
-            throw Self.error(status: response.statusCode, data: data)
+            throw error(status: response.statusCode, data: data)
         }
         return try JSONDecoder().decode(T.self, from: data)
     }
@@ -350,6 +381,16 @@ nonisolated enum Requests {
         var url = api.appending(path: "subscriptions")
         if let cursor { url.append(queryItems: [URLQueryItem(name: "cursor", value: cursor)]) }
         return request("GET", url, token: token)
+    }
+
+    static func listContacts(api: URL, token: String, etag: String?) -> URLRequest {
+        var req = request("GET", api.appending(path: "contacts"), token: token)
+        if let etag {
+            req.setValue(etag, forHTTPHeaderField: "If-None-Match")
+            // Otherwise URLSession's own cache may answer in place of the 304.
+            req.cachePolicy = .reloadIgnoringLocalCacheData
+        }
+        return req
     }
 
     static func updateItem(api: URL, token: String, id: String, contentMd: String, expectedRevision: Int) -> URLRequest {

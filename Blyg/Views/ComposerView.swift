@@ -27,6 +27,10 @@ struct ComposerView: View {
     private var canSizePhotos: Bool { target.flatMap { bakesWidth[$0] } ?? false }
     @State private var step: PostStep?
     @State private var error: String?
+    /// Where the cursor is in the post text, to find the `@` word being typed.
+    @State private var selection: TextSelection?
+    /// Each posting blyg's address book, as read since the composer opened.
+    @State private var contacts: [URL: [StudioContact]] = [:]
     @FocusState private var textFocused: Bool
     /// The words quoted from the post being answered, if any.
     @State private var passage: String?
@@ -61,6 +65,14 @@ struct ComposerView: View {
     private var draft: PostDraft {
         PostDraft(text: text, link: linkURL, linkTitle: linkTitle, photos: photos.map(\.upload)).sizing(canSizePhotos)
     }
+    /// The `@` word at the cursor, when someone in the posting blyg's address book matches it.
+    private var mention: (query: Mentions.Query, people: [StudioContact])? {
+        guard textFocused, step == nil, let target, let book = contacts[target],
+              case .selection(let range) = selection?.indices, range.isEmpty,
+              let query = Mentions.query(in: text, cursor: range.lowerBound) else { return nil }
+        let people = Mentions.suggestions(for: query.letters, in: book)
+        return people.isEmpty ? nil : (query, people)
+    }
     private var linkIsInvalid: Bool { !link.trimmingCharacters(in: .whitespaces).isEmpty && linkURL == nil }
 
     var body: some View {
@@ -72,7 +84,7 @@ struct ComposerView: View {
                     targetRow
                     if let replyTo, !passageText.isEmpty { quoteControls(replyTo) }
                     if let replyTo, let passage, !wordsAbove { quoteCard(passage, from: replyTo) }
-                    TextEditor(text: $text)
+                    TextEditor(text: $text, selection: $selection)
                         .font(theme.prose(.title3))
                         .lineSpacing(theme.proseLineSpacing)
                         .foregroundStyle(theme.ink)
@@ -165,6 +177,11 @@ struct ComposerView: View {
             }
             #endif
             }
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                if let mention {
+                    MentionBar(people: mention.people) { person in insert(person, at: mention.query) }
+                }
+            }
             .background(theme.page)
             .navigationTitle(replyTo == nil ? "New fragment" : "Reply")
             .navigationBarTitleDisplayMode(.inline)
@@ -209,6 +226,12 @@ struct ComposerView: View {
                 let answer = await model.bakesPhotoWidth(postingFrom: target)
                 guard !Task.isCancelled else { return }
                 bakesWidth[target] = answer
+            }
+            .task(id: target) {
+                guard let target else { return }
+                let book = await model.contacts(postingFrom: target)
+                guard !Task.isCancelled else { return }
+                contacts[target] = book
             }
             .task(id: target) {
                 guard let replyTo, let target, !passageText.isEmpty else { return }
@@ -311,6 +334,12 @@ struct ComposerView: View {
         return (image, ["{Exif}": ["DateTimeOriginal": "2026:12:01 10:30:00"]])
     }
     #endif
+
+    private func insert(_ person: StudioContact, at query: Mentions.Query) {
+        let result = Mentions.insert(person.handle, at: query, in: text)
+        text = result.text
+        selection = TextSelection(insertionPoint: result.cursor)
+    }
 
     /// The Studio's name for the replied-to blyg, when it can quote from it.
     private var quoteSubscription: String? {

@@ -233,6 +233,13 @@ nonisolated enum Fixtures {
         "GET https://sample.example/api/subscriptions": Response(status: 200, contentType: "application/json", body: """
             {"items":[{"id":"sub-elsewhere","kind":"blyg","origin":"https://elsewhere.example/blyg/","title":"Elsewhere Journal"}],"page":{"limit":100,"nextCursor":null}}
             """),
+        // Fictional people, in the shape Studio's `listContacts` answers, sorted by handle.
+        "GET https://sample.example/api/contacts": Response(status: 200, contentType: "application/json", body: """
+            {"contacts":[\
+            {"id":"c1c1c1c1c1c1c1c1c1c1c1c1c1","handle":"ada","name":"Ada Example","url":"https://ada.example/","ids":[],"created":"2026-11-19T10:00:00Z","updated":"2026-11-19T10:00:00Z"},\
+            {"id":"c2c2c2c2c2c2c2c2c2c2c2c2c2","handle":"alan","name":"Alan Placeholder","url":"https://alan.example/","ids":[],"created":"2026-11-19T10:00:00Z","updated":"2026-11-19T10:00:00Z"},\
+            {"id":"c3c3c3c3c3c3c3c3c3c3c3c3c3","handle":"grace","name":"Grace Sample","url":"https://grace.example/","ids":[],"created":"2026-11-19T10:00:00Z","updated":"2026-11-19T10:00:00Z"}]}
+            """),
         "POST https://sample.example/api/items": Response(status: 201, contentType: "application/json", body: """
             {"id":"\(draftId)","revision":1,"kind":"fragment","status":"draft","created":"2026-11-20T21:37:10Z","updated":"2026-11-20T21:37:10Z","version":0,"contentMd":"Hello","dirty":true,"stubOf":null,"forkedFrom":null,"forkCite":null,"provenance":[],"responses":"default","highlight":"default"}
             """),

@@ -54,6 +54,8 @@ final class LibraryModel {
     /// Blogrolls being followed (`followBlogroll`), and the blygs unfollowed meanwhile, which they skip.
     @ObservationIgnored private var blogrollsUnderWay = 0
     @ObservationIgnored private var unfollowedDuringBlogroll: Set<URL> = []
+    /// Each posting blyg's Studio address book, kept while the app runs and never saved.
+    @ObservationIgnored private var contactBooks: [URL: ContactBook] = [:]
     /// blygger.com's directory, as last fetched, for `directory()`; and the fetch under way, which callers share.
     @ObservationIgnored private var directoryCopy: (fetched: Date, listings: [Directory.Listing])?
     @ObservationIgnored private var directoryFetch: Task<[Directory.Listing], Error>?
@@ -794,6 +796,7 @@ final class LibraryModel {
 
     func disconnect(_ origin: URL) {
         tokens.remove(for: origin)
+        contactBooks[origin] = nil
         tokenHolders.remove(origin)
         onConnectionsChanged?()
         guard let index = library.blygs.firstIndex(where: { $0.origin == origin }) else { return }
@@ -1259,6 +1262,26 @@ final class LibraryModel {
     func bakesPhotoWidth(postingFrom origin: URL) async -> Bool {
         guard let client = poster(for: origin)?.client else { return false }
         return await client.bakesPhotoWidth()
+    }
+
+    /// Who the composer can suggest when posting from `origin`: its Studio's address book, asked again each time
+    /// with the kept copy's validator. Empty when there's no one to suggest or the book can't be read now
+    /// (an older Studio has none), and the composer then shows nothing.
+    func contacts(postingFrom origin: URL) async -> [StudioContact] {
+        guard let client = poster(for: origin)?.client else { return [] }
+        let kept = contactBooks[origin]
+        do {
+            let book = try await Self.contactBook(of: client, since: kept?.etag) ?? kept
+            guard isConnected(origin) else { return [] } // disconnected while the answer was on its way
+            contactBooks[origin] = book
+            return book?.contacts ?? []
+        } catch {
+            return []
+        }
+    }
+
+    @concurrent nonisolated private static func contactBook(of client: StudioClient, since etag: String?) async throws -> ContactBook? {
+        try await client.listContacts(etag: etag)
     }
 
     func quoteAvailability(postingFrom: URL, replyingTo: URL) async -> QuoteAvailability {
