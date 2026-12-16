@@ -4,6 +4,7 @@ import UniformTypeIdentifiers
 
 /// "Post to blyg" from any app's share sheet. It reads the shared page, text or up to four photos,
 /// and the blygs this phone is connected to from the shared Keychain, then posts with the same code as the app.
+/// A shared page that belongs to a blyg is also offered for following (`FollowOffer`).
 final class ShareViewController: UIViewController {
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -14,7 +15,10 @@ final class ShareViewController: UIViewController {
         host.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         view.addSubview(host.view)
         host.didMove(toParent: self)
-        Task { await model.load() }
+        Task {
+            await model.load()
+            await model.checkFollow()
+        }
     }
 }
 
@@ -36,6 +40,10 @@ final class ShareModel {
 
     private let context: NSExtensionContext?
     private let tokens = KeychainTokenStore()
+    private let follows = KeychainFollowStore()
+    /// What to say about the shared page's blyg; nil while looking, and for a page that isn't one.
+    var follow: FollowOffer?
+    var followFailed = false
 
     init(context: NSExtensionContext?) {
         self.context = context
@@ -80,6 +88,23 @@ final class ShareModel {
                     }
                 }
             }
+        }
+    }
+
+    /// Asks the shared page's own site whether it's a blyg. Posting doesn't wait for the answer.
+    func checkFollow() async {
+        guard let page = linkURL else { return }
+        follow = await FollowOffer.check(page, fetcher: URLSessionFetcher(), store: follows)
+    }
+
+    func askToFollow() {
+        guard case .offer(let address, let title) = follow else { return }
+        do {
+            try follows.save(FollowRequest(address: address, title: title, asked: .now))
+            follow = .requested(title: title)
+            followFailed = false
+        } catch {
+            followFailed = true
         }
     }
 
@@ -144,11 +169,16 @@ struct ShareView: View {
     var body: some View {
         NavigationStack {
             Group {
-                if model.connections.isEmpty {
+                if model.connections.isEmpty && model.follow == nil {
                     ContentUnavailableView {
                         Label("No blyg connected", systemImage: "square.and.pencil")
                     } description: {
-                        Text("Open Blyglet, go to Your blygs, open your blyg, tap ⓘ and connect it with a token. Then share again.")
+                        Text(Self.connectHint)
+                    }
+                } else if model.connections.isEmpty {
+                    Form {
+                        followSection
+                        Section("No blyg connected") { Text(Self.connectHint) }
                     }
                 } else {
                     form
@@ -159,7 +189,9 @@ struct ShareView: View {
             .task(id: SizeProbe(target: model.target, hasPhotos: !model.photos.isEmpty)) { await model.checkPhotoSizing() }
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { model.cancel() }.disabled(model.step != nil)
+                    // With nothing to post, leaving after Follow isn't giving anything up.
+                    Button(model.connections.isEmpty && model.follow?.isSettled == true ? "Done" : "Cancel") { model.cancel() }
+                        .disabled(model.step != nil)
                 }
                 if !model.connections.isEmpty {
                     ToolbarItem(placement: .confirmationAction) {
@@ -181,8 +213,36 @@ struct ShareView: View {
 
     private var title: String { "Post to blyg" }
 
+    private static let connectHint = "Open Blyglet, go to Your blygs, open your blyg, tap ⓘ and connect it with a token. Then share again."
+
+    @ViewBuilder private var followSection: some View {
+        switch model.follow {
+        case .offer(_, let title):
+            Section {
+                Text("\(title) is a blyg").font(.headline)
+                Button("Follow in Blyglet") { model.askToFollow() }
+            } footer: {
+                if model.followFailed {
+                    Text("Couldn't save that. In Blyglet, use Add a blyg.").foregroundStyle(.red)
+                }
+            }
+        case .requested(let title):
+            Section {
+                Text("\(title) is a blyg").font(.headline)
+                Label("Blyglet will follow it when you next open the app", systemImage: "checkmark")
+            }
+        case .followed(let title):
+            Section {
+                Label("You follow \(title)", systemImage: "checkmark")
+            }
+        case nil:
+            EmptyView()
+        }
+    }
+
     private var form: some View {
         Form {
+            followSection
             Section {
                 if model.connections.count > 1 {
                     Picker("Post to", selection: $model.target) {

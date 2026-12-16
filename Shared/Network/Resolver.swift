@@ -5,6 +5,9 @@ import Foundation
 /// blyg resolves to the whole blyg, as the spec allows. Failure comes with the trail of URLs tried.
 nonisolated struct Resolver: Sendable {
     let fetcher: any Fetching
+    /// The Share extension offers only blygs: a plain feed is then neither read nor returned, which spares it
+    /// parsing one. Everything that finds a blyg is the same.
+    var blygsOnly = false
     /// §12: resolution is bounded at six fetches.
     static let maxFetches = 6
 
@@ -75,7 +78,7 @@ nonisolated struct Resolver: Sendable {
                     }
                     discovered = Self.relAlternateFeed(in: html).flatMap { BlygURL.resolve(HTMLText.decodeEntities($0), against: result.finalURL) }
                 }
-                heldFeed = Self.plainFeed(result)
+                heldFeed = blygsOnly ? nil : Self.plainFeed(result)
             }
         }
 
@@ -97,7 +100,7 @@ nonisolated struct Resolver: Sendable {
                    let found = await probeManifest(url) {
                     return found
                 }
-                if let feed = Self.plainFeed(result) { return feed }
+                if !blygsOnly, let feed = Self.plainFeed(result) { return feed }
             }
         }
         throw Failure.notFound(tried: tried, answered: answered)

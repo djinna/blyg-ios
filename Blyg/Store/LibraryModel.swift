@@ -34,6 +34,15 @@ final class LibraryModel {
     private let fetcher: any Fetching
     private let tokens: any TokenStore
     var tokenStore: any TokenStore { tokens }
+    /// What the Share extension and the app tell each other about following (`FollowRequest`).
+    private let follows: any FollowStore
+    /// The followed addresses last written there, so it's only written when they change.
+    @ObservationIgnored private var publishedFollows: Set<URL>?
+    /// Share sheet requests tried since the app opened: each gets one try per launch.
+    @ObservationIgnored private var triedRequests: Set<String> = []
+    /// Passes over the share sheet's requests under way, and the blygs unfollowed meanwhile, which they skip.
+    @ObservationIgnored private var requestPasses = 0
+    @ObservationIgnored private var unfollowedDuringRequests: Set<URL> = []
     private let transport: any HTTPTransport
     private let buildTimeline: @Sendable (Library) -> [TimelineEntry]
     /// While several blygs are being refreshed at once, the least time between one timeline rebuild finishing
@@ -55,12 +64,13 @@ final class LibraryModel {
     /// `buildTimeline` is `Library.timeline()` in the app; tests pass their own to count and hold rebuilds,
     /// and their own `timelinePace` so they needn't depend on half a second passing or not.
     init(store: (any LibraryPersisting)?, fetcher: any Fetching, tokens: any TokenStore = MemoryTokenStore(),
-         transport: any HTTPTransport = URLSessionTransport(),
+         follows: any FollowStore = MemoryFollowStore(), transport: any HTTPTransport = URLSessionTransport(),
          buildTimeline: @escaping @Sendable (Library) -> [TimelineEntry] = { $0.timeline() },
          timelinePace: Duration = .milliseconds(500)) {
         self.store = store
         self.fetcher = fetcher
         self.tokens = tokens
+        self.follows = follows
         self.transport = transport
         self.buildTimeline = buildTimeline
         self.timelinePace = timelinePace
@@ -81,6 +91,7 @@ final class LibraryModel {
         // The one build on the main actor: the app opens with its saved posts already in place.
         rows = buildTimeline(library)
         lastRebuild = .now // the first blygs to answer wait out the pace like any others, and share a rebuild
+        publishFollows()
     }
 
     var isRefreshingAny: Bool { !refreshing.isEmpty || refreshingTogether > 0 }
@@ -120,15 +131,16 @@ final class LibraryModel {
         await Resolver(fetcher: fetcher).nearby(after: error, for: input)
     }
 
-    /// Who asked for a follow: the person, or a list followed on their behalf, a Studio's (`followFromStudio`) or
-    /// a blogroll (`followBlogroll`).
-    private enum Asker { case person, studioList, blogroll }
+    /// Who asked for a follow: the person, the person earlier from the share sheet (`followRequested`), or a list
+    /// followed on their behalf, a Studio's (`followFromStudio`) or a blogroll (`followBlogroll`).
+    private enum Asker { case person, shareSheet, studioList, blogroll }
 
     /// The blygs unfollowed by hand while lists of this kind were being worked through: a follow such a list asks
     /// for doesn't bring them back. The person can always follow one again.
     private func unfollowedMeanwhile(for asker: Asker) -> Set<URL> {
         switch asker {
         case .person: []
+        case .shareSheet: unfollowedDuringRequests
         case .studioList: unfollowedDuringStudioFollow
         case .blogroll: unfollowedDuringBlogroll
         }
@@ -164,6 +176,9 @@ final class LibraryModel {
         for address in Set([resolved.origin, asked].compactMap { $0 }) {
             unreachableThisLaunch[address] = nil
             noLongerPending(address, in: batch)
+            // Added by hand while a share sheet request for it was still waiting: that's done too. The request's
+            // own pass clears it only once the library is written.
+            if asker == .person { follows.removeRequest(address) }
             // A Studio's list is asking after this same address right now: whatever its own answer, it's been dealt with.
             if !forStudio, followsUnderWay[address] != nil { followedByHandDuringStudioFollow.insert(address) }
         }
@@ -205,6 +220,9 @@ final class LibraryModel {
         // (Or it may be further down a list being worked through, its turn still to come.)
         if studioListsUnderWay > 0 || !followsUnderWay.isEmpty { unfollowedDuringStudioFollow.insert(origin) }
         if blogrollsUnderWay > 0 { unfollowedDuringBlogroll.insert(origin) }
+        // A share sheet request still waiting for this blyg would bring it back.
+        follows.removeRequest(origin)
+        if requestPasses > 0 { unfollowedDuringRequests.insert(origin) }
         // The same rows a rebuild would leave, without rescanning every post on the main actor: taken out in
         // place, and a blyg with no posts showing changes nothing, so views aren't told and no row is copied.
         let shown = rows.count
@@ -221,6 +239,48 @@ final class LibraryModel {
         // The one case the rows left aren't what a rebuild would leave: the feed was full, so other blygs' posts
         // were waiting below its last row, and now there's room for them. A rebuild, off the main actor, brings them in.
         if shown >= FeedWindow.maxPosts, rows.count < shown { Task { await rebuildTimeline() } }
+    }
+
+    /// Follows what was asked for from the share sheet (`FollowRequest`), oldest first, as Add a blyg does. Called
+    /// at launch and on coming to the foreground. A request is cleared once its blyg is in the saved library; one
+    /// that fails waits for the next launch, and is given up after as many tries as a Studio's list gets.
+    func followRequested() async {
+        let waiting = follows.requests().filter { triedRequests.insert($0.id).inserted }
+        guard !waiting.isEmpty else { return }
+        requestPasses += 1
+        defer {
+            requestPasses -= 1
+            if requestPasses == 0 { unfollowedDuringRequests = [] }
+        }
+        for request in waiting {
+            // Gone if it was unfollowed, or added by hand, while the ones before it were followed.
+            guard follows.requests().contains(where: { $0.id == request.id }) else { continue }
+            do {
+                try await add(request.address.absoluteString, in: nil, by: .shareSheet)
+                await saveFinished()
+                if !saveFailed { follows.removeRequest(request.address) }
+            } catch {
+                guard var current = follows.requests().first(where: { $0.id == request.id }) else { continue }
+                current.tries += 1
+                if current.tries >= PendingFollow.maxAttempts {
+                    follows.removeRequest(current.address)
+                } else {
+                    try? follows.save(current)
+                }
+            }
+        }
+    }
+
+    /// Tells the share sheet which blygs are followed, so it says so instead of offering.
+    private func publishFollows() {
+        let followed = Set(library.blygs.filter { !$0.isFeed }.map(\.origin))
+        guard followed != publishedFollows else { return }
+        do {
+            try follows.saveFollowed(followed)
+            publishedFollows = followed
+        } catch {
+            Log.store.error("couldn't share the followed list: \(String(describing: error), privacy: .public)")
+        }
     }
 
     func refreshAll() async {
@@ -433,6 +493,7 @@ final class LibraryModel {
     /// refreshed at once, and one save at their end covers them all. Not in the background, though: there iOS
     /// may stop the app before that end comes, so each blyg is saved as it arrives, as it always was.
     private func save(in batch: Batch? = nil) {
+        publishFollows()
         guard store != nil else { return }
         if let batch, !inBackground {
             awaitingSave.insert(batch.id)

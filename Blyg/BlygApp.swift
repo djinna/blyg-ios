@@ -26,11 +26,13 @@ struct BlygApp: App {
     static func makeModel() -> LibraryModel {
         var store: LibraryStore? = LibraryStore.appSupport()
         var tokens: any TokenStore = KeychainTokenStore()
+        var follows: any FollowStore = KeychainFollowStore()
         var buildTimeline: @Sendable (Library) -> [TimelineEntry] = { $0.timeline() }
         #if DEBUG
         if LaunchFlags.has(LaunchFlags.inMemory) {
             store = nil
             tokens = MemoryTokenStore()
+            follows = MemoryFollowStore()
         }
         if LaunchFlags.has(LaunchFlags.useFixtures) {
             // The fixture blyg's posts are dated November 2026. The feed's window is measured from then (or from
@@ -39,8 +41,17 @@ struct BlygApp: App {
             buildTimeline = { $0.timeline(now: now) }
         }
         #endif
-        return LibraryModel(store: store, fetcher: URLSessionFetcher(), tokens: tokens, transport: apiTransport(),
+        return LibraryModel(store: store, fetcher: fetcher(), tokens: tokens, follows: follows, transport: apiTransport(),
                             buildTimeline: buildTimeline)
+    }
+
+    /// The public-file fetcher, with the DEBUG fixture network when the app runs with -useFixtures.
+    static func fetcher() -> URLSessionFetcher {
+        let config = URLSessionFetcher.defaultConfiguration()
+        #if DEBUG
+        if LaunchFlags.has(LaunchFlags.useFixtures) { config.protocolClasses = [FixtureURLProtocol.self] }
+        #endif
+        return URLSessionFetcher(configuration: config)
     }
 
     /// The owner-API transport, with the DEBUG fixture network when the app runs with -useFixtures.

@@ -1,5 +1,8 @@
 # AGENTLOG
 
+- 2026-12-16 · claude-code (in Infinitary) · anthropic/claude-sonnet-5-5
+  Follow from the share sheet: a shared page that belongs to a blyg is offered, the request waits in the Keychain and the app follows it on its next open (version entry and decision in `BUILD.md`; privacy page says the sheet now fetches before any tap). The resolver moved into `Shared/`, and downloads stop at 8 MB as they arrive. Not tried on a phone. Build number unchanged, nothing uploaded, and `backup.sh` not run, since no local-only file changed.
+
 - 2026-12-10 · claude-code (in Infinitary) · anthropic/claude-sonnet-5-5
   Added an optional Size control (Full, Medium 66%, Small 33%) under each photo in the composer and share sheet. It writes spec 0.4 §16.10's `{width=N%}` after the image line, and shows only when the blyg's Studio bakes the width, found by a `POST {api}/preview` trial render (`BUILD.md`, privacy page and home page say so). A first width-scaling attempt with `containerRelativeFrame` sent the composer into a layout loop; a small custom layout replaced it. Unit and UI tests pass on `Blyglet-agent`; the live check on the sandbox upgraded to Studio 0.78.1 is not yet done.
 

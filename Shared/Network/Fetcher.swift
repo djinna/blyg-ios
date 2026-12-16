@@ -45,11 +45,6 @@ nonisolated struct URLSessionFetcher: Fetching {
         config.timeoutIntervalForResource = 60
         config.httpShouldSetCookies = false
         config.httpAdditionalHeaders = ["Accept": "application/json, application/rss+xml, application/atom+xml, text/xml, text/html;q=0.8, */*;q=0.5"]
-        #if DEBUG
-        if ProcessInfo.processInfo.arguments.contains(LaunchFlags.useFixtures) {
-            config.protocolClasses = [FixtureURLProtocol.self]
-        }
-        #endif
         return config
     }
 
@@ -60,13 +55,58 @@ nonisolated struct URLSessionFetcher: Fetching {
         // A conditional request is answered by the server, not by the session's own cache, so a 304 arrives as one.
         if !headers.isEmpty { request.cachePolicy = .reloadIgnoringLocalCacheData }
         for (name, value) in headers { request.setValue(value, forHTTPHeaderField: name) }
-        let (data, response) = try await session.data(for: request)
+        let (data, response) = try await CappedDownload(limit: Self.maxBytes).run(session.dataTask(with: request))
         guard let http = response as? HTTPURLResponse else { throw FetchError.notHTTP }
-        guard data.count <= Self.maxBytes else { throw FetchError.tooLarge }
         return FetchResult(data: data, finalURL: http.url ?? url, status: http.statusCode,
                            contentType: http.value(forHTTPHeaderField: "Content-Type"),
                            etag: http.value(forHTTPHeaderField: "ETag"),
                            lastModified: http.value(forHTTPHeaderField: "Last-Modified"))
+    }
+}
+
+/// One response's body, given up as soon as it passes `limit` rather than after it has all arrived: the Share
+/// extension may resolve any page shared to it, and iOS ends an extension that holds too much.
+private nonisolated final class CappedDownload: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+    private let limit: Int
+    // The session calls its delegate one message at a time, and the continuation is set before the task starts.
+    private var body = Data()
+    private var tooLarge = false
+    private var done: CheckedContinuation<(Data, URLResponse?), Error>?
+
+    init(limit: Int) { self.limit = limit }
+
+    func run(_ task: URLSessionDataTask) async throws -> (Data, URLResponse?) {
+        task.delegate = self
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                done = continuation
+                task.resume()
+            }
+        } onCancel: {
+            task.cancel()
+        }
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        guard !tooLarge else { return }
+        if body.count + data.count > limit {
+            tooLarge = true
+            body = Data()
+            dataTask.cancel()
+        } else {
+            body.append(data)
+        }
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        if tooLarge {
+            done?.resume(throwing: FetchError.tooLarge)
+        } else if let error {
+            done?.resume(throwing: error)
+        } else {
+            done?.resume(returning: (body, task.response))
+        }
+        done = nil
     }
 }
 

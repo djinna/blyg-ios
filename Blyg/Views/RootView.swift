@@ -69,6 +69,7 @@ struct RootView: View {
             }
             if phase == .active {
                 model.becameActive()
+                Task { await model.followRequested() }
                 // Only on coming back from the background (launch() refreshes everything; Control Center doesn't count).
                 if wasInBackground {
                     wasInBackground = false
@@ -79,6 +80,8 @@ struct RootView: View {
     }
 
     private func launch() async {
+        // Alongside the rest: what was asked for from the share sheet shouldn't wait for every blyg to refresh.
+        Task { await model.followRequested() }
         #if DEBUG
         if LaunchFlags.has(LaunchFlags.resetConnectNudge) { UserDefaults.standard.removeObject(forKey: "connectNudgeDismissed") }
         if LaunchFlags.has(LaunchFlags.openAdd) { showingAdd = true }
