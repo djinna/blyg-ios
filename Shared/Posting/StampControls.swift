@@ -101,6 +101,7 @@ struct StampControls: View {
                 }
             } label: {
                 HStack { Text("Corner: \(photo.stamp.corner.label)"); Image(systemName: "chevron.up.chevron.down") }
+                    .multilineTextAlignment(.leading)
             }
             .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
             .accessibilityLabel("Corner")
