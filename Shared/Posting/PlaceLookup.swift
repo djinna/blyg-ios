@@ -6,6 +6,8 @@ nonisolated enum PlaceLookup {
     static let noName = "Couldn't find a place name"
 
     static func name(for location: CLLocation) async -> String? {
+        // The last point before the coordinates leave the phone.
+        guard !Task.isCancelled else { return nil }
         if #available(iOS 26.0, *) {
             guard let request = MKReverseGeocodingRequest(location: location),
                   let item = try? await request.mapItems.first else { return nil }

@@ -43,9 +43,13 @@ struct StampTests {
         let picture = try #require(image.cgImage)
         let width = picture.width, height = picture.height
         var pixels = [UInt8](repeating: 0, count: width * height)
-        let context = try #require(CGContext(data: &pixels, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width,
-                                             space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue))
-        context.draw(picture, in: CGRect(x: 0, y: 0, width: width, height: height))
+        // Drawn inside the closure: the context writes through this pointer, which Swift lends only that long.
+        try pixels.withUnsafeMutableBytes { buffer in
+            let context = try #require(CGContext(data: buffer.baseAddress, width: width, height: height, bitsPerComponent: 8,
+                                                 bytesPerRow: width, space: CGColorSpaceCreateDeviceGray(),
+                                                 bitmapInfo: CGImageAlphaInfo.none.rawValue))
+            context.draw(picture, in: CGRect(x: 0, y: 0, width: width, height: height))
+        }
         var box = CGRect.null
         for y in 0..<height {
             for x in 0..<width where pixels[y * width + x] > 180 {
@@ -95,6 +99,17 @@ struct StampTests {
         #expect(photo.canShowPlace, "the phone's own location stands in for the missing GPS")
     }
 
+    /// "Treat invalid offsets as absent": no crash, and the date is still the photo's.
+    @Test(arguments: ["+99999999999999999:00", "+05:99", "-15:00", "+05:xx", "+-5:00"])
+    func aMalformedOffsetIsNoOffset(offset: String) {
+        let read = PhotoMetadata.read(properties: [kCGImagePropertyExifDictionary as String: [
+            kCGImagePropertyExifDateTimeOriginal as String: "2026:12:06 16:31:00",
+            kCGImagePropertyExifOffsetTimeOriginal as String: offset,
+        ]])
+        #expect(read.timeZone == nil)
+        #expect(read.date != nil)
+    }
+
     // MARK: The words and where they go
 
     @Test func dateAndTimeFollowThePhonesLanguageAndClock() throws {
@@ -132,13 +147,26 @@ struct StampTests {
         let data = try Self.photo()
         var photo = try PickedPhoto(data: data)
         let plain = photo.upload.data
-        #expect(plain == (try PhotoPrep.jpeg(PhotoPrep.resized(from: data))))
+        // What a photo uploaded as before the stamp existed: redrawn at its own size, JPEG at 0.85.
+        let format = UIGraphicsImageRendererFormat.default()
+        format.scale = 1
+        let source = try #require(UIImage(data: data))
+        let before = UIGraphicsImageRenderer(size: source.size, format: format).image { _ in
+            source.draw(in: CGRect(origin: .zero, size: source.size))
+        }
+        #expect(plain == before.jpegData(compressionQuality: 0.85))
         photo.setStamp(true)
         #expect(photo.upload.data != plain)
         #expect(try !Self.whiteBox(#require(UIImage(data: photo.upload.data))).isNull, "the stamp is in the uploaded picture")
-        let read = PhotoMetadata.read(from: photo.upload.data)
-        #expect(read.date == nil)
-        #expect(read.coordinate == nil)
+        let emitted = try #require(CGImageSourceCreateWithData(photo.upload.data as CFData, nil))
+        let tags = try #require(CGImageSourceCopyPropertiesAtIndex(emitted, 0, nil) as? [String: Any])
+        #expect(tags[kCGImagePropertyGPSDictionary as String] == nil)
+        let exif = tags[kCGImagePropertyExifDictionary as String] as? [String: Any] ?? [:]
+        let sizeAndColor = [kCGImagePropertyExifPixelXDimension, kCGImagePropertyExifPixelYDimension, kCGImagePropertyExifColorSpace]
+        #expect(Set(exif.keys).subtracting(sizeAndColor.map { $0 as String }).isEmpty, "\(exif)")
+        let tiff = tags[kCGImagePropertyTIFFDictionary as String] as? [String: Any] ?? [:]
+        #expect(tiff[kCGImagePropertyTIFFMake as String] == nil && tiff[kCGImagePropertyTIFFModel as String] == nil)
+        #expect(tiff[kCGImagePropertyTIFFDateTime as String] == nil)
         photo.setStamp(false)
         #expect(photo.upload.data == plain)
     }
@@ -202,6 +230,49 @@ struct StampTests {
         photo.placeAnswered(.failed(PlaceLookup.noName))
         #expect(!photo.stamp.showsPlace)
         #expect(photo.stampLines.count == 1)
+    }
+
+    /// "Nothing new leaves the phone with Place off": a lookup still waiting is dropped and its answer ignored.
+    @Test(arguments: [true, false])
+    func aLookupWithdrawnBeforeItsAnswerChangesNothing(byPlace: Bool) async throws {
+        var photos = [try PickedPhoto(data: Self.photo())]
+        var editor = StampEditor { _, change in change(&photos[0]) }
+        var withdrawn: Bool?
+        editor.findPlace = { _ in
+            withdrawn = Task.isCancelled
+            return (.found("Santa Monica, CA"), nil)
+        }
+        let kept = PhotoStamp.remembered
+        defer { PhotoStamp.remembered = kept }
+        let id = photos[0].id
+        editor.setStamp(true, id)
+        editor.setPlace(true, id)
+        let lookup = try #require(photos[0].lookup)
+        if byPlace { editor.setPlace(false, id) } else { editor.setStamp(false, id) }
+        await lookup.value
+        #expect(withdrawn == true)
+        #expect(photos[0].place == .notLookedUp)
+        #expect(!photos[0].stamp.showsPlace)
+    }
+
+    /// "The preview matches what posts": a stamp that can't be drawn never leaves the earlier one's bytes.
+    @Test func aChangeThatCannotBeDrawnTurnsTheStampOff() throws {
+        var photo = try PickedPhoto(data: Self.photo())
+        let plain = photo.upload.data
+        photo.setStamp(true)
+        let asked = photo.setPlace(true)
+        #expect(asked)
+        photo.placeAnswered(.found("Santa Monica, CA"))
+        var calls = 0
+        photo.encode = { image in
+            calls += 1
+            if calls == 1 { throw PhotoPrep.Failure.tooLarge }
+            return try PhotoPrep.jpeg(image)
+        }
+        _ = photo.setPlace(false)
+        #expect(!photo.stamp.isOn)
+        #expect(photo.upload.data == plain)
+        #expect(photo.upload.alt == "")
     }
 
     @Test func aPickedPhotoWithNoLocationOffersNoPlace() throws {

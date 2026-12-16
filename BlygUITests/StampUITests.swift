@@ -62,6 +62,24 @@ final class StampUITests: XCTestCase {
         XCTAssertEqual(placeAgain.value as? String, "0", "Place starts off")
     }
 
+    /// "Each photo gets its own stamp switch, corner and place."
+    @MainActor
+    func testEachPhotoInAPostKeepsItsOwnStamp() throws {
+        let app = launch(forgetting: true)
+        let stamps = app.switches.matching(identifier: "photoStamp")
+        let corners = app.segmentedControls.matching(identifier: "stampCorner")
+        reveal(stamps.element(boundBy: 0), in: app)
+        flip(stamps.element(boundBy: 0))
+        reveal(corners.element(boundBy: 0), in: app)
+        corners.element(boundBy: 0).buttons["Top left"].tap()
+        reveal(stamps.element(boundBy: 1), in: app)
+        XCTAssertEqual(stamps.element(boundBy: 1).value as? String, "0")
+        flip(stamps.element(boundBy: 1))
+        reveal(corners.element(boundBy: 1), in: app)
+        XCTAssertTrue(corners.element(boundBy: 1).buttons["Bottom right"].isSelected, app.debugDescription)
+        XCTAssertTrue(corners.element(boundBy: 0).buttons["Top left"].isSelected, app.debugDescription)
+    }
+
     @MainActor
     func testAPhotoWithNoDateCannotBeStampedAndSaysWhy() throws {
         let app = launch(forgetting: true)

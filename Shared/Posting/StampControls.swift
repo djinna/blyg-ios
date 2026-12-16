@@ -33,13 +33,17 @@ struct StampEditor {
         var asked: PickedPhoto?
         update(id) { if $0.setPlace(on) { asked = $0 } }
         guard let asked else { return }
-        Task {
+        let lookup = Task {
             let (answer, location) = await findPlace(asked)
+            // Withdrawn meanwhile: the answer is nobody's.
+            guard !Task.isCancelled else { return }
             update(id) {
                 $0.taken?.location = location
                 $0.placeAnswered(answer)
             }
         }
+        // The task can't start before this: both are on the main actor.
+        update(id) { $0.lookup = lookup }
     }
 }
 

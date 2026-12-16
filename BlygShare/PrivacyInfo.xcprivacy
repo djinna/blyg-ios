@@ -2,7 +2,7 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-	<!-- Blyglet (target Blyg) collects nothing and tracks no one. The share extension sends only to the blyg the user posts to. -->
+	<!-- Blyglet (target Blyg) collects nothing and tracks no one. The share extension sends to the blyg the user posts to and, only when the user turns on Place in a date stamp, the photo's coordinates to Apple for the place name. -->
 	<key>NSPrivacyTracking</key>
 	<false/>
 	<key>NSPrivacyTrackingDomains</key>
@@ -12,7 +12,7 @@
 	<!-- Add a reason here whenever the app starts using a required-reason API (UserDefaults: CA92.1, file timestamps: C617.1). -->
 	<key>NSPrivacyAccessedAPITypes</key>
 	<array>
-		<!-- The last blyg posted to from the share sheet is kept in the extension's own UserDefaults. -->
+		<!-- The last blyg posted to from the share sheet, and the date stamp's switch and corner, are kept in the extension's own UserDefaults. -->
 		<dict>
 			<key>NSPrivacyAccessedAPIType</key>
 			<string>NSPrivacyAccessedAPICategoryUserDefaults</string>

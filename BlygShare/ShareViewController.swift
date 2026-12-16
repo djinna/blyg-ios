@@ -178,7 +178,12 @@ final class ShareModel {
         }
     }
 
+    func stopLookups() {
+        for index in photos.indices { photos[index].withdrawLookup() }
+    }
+
     func cancel() {
+        stopLookups()
         context?.cancelRequest(withError: NSError(domain: NSCocoaErrorDomain, code: NSUserCancelledError))
     }
 }
@@ -204,6 +209,7 @@ struct ShareView: View {
                     form
                 }
             }
+            .onDisappear { model.stopLookups() }
             .navigationTitle(title)
             .navigationBarTitleDisplayMode(.inline)
             .task(id: SizeProbe(target: model.target, hasPhotos: !model.photos.isEmpty)) { await model.checkPhotoSizing() }
@@ -306,7 +312,10 @@ struct ShareView: View {
                     if model.canSizePhotos { PhotoSizePicker(size: $photo.size) }
                     StampControls(photo: photo, editor: model.stampEditor)
                     let id = photo.id
-                    Button("Remove photo", role: .destructive) { model.photos.removeAll { $0.id == id } }
+                    Button("Remove photo", role: .destructive) {
+                        photo.lookup?.cancel()
+                        model.photos.removeAll { $0.id == id }
+                    }
                 }
             }
             if let error = model.error {

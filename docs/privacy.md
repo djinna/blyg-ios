@@ -33,9 +33,7 @@ title: Blyglet privacy policy
 - **To Apple, when you turn on Place in a photo's date stamp:** the coordinates, to look up the place name. For a photo you picked or shared, they're the ones the photo records; for a photo you take in Blyglet, the phone's own location, which the app asks to read only then.
 - **Apple Watch app (posting only):** the iPhone tells the watch the address and title of each blyg you have connected, never a token. When you post from the watch, it sends the words to your iPhone over Apple's watch connection, and the iPhone posts them to your blyg as above. The watch remembers which blyg you last posted to.
 
-- **To the site of a web page you share to Blyglet:** as soon as the sheet opens, before you tap anything, the Share extension fetches from the shared page's own site to see whether it's a blyg: the page itself, the usual places a blyg's files are, and whatever address on that same site the page names for them. It follows no link or redirect to another site. It does this whether or not you post or follow. That server, like any website, can see your IP address. If you tap **Follow in Blyglet**, the app fetches that blyg when you next open it, like any blyg you follow.
-
-The Share extension ("Post to blyg") reads only what you choose to share. What you write and attach is sent only to the blyg you post to.
+The Share extension ("Post to blyg") reads only what you choose to share, and sends it only to the blyg you post to. The one exception: if you turn on Place in a photo's date stamp, that photo's coordinates go to Apple to look up the place name.
 
 ## Children
 

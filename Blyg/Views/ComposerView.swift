@@ -28,10 +28,8 @@ struct ComposerView: View {
     private var canSizePhotos: Bool { target.flatMap { bakesWidth[$0] } ?? false }
     @State private var step: PostStep?
     @State private var error: String?
-    /// Where the cursor is in the post text, to find the `@` word being typed.
-    @State private var selection: TextSelection?
-    /// Each posting blyg's address book, as read since the composer opened.
-    @State private var contacts: [URL: [StudioContact]] = [:]
+    /// The post is out but a stamped copy isn't in Photos: said before the composer closes.
+    @State private var copyNote: String?
     @FocusState private var textFocused: Bool
     /// The words quoted from the post being answered, if any.
     @State private var passage: String?
@@ -214,6 +212,12 @@ struct ComposerView: View {
                 }
             }
             .interactiveDismissDisabled(step != nil || !draft.isEmpty || passage != nil)
+            .alert("Posted", isPresented: Binding(get: { copyNote != nil }, set: { if !$0 { copyNote = nil } })) {
+                Button("OK") { dismiss() }
+            } message: {
+                Text(copyNote ?? "")
+            }
+            .onDisappear { for index in photos.indices { photos[index].withdrawLookup() } }
             .onAppear {
                 if target == nil {
                     target = PostTarget.choose(replyingTo: replyTo?.origin, connected: blygs.map(\.origin),
@@ -565,11 +569,10 @@ struct ComposerView: View {
             if canSizePhotos { PhotoSizePicker(size: photo.size).frame(minHeight: 44) }
             StampControls(photo: photo.wrappedValue, editor: stampEditor, soft: theme.soft)
             let id = photo.wrappedValue.id // read before the list changes, not from the row's binding while it does
-            if let note = copyNotes[id] {
-                Text(note).font(theme.apparatus).foregroundStyle(theme.soft)
-                    .accessibilityIdentifier("photoCopyNote")
+            Button("Remove photo", role: .destructive) {
+                photos.first { $0.id == id }?.lookup?.cancel()
+                photos.removeAll { $0.id == id }
             }
-            Button("Remove photo", role: .destructive) { photos.removeAll { $0.id == id } }
                 .font(theme.apparatus)
                 .frame(minHeight: 44)
         }
@@ -626,19 +629,27 @@ struct ComposerView: View {
     private func savedNote(_ photo: PickedPhoto) -> String? {
         switch photo.taken?.originalSaved {
         case nil: nil
-        case false?: PhotoLibrary.refusedNote
-        case true?: photo.stamp.isOn ? "Saved to Photos. The stamped copy goes beside it when you post." : "Saved to Photos."
+        case .refused?: PhotoLibrary.refusedNote
+        case .failed?: PhotoLibrary.failedNote
+        case .saved?: photo.stamp.isOn ? "Saved to Photos. The stamped copy goes beside it when you post." : "Saved to Photos."
         }
     }
 
     /// Saved once the post is out, so a send that failed and is tried again saves one copy.
-    private static func saveStampedCopies(_ photos: [PickedPhoto]) async {
+    /// What to say when a copy didn't reach Photos.
+    private static func saveStampedCopies(_ photos: [PickedPhoto]) async -> String? {
+        var note: String?
         for photo in photos {
             guard let taken = photo.taken, photo.stamp.isOn else { continue }
-            _ = await PhotoLibrary.addStampedCopy(of: taken.original, lines: photo.stampLines, corner: photo.stamp.corner,
-                                                  takenAt: photo.metadata.date,
-                                                  location: photo.placeName == nil ? nil : taken.location)
+            switch await PhotoLibrary.addStampedCopy(of: taken.original, lines: photo.stampLines, corner: photo.stamp.corner,
+                                                     takenAt: photo.metadata.date,
+                                                     location: photo.placeName == nil ? nil : taken.location) {
+            case .saved: break
+            case .refused: note = PhotoLibrary.refusedNote
+            case .failed: note = PhotoLibrary.copyFailedNote
+            }
         }
+        return note
     }
 
     /// Reads the picks in the order picked, adds them after the photos already here, and clears the picker.
@@ -690,10 +701,15 @@ struct ComposerView: View {
                 _ = try await poster.post(draft, replyTo: replyTo, quote: quote) { newStep in
                     await MainActor.run { step = newStep }
                 }
-                await Self.saveStampedCopies(sent)
-                step = nil
+                let note = await Self.saveStampedCopies(sent)
                 PostTarget.lastUsed = target
-                dismiss()
+                // While the note is up, `step` stays set so Post can't send the same post twice.
+                if let note {
+                    copyNote = note
+                } else {
+                    step = nil
+                    dismiss()
+                }
                 await model.refresh(target)
             } catch {
                 step = nil

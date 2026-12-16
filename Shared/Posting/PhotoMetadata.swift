@@ -64,8 +64,9 @@ nonisolated struct PhotoMetadata: Sendable {
         let trimmed = string.trimmingCharacters(in: .whitespaces)
         guard let sign = trimmed.first, sign == "+" || sign == "-" else { return nil }
         let parts = trimmed.dropFirst().split(separator: ":")
-        guard let hours = Int(parts.first ?? "") else { return nil }
-        let minutes = parts.count > 1 ? Int(parts[1]) ?? 0 : 0
+        // Checked before the arithmetic, which would trap on a huge number. No zone is further than 14 hours out.
+        guard let hours = Int(parts.first ?? ""), (0...14).contains(hours),
+              let minutes = parts.count > 1 ? Int(parts[1]) : 0, (0..<60).contains(minutes) else { return nil }
         let seconds = (hours * 3600 + minutes * 60) * (sign == "-" ? -1 : 1)
         return TimeZone(secondsFromGMT: seconds)
     }

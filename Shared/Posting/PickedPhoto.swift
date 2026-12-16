@@ -2,6 +2,9 @@ import CoreLocation
 import SwiftUI
 import UIKit
 
+/// How adding a picture to Photos went.
+nonisolated enum PhotoSave: Sendable { case saved, refused, failed }
+
 /// A photo chosen for a post: what will be uploaded, and the picture shown while it's being described.
 struct PickedPhoto: Identifiable {
     /// The longest side of the picture under the photo's controls.
@@ -19,7 +22,7 @@ struct PickedPhoto: Identifiable {
         /// The full-size picture, as taken.
         let original: Data
         /// Nil while it's being saved.
-        var originalSaved: Bool?
+        var originalSaved: PhotoSave?
         /// Where the phone was when Place was turned on: the camera records no location.
         var location: CLLocation?
     }
@@ -30,10 +33,16 @@ struct PickedPhoto: Identifiable {
     var size = PhotoSize.full
     let metadata: PhotoMetadata
     var taken: Taken?
+    /// The Place lookup under way. Cancel it when the photo is removed or its draft closed, so nothing more is asked.
+    var lookup: Task<Void, Never>?
+    /// A seam for the tests: a real photo at upload size always encodes.
+    var encode: (UIImage) throws -> Data = PhotoPrep.jpeg
     private(set) var stamp: PhotoStamp
     private(set) var place = Place.notLookedUp
     private(set) var preview = Image(decorative: "")
     private var jpeg = Data()
+    /// The lines and corner the picture and bytes were last drawn with; empty for no stamp.
+    private var drawn: [String]?
     /// Unstamped, so a change of corner or place redraws without reading the original again.
     private let resized: UIImage
 
@@ -103,18 +112,20 @@ struct PickedPhoto: Identifiable {
 
     mutating func setStamp(_ on: Bool) {
         stamp.isOn = on && canStamp
-        try? redraw()
+        if !stamp.isOn { withdrawLookup() }
+        redrawOrDropStamp()
     }
 
     mutating func setCorner(_ corner: StampCorner) {
         stamp.corner = corner
-        try? redraw()
+        redrawOrDropStamp()
     }
 
     /// True when the name now needs looking up.
     mutating func setPlace(_ on: Bool) -> Bool {
         stamp.showsPlace = on && canShowPlace
         var needsLookup = false
+        if !stamp.showsPlace { withdrawLookup() }
         if stamp.showsPlace {
             switch place {
             case .notLookedUp, .failed:
@@ -123,20 +134,47 @@ struct PickedPhoto: Identifiable {
             case .looking, .found: break
             }
         }
-        try? redraw()
+        redrawOrDropStamp()
         return needsLookup
     }
 
     mutating func placeAnswered(_ answer: Place) {
         place = answer
         if case .failed = answer { stamp.showsPlace = false }
-        try? redraw()
+        redrawOrDropStamp()
+    }
+
+    /// A lookup not yet answered is dropped with its opt-in; a name already found is kept.
+    mutating func withdrawLookup() {
+        lookup?.cancel()
+        lookup = nil
+        if place == .looking {
+            place = .notLookedUp
+            stamp.showsPlace = false
+        }
+    }
+
+    /// A change that can't be drawn turns the stamp off, so an earlier stamp's picture is never posted.
+    private mutating func redrawOrDropStamp() {
+        do {
+            try redraw()
+        } catch {
+            stamp.isOn = false
+            stamp.showsPlace = false
+            do { try redraw() } catch {
+                jpeg = Data()
+                drawn = nil
+            }
+        }
     }
 
     private mutating func redraw() throws {
         let lines = stampLines
+        let next = lines.isEmpty ? [] : lines + [stamp.corner.rawValue]
+        guard next != drawn else { return }
         let full = lines.isEmpty ? resized : PhotoStamp.draw(lines, in: stamp.corner, on: resized)
-        jpeg = try PhotoPrep.jpeg(full)
+        jpeg = try encode(full)
+        drawn = next
         preview = Image(uiImage: PhotoPrep.fitted(full, within: Self.previewDimension))
     }
 }
