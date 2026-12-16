@@ -144,7 +144,7 @@
 
 ## Decisions
 
-- **The date stamp (2026-12-16).** Jenna approved a plan card with a playable preview.
+- **The date stamp (2026-12-16).** Jenna approved the plan, which had a playable preview.
   - Per photo, not per post. The corner and switch are remembered in each target's own defaults; Place never is, so no place shows unasked. First corner bottom right.
   - One Core Graphics function draws the preview and the upload, on the resized photo before the one JPEG encode. The photo's date and location are read first, because `PhotoPrep` drops them.
   - 5% margins are TV's graphics-safe area (EBU R 95, SMPTE ST 2046-1); Apple publishes none for photos.
