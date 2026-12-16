@@ -22,6 +22,11 @@ nonisolated protocol FollowStore: Sendable {
     func requests() -> [FollowRequest]
     /// Saves a request, replacing any for the same address.
     func save(_ request: FollowRequest) throws
+    /// Writes back, or drops, only the request with this `id`: the extension may have replaced it with a new tap
+    /// since it was read.
+    func update(_ request: FollowRequest) throws
+    func remove(_ request: FollowRequest)
+    /// Drops whatever is waiting for this address.
     func removeRequest(_ address: URL)
     func followed() -> Set<URL>
     func saveFollowed(_ addresses: Set<URL>) throws
@@ -67,8 +72,16 @@ nonisolated struct KeychainFollowStore: FollowStore {
         return q
     }
 
-    private func write(_ data: Data, _ service: String, _ account: String) throws {
-        let fields: [String: Any] = [kSecValueData as String: data]
+    /// The one item holding this very request: its `id` is kept beside it, so a write can be conditional on it.
+    private func query(_ request: FollowRequest) -> [String: Any] {
+        var q = query(requestService, request.address.absoluteString)
+        q[kSecAttrGeneric as String] = Data(request.id.utf8)
+        return q
+    }
+
+    private func write(_ data: Data, _ service: String, _ account: String, id: String? = nil) throws {
+        var fields: [String: Any] = [kSecValueData as String: data]
+        if let id { fields[kSecAttrGeneric as String] = Data(id.utf8) }
         let update = SecItemUpdate(query(service, account) as CFDictionary, fields as CFDictionary)
         if update == errSecSuccess { return }
         guard update == errSecItemNotFound else { throw TokenStoreError.keychain(update) }
@@ -102,7 +115,17 @@ nonisolated struct KeychainFollowStore: FollowStore {
     }
 
     func save(_ request: FollowRequest) throws {
-        try write(JSONEncoder().encode(request), requestService, request.address.absoluteString)
+        try write(JSONEncoder().encode(request), requestService, request.address.absoluteString, id: request.id)
+    }
+
+    func update(_ request: FollowRequest) throws {
+        let fields = [kSecValueData as String: try JSONEncoder().encode(request)]
+        let status = SecItemUpdate(query(request) as CFDictionary, fields as CFDictionary)
+        guard status == errSecSuccess || status == errSecItemNotFound else { throw TokenStoreError.keychain(status) }
+    }
+
+    func remove(_ request: FollowRequest) {
+        SecItemDelete(query(request) as CFDictionary)
     }
 
     func removeRequest(_ address: URL) {
@@ -126,6 +149,12 @@ nonisolated final class MemoryFollowStore: FollowStore, @unchecked Sendable {
 
     func requests() -> [FollowRequest] { lock.withLock { waiting.values.sorted { $0.asked < $1.asked } } }
     func save(_ request: FollowRequest) throws { lock.withLock { waiting[request.address] = request } }
+    func update(_ request: FollowRequest) throws {
+        lock.withLock { if waiting[request.address]?.id == request.id { waiting[request.address] = request } }
+    }
+    func remove(_ request: FollowRequest) {
+        lock.withLock { if waiting[request.address]?.id == request.id { waiting[request.address] = nil } }
+    }
     func removeRequest(_ address: URL) { _ = lock.withLock { waiting.removeValue(forKey: address) } }
     func followed() -> Set<URL> { lock.withLock { addresses } }
     func saveFollowed(_ new: Set<URL>) throws { lock.withLock { addresses = new } }

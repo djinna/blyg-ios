@@ -35,6 +35,8 @@ final class ShareModel {
     var target: URL?
     var text = ""
     var link = ""
+    /// The page as it was shared. Following asks about this one, never what has since been typed in the Link field.
+    private var sharedPage: URL?
     var linkTitle = ""
     var photos: [PickedPhoto] = []
     var step: PostStep?
@@ -58,8 +60,10 @@ final class ShareModel {
         target = PostTarget.choose(replyingTo: nil, connected: connections.map(\.origin), lastUsed: PostTarget.lastUsed)
     }
 
-    var linkURL: URL? {
-        let trimmed = link.trimmingCharacters(in: .whitespacesAndNewlines)
+    var linkURL: URL? { Self.webURL(link) }
+
+    private static func webURL(_ text: String) -> URL? {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let url = URL(string: trimmed), let scheme = url.scheme?.lowercased(), ["http", "https"].contains(scheme) else { return nil }
         return url
     }
@@ -79,11 +83,13 @@ final class ShareModel {
                 if link.isEmpty, provider.hasItemConformingToTypeIdentifier(UTType.url.identifier),
                    let url = try? await provider.loadItem(forTypeIdentifier: UTType.url.identifier) as? URL, !url.isFileURL {
                     link = url.absoluteString
+                    sharedPage = Self.webURL(link)
                     if !title.isEmpty, title != url.absoluteString { linkTitle = title }
                 } else if text.isEmpty, provider.hasItemConformingToTypeIdentifier(UTType.plainText.identifier),
                           let string = try? await provider.loadItem(forTypeIdentifier: UTType.plainText.identifier) as? String {
                     if let url = URL(string: string.trimmingCharacters(in: .whitespacesAndNewlines)), url.scheme?.hasPrefix("http") == true, link.isEmpty {
                         link = url.absoluteString
+                        sharedPage = Self.webURL(link)
                     } else {
                         text = string
                     }
@@ -100,7 +106,7 @@ final class ShareModel {
 
     /// Asks the shared page's own site whether it's a blyg. Posting doesn't wait for the answer.
     func checkFollow() async {
-        guard let page = linkURL else { return }
+        guard let page = sharedPage else { return }
         follow = await FollowOffer.check(page, fetcher: URLSessionFetcher(confinedTo: page), store: follows)
     }
 

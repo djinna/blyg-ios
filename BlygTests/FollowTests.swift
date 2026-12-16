@@ -47,6 +47,29 @@ struct FollowStoreTests {
         #expect(store.requests() == [again])
     }
 
+    /// The app's write about an older request leaves a newer tap for the same blyg as it is.
+    @Test(arguments: [true, false])
+    func anOlderRequestsWriteLeavesANewerOne(keychain: Bool) throws {
+        let own = store()
+        defer { clear(own) }
+        let store: any FollowStore = keychain ? own : MemoryFollowStore()
+        try store.save(one)
+        var again = one
+        again.asked = Date(timeIntervalSince1970: 200)
+        try store.save(again)
+        var tried = one
+        tried.tries = 1
+        try store.update(tried)
+        store.remove(one)
+        #expect(store.requests() == [again])
+        var mine = again
+        mine.tries = 2
+        try store.update(mine)
+        #expect(store.requests() == [mine])
+        store.remove(mine)
+        #expect(store.requests().isEmpty)
+    }
+
     @Test func theFollowedListIsReplacedWhole() throws {
         let store = store()
         defer { clear(store) }
@@ -299,6 +322,7 @@ struct FollowSiteTests {
         await model.followRequested()
         fetcher.fail("sample.example", with: nil)
         try await model.add("sample.example")
+        await model.saveFinished()
         #expect(follows.requests().isEmpty)
     }
 
@@ -372,31 +396,89 @@ struct FollowSiteTests {
         #expect(follows.requests().isEmpty)
     }
 
+    enum Order: CaseIterable { case requestFirst, studioFirst, together }
+
+    /// The sample blyg, connected and keeping in step with a Studio that lists nothing yet; then, after a relaunch,
+    /// with `listed`, and a request for `address` that has failed once.
+    private func studioAndRequest(_ address: URL, listed: [String], waiting: [PendingFollow], fetcher: FakeFetcher,
+                                  follows: MemoryFollowStore, store: CountingStore) async throws -> (LibraryModel, FakeTransport) {
+        let transport = FakeTransport(RefreshTests.studio("sample", follows: []))
+        let tokens = MemoryTokenStore()
+        let first = LibraryModel(store: store, fetcher: fetcher, tokens: tokens, follows: follows, transport: transport)
+        try await first.add("sample.example")
+        try await first.connect(Fixtures.origin, token: "secret")
+        _ = try await first.importSubscriptions(from: Fixtures.origin)
+        await first.saveFinished()
+        var library = store.load().0
+        library.blygs[0].pendingFollows = waiting.isEmpty ? nil : waiting
+        try store.save(library)
+        transport.set("GET https://sample.example/api/subscriptions", (200, RefreshTests.subscriptions(listed)))
+        var retry = request(address)
+        retry.tries = 1
+        try follows.save(retry)
+        return (LibraryModel(store: store, fetcher: fetcher, tokens: tokens, follows: follows, transport: transport), transport)
+    }
+
+    /// The share sheet's retry and the Studio's refresh, as the app runs them.
+    private func run(_ order: Order, _ model: LibraryModel, gate address: String, _ fetcher: FakeFetcher) async {
+        switch order {
+        case .requestFirst:
+            await model.followRequested()
+            await model.followStudiosNewSubscriptions(Fixtures.origin, retryingPending: true)
+        case .studioFirst:
+            await model.followStudiosNewSubscriptions(Fixtures.origin, retryingPending: true)
+            await model.followRequested()
+        case .together:
+            let gate = fetcher.delayNext(address)
+            let request = Task { await model.followRequested() }
+            await until { gate.wasReached }
+            let studio = Task { await model.followStudiosNewSubscriptions(Fixtures.origin, retryingPending: true) }
+            for _ in 0..<50 { await Task.yield() }
+            gate.release()
+            await request.value
+            await studio.value
+        }
+        await model.saveFinished()
+    }
+
     /// Rule 2: the app's own retry and a Studio's list share one lookup of an address in a launch.
-    @Test func aRetryAndAStudiosListAskADeadAddressOnce() async throws {
+    @Test(arguments: Order.allCases)
+    func aRetryAndAStudiosListAskADeadAddressOnce(order: Order) async throws {
         let store = CountingStore()
         defer { store.removeFiles() }
         let follows = MemoryFollowStore()
-        let dead = URL(string: "https://dead.example/")!
+        let dead = RefreshTests.origin("dead")
+        let manifest = "https://dead.example/blyg.json"
         let fetcher = FakeFetcher.sample()
         fetcher.fail("dead.example", with: .timedOut)
-        var library = Library()
-        var studio = try SavedBlyg.sample()
-        studio.studioFollows = []
-        studio.pendingFollows = [PendingFollow(origin: dead, attempts: 1)]
-        studio.postingAPI = StudioClient.apiBase(forOrigin: Fixtures.origin)
-        library.blygs = [studio]
-        try store.save(library)
-        var retry = request(dead)
-        retry.tries = 1
-        try follows.save(retry)
-
-        let model = model(fetcher, follows, store)
-        await model.followRequested()
-        let asked = fetcher.requested.filter { $0 == "https://dead.example/blyg.json" }.count
-        #expect(asked == 1)
+        let (model, _) = try await studioAndRequest(dead, listed: ["dead"], waiting: [PendingFollow(origin: dead, attempts: 1)],
+                                                    fetcher: fetcher, follows: follows, store: store)
+        let before = fetcher.requested.filter { $0 == manifest }.count
+        await run(order, model, gate: manifest, fetcher)
+        #expect(fetcher.requested.filter { $0 == manifest }.count - before == 1)
         #expect(follows.requests().map(\.tries) == [2])
         #expect(model.blyg(Fixtures.origin)?.pendingFollows == [PendingFollow(origin: dead, attempts: 2)])
+    }
+
+    /// An address that now redirects: the Studio follows where it leads, as it always has, and the request, which
+    /// named the old blyg, doesn't. One lookup serves both.
+    @Test(arguments: Order.allCases)
+    func aRedirectedAddressIsAskedOnceAndTheStudioStillFollowsIt(order: Order) async throws {
+        let store = CountingStore()
+        defer { store.removeFiles() }
+        let follows = MemoryFollowStore()
+        let moved = RefreshTests.origin("moved"), third = RefreshTests.origin("third")
+        let manifest = "https://moved.example/blyg.json"
+        let fetcher = FakeFetcher.sample()
+        fetcher.answer(as: "third")
+        fetcher.set(manifest, .init(body: #"{"blyg":"0.4","title":"third"}"#, finalURL: "https://third.example/blyg.json"))
+        let (model, _) = try await studioAndRequest(moved, listed: ["moved"], waiting: [], fetcher: fetcher, follows: follows, store: store)
+        await run(order, model, gate: manifest, fetcher)
+        #expect(fetcher.requested.filter { $0 == manifest }.count == 1)
+        #expect(model.blyg(third) != nil)
+        #expect(model.blyg(moved) == nil)
+        #expect(follows.requests().map(\.tries) == [2])
+        #expect(followRuleBreaks(in: model.library).isEmpty)
     }
 
     @Test func aBlygFollowedAlreadyClearsItsRequestAndIsNotFollowedTwice() async throws {

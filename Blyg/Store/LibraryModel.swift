@@ -150,11 +150,17 @@ final class LibraryModel {
     @discardableResult
     private func add(_ input: String, in batch: Batch?, by asker: Asker = .person, for request: FollowRequest? = nil,
                      whenFollowed: () -> Void = {}) async throws -> URL {
-        let resolved = try await Resolver(fetcher: fetcher).resolve(input)
+        // The app's own lookups, a share sheet request's and a Studio's list's, are shared (`lookUp`); what each
+        // does with the answer is its own. A first try at a request is the person's tap, which is looked up anew.
+        let resolved: Resolver.Resolved = if asker == .studioList || request != nil, let address = URL(string: input) {
+            try await lookUp(address, anew: request?.tries == 0)
+        } else {
+            try await Resolver(fetcher: fetcher).resolve(input)
+        }
         if let request {
             // Follow approved the blyg the sheet showed, not whatever its address leads to by now.
             guard resolved.feed == nil, resolved.origin == request.address else { throw NotTheBlygAskedFor() }
-            // Unfollowed, or added by hand and saved, while it was looked up: the request is gone.
+            // Unfollowed, added by hand and saved, or asked for afresh while it was looked up: this request is gone.
             guard follows.requests().contains(where: { $0.id == request.id }) else { return resolved.origin }
         }
         // Unfollowed by hand while a list was still asking after it: it stays unfollowed. Checked once the address
@@ -256,42 +262,45 @@ final class LibraryModel {
 
     private func follow(_ request: FollowRequest) async {
         let address = request.address
-        // A Studio's list is asking after this address right now: its answer comes first.
-        if let underWay = followsUnderWay[address] { _ = await underWay.value }
-        // Gone if it was unfollowed, or added by hand, meanwhile.
+        // Gone if it was unfollowed, or added by hand, while the ones before it were followed.
         guard follows.requests().contains(where: { $0.id == request.id }) else { return }
-        // A retry is one of the app's own lookups, and an address gets one of those per launch. A first try is the
-        // person's tap, which is always looked up.
+        if blyg(address)?.isFeed == false { return save() } // followed already: the write clears the request
+        // A retry is one of the app's own lookups, and an address gets one of those per launch.
         if request.tries > 0, unreachableThisLaunch[address] != nil { return countFailure(of: request) }
-        // Shared with the Studios' lists, so one wanting this address meanwhile waits for this answer.
-        let task = Task { () -> FollowOutcome in
-            do {
-                try await self.add(address.absoluteString, in: nil, for: request)
-                self.save() // also when nothing changed: the write is what clears the request
-                return .followed
-            } catch {
-                if case Resolver.Failure.notFound = error {
-                    // Counted on every Studio's list this address is waiting on.
-                    let tries = self.recordFollow(.unreachable, of: address, for: address, wasPending: true, in: nil)
-                    self.unreachableThisLaunch[address] = tries ?? 1
-                }
-                self.countFailure(of: request)
-                return .unreachable
+        do {
+            try await add(address.absoluteString, in: nil, for: request)
+            save() // also when nothing changed: the write is what clears the request
+        } catch {
+            // Counted on every Studio's list this address is waiting on, once however many wanted the answer.
+            if case Resolver.Failure.notFound = error, unreachableThisLaunch[address] == nil {
+                let tries = recordFollow(.unreachable, of: address, for: address, wasPending: true, in: nil)
+                unreachableThisLaunch[address] = tries ?? 1
             }
+            countFailure(of: request)
         }
-        followsUnderWay[address] = task
-        _ = await task.value
-        followsUnderWay[address] = nil
-        forgetStudioFollowNotesIfIdle()
+    }
+
+    private func lookUp(_ address: URL, anew: Bool) async throws -> Resolver.Resolved {
+        if let underWay = lookups[address] { return try await underWay.value }
+        if !anew, let known = otherAnswers[address] { return known }
+        let fetcher = fetcher
+        let task = Task { try await Resolver(fetcher: fetcher).resolve(address.absoluteString) }
+        lookups[address] = task
+        defer { lookups[address] = nil }
+        let found = try await task.value
+        // Kept only while a request waits on the address, so a Studio's long list of feeds isn't held in memory.
+        let isThatBlyg = found.feed == nil && found.origin == address
+        if !isThatBlyg, follows.requests().contains(where: { $0.address == address }) { otherAnswers[address] = found }
+        return found
     }
 
     private func countFailure(of request: FollowRequest) {
-        guard var current = follows.requests().first(where: { $0.id == request.id }) else { return }
-        current.tries += 1
-        if current.tries >= PendingFollow.maxAttempts {
-            follows.removeRequest(current.address)
+        var tried = request
+        tried.tries += 1
+        if tried.tries >= PendingFollow.maxAttempts {
+            follows.remove(request)
         } else {
-            try? follows.save(current)
+            try? follows.update(tried)
         }
     }
 
@@ -299,7 +308,7 @@ final class LibraryModel {
     private func acknowledge(_ written: Library) {
         for request in follows.requests()
         where written.blygs.contains(where: { $0.origin == request.address && !$0.isFeed }) && blyg(request.address) != nil {
-            follows.removeRequest(request.address)
+            follows.remove(request)
         }
     }
 
@@ -1041,6 +1050,10 @@ final class LibraryModel {
     /// against each so far. None is asked twice in one launch, whichever list or refresh wants it: two Studios
     /// listing one dead address make one try between them, and a list that meets it later takes up the same count.
     @ObservationIgnored private var unreachableThisLaunch: [URL: Int] = [:]
+    /// The app's own lookups under way, by address.
+    @ObservationIgnored private var lookups: [URL: Task<Resolver.Resolved, Error>] = [:]
+    /// Answers that weren't a blyg at the address asked, this launch: whoever else wants that address gets the same.
+    @ObservationIgnored private var otherAnswers: [URL: Resolver.Resolved] = [:]
 
     private func forgetStudioFollowNotesIfIdle() {
         guard studioListsUnderWay == 0, followsUnderWay.isEmpty else { return }
@@ -1093,7 +1106,10 @@ final class LibraryModel {
                 outcome = .impossible
             }
             // Written down before any other list waiting on this answer hears it.
-            if !recorded {
+            if !recorded, outcome == .unreachable, self.unreachableThisLaunch[candidate] != nil {
+                // A share sheet request shared this lookup and has counted the try already.
+                if !wasPending { self.waitWithoutTrying(candidate, for: origin, in: batch) }
+            } else if !recorded {
                 let tries = self.recordFollow(outcome, of: candidate, for: origin, wasPending: wasPending, in: batch)
                 if outcome == .unreachable { self.unreachableThisLaunch[candidate] = tries ?? 1 }
             }
