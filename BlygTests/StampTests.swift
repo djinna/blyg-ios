@@ -187,7 +187,9 @@ struct StampTests {
         while photos[0].isFindingPlace { await Task.yield() }
         #expect(photos[0].stampLines.last == "Santa Monica, CA")
         editor.setPlace(false, id)
-        editor.setPlace(true, id)
+        // Asked of the photo, not counted: a second lookup would only start after this test stopped looking.
+        let askedAgain = photos[0].setPlace(true)
+        #expect(!askedAgain)
         #expect(photos[0].placeName == "Santa Monica, CA")
         #expect(lookups == 1)
     }
