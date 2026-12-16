@@ -733,3 +733,79 @@ struct PostTargetTests {
         #expect(PostTarget.choose(replyingTo: nil, connected: [], lastUsed: live) == nil)
     }
 }
+
+/// Photo size (spec 0.4 §16.10): the captain asked for an optional resize so photos needn't be full width.
+/// The rendered lines are Studio's own renderMarkdown output for the probe line, from tags v0.78.1 and v0.65.0.
+@Suite("Photo size")
+struct PhotoSizeTests {
+    static let baked = #"{"html":"<p><img src=\"/media/probe.jpg\" alt=\"\" width=\"33%\"></p>\n"}"#
+    /// Text on the page that merely mentions a width, and a different image carrying one.
+    static let elsewhere = #"{"html":"<p><img src=\"/media/probe.jpg\" alt=\"\" data-width=\"33%\"></p><p>width=\"33%\"</p><p><img src=\"/media/other.jpg\" width=\"33%\"></p>"}"#
+    static let printed = #"{"html":"<p><img src=\"/media/probe.jpg\" alt=\"\">{width=33%}</p>\n"}"#
+    static let bothBakedAndPrinted = #"{"html":"<p><img src=\"/media/probe.jpg\" alt=\"\" width=\"33%\">{width=33%}</p>"}"#
+    static let dataSrc = #"{"html":"<p><img data-src=\"/media/probe.jpg\" width=\"33%\"></p>"}"#
+    let previewKey = "POST https://blyg-sandbox.exe.xyz/api/preview"
+
+    private func client(_ answer: (Int, String)) -> (StudioClient, FakeTransport) {
+        let transport = FakeTransport([previewKey: answer])
+        return (StudioClient(api: SandboxResponses.api, token: "t", transport: transport), transport)
+    }
+
+    @Test(arguments: [(PhotoSize.full, ""), (.medium, "{width=66%}"), (.small, "{width=33%}")])
+    func theBraceFollowsTheImageLineWithNoSpace(size: PhotoSize, suffix: String) {
+        #expect(PostMarkdown.image(alt: "a dot", mediaURL: "https://blyg-sandbox.exe.xyz/media/r1/abc.png", origin: SandboxResponses.origin, size: size)
+                == "![a dot](media/r1/abc.png)" + suffix)
+    }
+
+    @Test func eachPhotoKeepsItsOwnSizeInOrder() async throws {
+        let transport = SandboxResponses.happyPath()
+        transport.queue("POST https://blyg-sandbox.exe.xyz/api/media", PosterTests.threeUploads)
+        var photos = (1...3).map { MediaUpload(data: Data([UInt8($0)]), filename: "p.jpg", mimeType: "image/jpeg", alt: "dot \($0)") }
+        photos[0].size = .small
+        photos[2].size = .medium
+        _ = try await Poster(client: StudioClient(api: SandboxResponses.api, token: "t", transport: transport), origin: SandboxResponses.origin)
+            .post(PostDraft(text: "Hello", photos: photos))
+        try #require(transport.sent.count == 6)
+        let patch = try #require(try JSONSerialization.jsonObject(with: transport.sent[4].httpBody ?? Data()) as? [String: Any])
+        let lines = try #require(patch["contentMd"] as? String).components(separatedBy: "\n\n").suffix(3).map(String.init)
+        #expect(lines == [
+            "![dot 1](media/vnr2y62p/3491234e0aa7d7c4302c1b39d01d29ad99b3f433e9486a215de5c561b5dc7163.png){width=33%}",
+            "![dot 2](media/47c5z72j/1737b5a544beaf1e7c7b91fa170f9b595a6520deb4a6a5723dd1922e1333f93e.png)",
+            "![dot 3](media/e6tev9bt/f15dd0e995a2c561277f4f2d3e24571f3c7bfa7a83cf5c7ae41914d7a978d54c.png){width=66%}",
+        ])
+    }
+
+    @Test func aBlygThatCannotBakeTheWidthGetsFullWidthPhotos() {
+        var photo = MediaUpload(data: Data([1]), filename: "p.jpg", mimeType: "image/jpeg", alt: "")
+        photo.size = .medium
+        let draft = PostDraft(text: "x", photos: [photo])
+        #expect(draft.sizing(false).photos.map(\.size) == [.full])
+        #expect(draft.sizing(true).photos.map(\.size) == [.medium])
+    }
+
+    @Test func theProbeIsAPreviewOfOneSizedImageLine() async throws {
+        let (client, transport) = client((200, Self.baked))
+        _ = await client.bakesPhotoWidth()
+        #expect(transport.keys == [previewKey])
+        let request = try #require(transport.sent.first)
+        let sent = try? JSONSerialization.jsonObject(with: request.httpBody ?? Data()) as? [String: String]
+        #expect(sent == ["contentMd": "![](/media/probe.jpg){width=33%}"])
+    }
+
+    @Test func anyStudioThatBakesTheWidthShowsTheControl() async {
+        #expect(await client((200, Self.baked)).0.bakesPhotoWidth())
+    }
+
+    @Test(arguments: [(200, PhotoSizeTests.printed), (200, PhotoSizeTests.elsewhere), (200, PhotoSizeTests.bothBakedAndPrinted), (200, PhotoSizeTests.dataSrc), (200, "not json"), (404, #"{"code":"not-found","message":"not found"}"#), (403, #"{"code":"forbidden","message":"no"}"#)])
+    func anOlderStudioOrARefusalHidesIt(status: Int, answer: String) async {
+        #expect(await client((status, answer)).0.bakesPhotoWidth() == false)
+    }
+
+    @Test func aTimedOutProbeHidesItAndAnHTTPBlygIsNeverAsked() async {
+        #expect(await client((-1, "")).0.bakesPhotoWidth() == false)
+        let transport = FakeTransport([:])
+        let http = StudioClient(api: URL(string: "http://blyg.example/api")!, token: "t", transport: transport)
+        #expect(await http.bakesPhotoWidth() == false)
+        #expect(transport.sent.isEmpty)
+    }
+}

@@ -25,6 +25,11 @@ nonisolated struct StudioItem: Decodable, Sendable, Equatable {
     var contentMd: String
 }
 
+/// What `POST {api}/preview` answers: the markdown rendered as the post's HTML.
+nonisolated struct StudioPreview: Decodable, Sendable, Equatable {
+    var html: String
+}
+
 nonisolated struct StudioMedia: Decodable, Sendable, Equatable {
     var id: String
     var url: String
@@ -248,6 +253,14 @@ nonisolated struct StudioClient: Sendable {
                                                remoteId: remoteId, selection: selection))
     }
 
+    /// True when this blyg's own Studio bakes `{width=N%}` into the image (Studio 0.78.0 and later; older ones print
+    /// the braces as text). Asked by rendering a test line, which writes nothing: a feature test, never a version
+    /// check. Any failure (an old Studio, a token without draft permission) counts as no.
+    func bakesPhotoWidth() async -> Bool {
+        guard let preview: StudioPreview = try? await send(Requests.preview(api: api, token: token, contentMd: Requests.widthProbe)) else { return false }
+        return Requests.probeBakedWidth(in: preview.html)
+    }
+
     /// Every blyg subscription, following the cursor through each page.
     func listSubscriptions() async throws -> [StudioSubscription] {
         var all: [StudioSubscription] = []
@@ -297,6 +310,7 @@ nonisolated struct MediaUpload: Sendable, Equatable {
     var filename: String
     var mimeType: String
     var alt: String
+    var size: PhotoSize = .full
 }
 
 /// Request builders, kept pure so tests can check exactly what goes on the wire.
@@ -309,6 +323,22 @@ nonisolated enum Requests {
         var body: [String: Any] = ["mode": "blank", "kind": kind, "contentMd": contentMd]
         if let stubOf { body["stubOf"] = stubOf }
         return json("POST", api.appending(path: "items"), token: token, body)
+    }
+
+    static let widthProbe = "![](/media/probe.jpg){width=33%}"
+
+    /// The probe's own image tag carries the width as an attribute, and no braces are left printed as text.
+    /// Attributes are matched with the space before them, so `data-src` and `data-width` don't count.
+    static func probeBakedWidth(in html: String) -> Bool {
+        guard !html.contains("{width=") else { return false }
+        return html.matches(of: /<img\b[^>]*>/).contains { tag in
+            tag.output.contains(#" src="/media/probe.jpg""#) && tag.output.contains(#" width="33%""#)
+        }
+    }
+
+    /// Renders markdown without saving it (needs the draft permission).
+    static func preview(api: URL, token: String, contentMd: String) -> URLRequest {
+        json("POST", api.appending(path: "preview"), token: token, ["contentMd": contentMd])
     }
 
     static func createResponse(api: URL, token: String, subscriptionId: String, remoteId: String, selection: String) -> URLRequest {

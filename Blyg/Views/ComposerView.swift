@@ -17,6 +17,10 @@ struct ComposerView: View {
     /// True while picked photos are being read; Add and Post wait for it, so no photo is missed or reordered.
     @State private var importing = false
     @State private var photos: [PickedPhoto] = []
+    /// What each blyg's Studio said when asked whether it bakes photo widths, by blyg. Only a confirmed answer for the
+    /// blyg being posted to shows the Size control or writes a width.
+    @State private var bakesWidth: [URL: Bool] = [:]
+    private var canSizePhotos: Bool { target.flatMap { bakesWidth[$0] } ?? false }
     @State private var step: PostStep?
     @State private var error: String?
     @FocusState private var textFocused: Bool
@@ -51,7 +55,7 @@ struct ComposerView: View {
         return url
     }
     private var draft: PostDraft {
-        PostDraft(text: text, link: linkURL, linkTitle: linkTitle, photos: photos.map(\.upload))
+        PostDraft(text: text, link: linkURL, linkTitle: linkTitle, photos: photos.map(\.upload)).sizing(canSizePhotos)
     }
     private var linkIsInvalid: Bool { !link.trimmingCharacters(in: .whitespaces).isEmpty && linkURL == nil }
 
@@ -198,6 +202,12 @@ struct ComposerView: View {
                 #endif
             }
             .onChange(of: pickedItems) { _, items in loadPhotos(items) }
+            .task(id: SizeProbe(target: target, hasPhotos: !photos.isEmpty)) {
+                guard let target, !photos.isEmpty, bakesWidth[target] == nil else { return }
+                let answer = await model.bakesPhotoWidth(postingFrom: target)
+                guard !Task.isCancelled else { return }
+                bakesWidth[target] = answer
+            }
             .task(id: target) {
                 guard let replyTo, let target, !passageText.isEmpty else { return }
                 quoting = nil
@@ -382,16 +392,32 @@ struct ComposerView: View {
     }
     #endif
 
+    /// Previews are decorative (the description beside each says what the photo shows): only the fixture UI tests,
+    /// which measure them, expose one to accessibility.
+    private var measuresPreviews: Bool {
+        #if DEBUG
+        LaunchFlags.has(LaunchFlags.seedPhotos)
+        #else
+        false
+        #endif
+    }
+
     /// One photo with its preview, its description and Remove.
     @ViewBuilder private func photoRow(_ photo: Binding<PickedPhoto>) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             photo.wrappedValue.preview.resizable().scaledToFit()
-                .frame(maxWidth: .infinity, maxHeight: 220, alignment: .leading)
+                .photoPreviewSize(canSizePhotos ? photo.wrappedValue.upload.size : .full, maxHeight: 220)
                 .clipShape(.rect(cornerRadius: 2))
-                .accessibilityHidden(true)
+                .accessibilityHidden(!measuresPreviews)
+                .accessibilityIdentifier("photoPreview")
+                #if DEBUG
+                // The fixture UI tests read each preview's frame, and wait for the size check's answer before asserting.
+                .accessibilityValue(target.flatMap { bakesWidth[$0] } == nil ? "checking" : "checked")
+                #endif
             TextField("Describe the photo for people who can't see it", text: photo.upload.alt, axis: .vertical)
                 .font(theme.prose().italic())
                 .frame(minHeight: 44)
+            if canSizePhotos { PhotoSizePicker(size: photo.upload.size).frame(minHeight: 44) }
             let id = photo.wrappedValue.id // read before the list changes, not from the row's binding while it does
             Button("Remove photo", role: .destructive) { photos.removeAll { $0.id == id } }
                 .font(theme.apparatus)

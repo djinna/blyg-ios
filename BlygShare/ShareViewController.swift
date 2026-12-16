@@ -29,6 +29,10 @@ final class ShareModel {
     var step: PostStep?
     var error: String?
     var loading = true
+    /// What each blyg's Studio said when asked whether it bakes photo widths. Only a confirmed answer for the blyg
+    /// being posted to shows the Size control or writes a width.
+    var bakesWidth: [URL: Bool] = [:]
+    var canSizePhotos: Bool { target.flatMap { bakesWidth[$0] } ?? false }
 
     private let context: NSExtensionContext?
     private let tokens = KeychainTokenStore()
@@ -46,7 +50,7 @@ final class ShareModel {
     }
 
     var draft: PostDraft {
-        PostDraft(text: text, link: linkURL, linkTitle: linkTitle, photos: photos.map(\.upload))
+        PostDraft(text: text, link: linkURL, linkTitle: linkTitle, photos: photos.map(\.upload)).sizing(canSizePhotos)
     }
 
     /// Reads what was shared: a page (URL plus title), text, or photos.
@@ -93,6 +97,16 @@ final class ShareModel {
             return
         }
         photos.append(photo)
+    }
+
+    func checkPhotoSizing() async {
+        guard let target, !photos.isEmpty, bakesWidth[target] == nil,
+              let connection = connections.first(where: { $0.origin == target }),
+              let token = tokens.token(for: target) else { return }
+        let client = StudioClient(api: connection.api, token: token, transport: URLSessionTransport())
+        let answer = await client.bakesPhotoWidth()
+        guard !Task.isCancelled else { return }
+        bakesWidth[target] = answer
     }
 
     func post() {
@@ -142,6 +156,7 @@ struct ShareView: View {
             }
             .navigationTitle(title)
             .navigationBarTitleDisplayMode(.inline)
+            .task(id: SizeProbe(target: model.target, hasPhotos: !model.photos.isEmpty)) { await model.checkPhotoSizing() }
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Cancel") { model.cancel() }.disabled(model.step != nil)
@@ -202,9 +217,10 @@ struct ShareView: View {
             ForEach($model.photos) { $photo in
                 Section(model.photos.count > 1 ? "Photo \((model.photos.firstIndex { $0.id == photo.id } ?? 0) + 1)" : "Photo") {
                     photo.preview.resizable().scaledToFit()
-                        .frame(maxWidth: .infinity, maxHeight: 200, alignment: .leading)
+                        .photoPreviewSize(model.canSizePhotos ? photo.upload.size : .full, maxHeight: 200)
                         .accessibilityHidden(true)
                     TextField("Describe the photo for people who can't see it", text: $photo.upload.alt, axis: .vertical)
+                    if model.canSizePhotos { PhotoSizePicker(size: $photo.upload.size) }
                     let id = photo.id
                     Button("Remove photo", role: .destructive) { model.photos.removeAll { $0.id == id } }
                 }

@@ -30,6 +30,8 @@ nonisolated enum LaunchFlags {
     static let quotePassage = "-quotePassage"
     /// `-seedPhotos <n>` (DEBUG), with the composer open: it starts with n generated photos, since simctl can't use the picker.
     static let seedPhotos = "-seedPhotos"
+    /// `-noPhotoWidth` (DEBUG, with `-useFixtures`): the fixture Studio prints `{width=N%}` as text, like 0.65.0.
+    static let noPhotoWidth = "-noPhotoWidth"
     /// Open the composer at launch.
     static let openComposer = "-openComposer"
     /// Open the seeded blyg's list of all its posts at launch.
