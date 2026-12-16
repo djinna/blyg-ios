@@ -15,6 +15,9 @@
 - 2026-12-16 · claude-code (in Infinitary) · anthropic/claude-sonnet-5-5
   Added the date stamp to photos in the composer and share sheet (details in `BUILD.md`), with the privacy page updated. Take photo now feeds it: the stamp reads the shot's date from the file `CameraPhoto` writes, and one path saves the original, with the stamped copy beside it at Post. Built and tested on simulators; the phone checks are still to do. Nothing uploaded, build number unchanged, `backup.sh` not run.
 
+- 2026-12-16 · claude-code (in Infinitary) · anthropic/claude-sonnet-5-5
+  Main feed rows now keep italics, bold, strikethrough, inline code and quoted passages (three TestFlight reports; details in `BUILD.md`). A first version skipped posts whose only styling was a quote; the unit tests caught it. Full suite on an iOS 27.2 simulator: 274 unit and 24 UI tests pass, the four of BLI-28 among them. The new tests were each seen to fail on a broken copy and passed ten times in a row. Tests ran on a separate `Blyglet-agent-styles` simulator, because another session was testing on `Blyglet-agent`. Not tried on a phone, nothing uploaded, `backup.sh` not run (no local-only file changed).
+
 - 2026-12-10 · claude-code (in Infinitary) · anthropic/claude-sonnet-5-5
   Added an optional Size control (Full, Medium 66%, Small 33%) under each photo in the composer and share sheet. It writes spec 0.4 §16.10's `{width=N%}` after the image line, and shows only when the blyg's Studio bakes the width, found by a `POST {api}/preview` trial render (`BUILD.md`, privacy page and home page say so). A first width-scaling attempt with `containerRelativeFrame` sent the composer into a layout loop; a small custom layout replaced it. Unit and UI tests pass on `Blyglet-agent`; the live check on the sandbox upgraded to Studio 0.78.1 is not yet done.
 

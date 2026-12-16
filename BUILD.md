@@ -41,7 +41,7 @@
 ### Unreleased: feed rows keep their styling
 - **Main feed rows** keep italics, bold, strikethrough and inline code, and show a quoted passage (markdown `>`) indented with a bar, as the post page does (three tester reports). Quoted posts stay out, as before. A blyg's own list of posts and plain feeds' entries are unchanged, and replies still quote plain text.
 - Same 600-character cut and line limit (8, or 12 at the accessibility sizes). A row with a quote is several texts sharing that limit (`FeedExcerpt`), because one `Text` can't indent part of itself.
-- Build cost, measured on a Mac with `swiftc -O` over 200 rows: posts with nothing to style build faster than before (27 → 19 ms; they're now told apart by one pass over their bytes), styled posts slower (6 → 10 ms), and a worst case of 200 long posts full of links and styles about 10% slower.
+- Build cost, measured on a Mac with `swiftc -O` over 200 rows: posts with nothing to style build faster than before (30 → 20 ms; they're now told apart by one pass over their bytes), styled posts slower (7 → 15 ms), and a worst case of 200 long posts full of links and styles about 11% slower. Not timed on a phone.
 
 ### Unreleased: several photos in one post
 - The composer and the share sheet take up to 4 photos, each with a preview, its own description and Remove, posted in the order picked. Progress reads "Uploading photo 2 of 3". A failure before publishing, after the draft exists, keeps the draft-saved message; a publish that timed out or got no answer is reported as unconfirmed, since the post may already be public.
