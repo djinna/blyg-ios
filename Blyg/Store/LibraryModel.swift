@@ -155,11 +155,13 @@ final class LibraryModel {
         let resolved: Resolver.Resolved = if asker == .studioList || request != nil, let address = URL(string: input) {
             try await lookUp(address, anew: request?.tries == 0)
         } else {
-            try await Resolver(fetcher: fetcher).resolve(input)
+            try await lookUpAlone(input)
         }
         if let request {
-            // Follow approved the blyg the sheet showed, not whatever its address leads to by now.
-            guard resolved.feed == nil, resolved.origin == request.address else { throw NotTheBlygAskedFor() }
+            // Follow approved the blyg the sheet showed, not whatever its address leads to by now. A plain feed
+            // already saved at that address stays as it is, so the blyg can't be added beside it.
+            guard resolved.feed == nil, resolved.origin == request.address, blyg(request.address)?.isFeed != true
+            else { throw NotTheBlygAskedFor() }
             // Unfollowed, added by hand and saved, or asked for afresh while it was looked up: this request is gone.
             guard follows.requests().contains(where: { $0.id == request.id }) else { return resolved.origin }
         }
@@ -281,8 +283,12 @@ final class LibraryModel {
     }
 
     private func lookUp(_ address: URL, anew: Bool) async throws -> Resolver.Resolved {
-        if let underWay = lookups[address] { return try await underWay.value }
+        if let underWay = lookups[address] {
+            joinedLookups += 1
+            return try await underWay.value
+        }
         if !anew, let known = otherAnswers[address] { return known }
+        otherAnswers[address] = nil // asked again: the new answer is the one to go by
         let fetcher = fetcher
         let task = Task { try await Resolver(fetcher: fetcher).resolve(address.absoluteString) }
         lookups[address] = task
@@ -291,6 +297,13 @@ final class LibraryModel {
         // Kept only while a request waits on the address, so a Studio's long list of feeds isn't held in memory.
         let isThatBlyg = found.feed == nil && found.origin == address
         if !isThatBlyg, follows.requests().contains(where: { $0.address == address }) { otherAnswers[address] = found }
+        return found
+    }
+
+    /// A lookup of the person's own, or a blogroll's: never a shared one, and newer than any answer held.
+    private func lookUpAlone(_ input: String) async throws -> Resolver.Resolved {
+        let found = try await Resolver(fetcher: fetcher).resolve(input)
+        if let asked = BlygURL.candidateOrigin(from: input) { otherAnswers[asked] = nil }
         return found
     }
 
@@ -1052,6 +1065,8 @@ final class LibraryModel {
     @ObservationIgnored private var unreachableThisLaunch: [URL: Int] = [:]
     /// The app's own lookups under way, by address.
     @ObservationIgnored private var lookups: [URL: Task<Resolver.Resolved, Error>] = [:]
+    /// How many callers have waited on a lookup already under way: how a test knows two of them overlapped.
+    @ObservationIgnored private(set) var joinedLookups = 0
     /// Answers that weren't a blyg at the address asked, this launch: whoever else wants that address gets the same.
     @ObservationIgnored private var otherAnswers: [URL: Resolver.Resolved] = [:]
 

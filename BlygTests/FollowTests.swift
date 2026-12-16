@@ -433,7 +433,7 @@ struct FollowSiteTests {
             let request = Task { await model.followRequested() }
             await until { gate.wasReached }
             let studio = Task { await model.followStudiosNewSubscriptions(Fixtures.origin, retryingPending: true) }
-            for _ in 0..<50 { await Task.yield() }
+            await until { model.joinedLookups == 1 }
             gate.release()
             await request.value
             await studio.value
@@ -479,6 +479,46 @@ struct FollowSiteTests {
         #expect(model.blyg(moved) == nil)
         #expect(follows.requests().map(\.tries) == [2])
         #expect(followRuleBreaks(in: model.library).isEmpty)
+    }
+
+    /// An old redirect isn't kept past a newer lookup of the same address: the Studio follows what's there now.
+    @Test func aNewTapsAnswerReplacesAnEarlierRedirect() async throws {
+        let store = CountingStore()
+        defer { store.removeFiles() }
+        let follows = MemoryFollowStore()
+        let moved = RefreshTests.origin("moved"), third = RefreshTests.origin("third")
+        let manifest = "https://moved.example/blyg.json"
+        let fetcher = FakeFetcher.sample()
+        fetcher.answer(as: "third")
+        fetcher.set(manifest, .init(body: #"{"blyg":"0.4","title":"third"}"#, finalURL: "https://third.example/blyg.json"))
+        let (model, transport) = try await studioAndRequest(moved, listed: [], waiting: [], fetcher: fetcher, follows: follows, store: store)
+        await model.followRequested()
+        fetcher.answer(as: "moved")
+        try follows.save(request(moved, asked: 60))
+        await model.followRequested()
+        model.remove(moved)
+        transport.set("GET https://sample.example/api/subscriptions", (200, RefreshTests.subscriptions(["moved"])))
+        await model.followStudiosNewSubscriptions(Fixtures.origin)
+        #expect(model.blyg(moved) != nil)
+        #expect(model.blyg(third) == nil)
+    }
+
+    /// A plain feed saved at the blyg's address is left alone, and the request is given up like any other that fails.
+    @Test func aSavedFeedAtTheAddressCountsAsAFailedTry() async throws {
+        let store = CountingStore()
+        defer { store.removeFiles() }
+        let follows = MemoryFollowStore()
+        var feed = try SavedBlyg.sample()
+        feed.feed = FeedSource(site: nil, etag: nil, lastModified: nil)
+        var library = Library()
+        library.blygs = [feed]
+        try store.save(library)
+        try follows.save(request(Fixtures.origin))
+        let model = model(.sample(), follows, store)
+        await model.followRequested()
+        await model.saveFinished()
+        #expect(follows.requests().map(\.tries) == [1])
+        #expect(model.library.blygs.map(\.isFeed) == [true])
     }
 
     @Test func aBlygFollowedAlreadyClearsItsRequestAndIsNotFollowedTwice() async throws {
