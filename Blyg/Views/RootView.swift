@@ -94,6 +94,12 @@ struct RootView: View {
                 }
             }
         }
+        if let others = LaunchFlags.value(after: LaunchFlags.alsoConnect),
+           let token = LaunchFlags.value(after: LaunchFlags.connectToken) {
+            for other in others.split(separator: ",") {
+                if let origin = try? await model.add(String(other)) { try? await model.connect(origin, token: token) }
+            }
+        }
         if let feed = LaunchFlags.value(after: LaunchFlags.seedFeed) { _ = try? await model.add(feed) }
         if LaunchFlags.has(LaunchFlags.openComposer) { showingComposer = true }
         if let id = LaunchFlags.value(after: LaunchFlags.openPost),

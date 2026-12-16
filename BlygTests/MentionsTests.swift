@@ -47,9 +47,15 @@ struct MentionsTests {
     @Test(arguments: [
         "Hello sa|", "Hello @|", "Hello @sa |", "Hello |@sa",
         "write me@exa|mple.com", "see /@sa|", "@@sa|", "@ada@ex|ample.social", "https://x.example/a:@sa|",
+        "@ad|a@example.org", "@ad|a.example",
     ])
     func nothingIsLookedFor(_ marked: String) {
         #expect(letters(marked) == nil)
+    }
+
+    @Test func aFullStopThatEndsASentenceLeavesTheMention() {
+        #expect(letters("Ask @ad|a.") == "ad")
+        #expect(letters("Ask @ad|a. Then go") == "ad")
     }
 
     @Test func aCursorLeftFromALongerTextFindsNothing() {
@@ -117,6 +123,71 @@ struct ContactBookTests {
         let (model, transport) = try await connected()
         transport.set(key, (status, body))
         #expect(await model.contacts(postingFrom: Fixtures.origin) == [])
+    }
+
+    enum ConnectionChange: CaseIterable { case unfollowed, newToken, reconnected }
+
+    private func apply(_ change: ConnectionChange, to model: LibraryModel) async throws {
+        switch change {
+        case .unfollowed:
+            model.remove(Fixtures.origin)
+            try await model.add("sample.example")
+        case .newToken: break
+        case .reconnected: model.disconnect(Fixtures.origin)
+        }
+        try await model.connect(Fixtures.origin, token: "another")
+    }
+
+    /// The book is private to the connection that read it.
+    @Test(arguments: ConnectionChange.allCases)
+    func aChangedConnectionReadsTheBookAfresh(_ change: ConnectionChange) async throws {
+        let (model, transport) = try await connected()
+        transport.tag(key, SandboxResponses.contactsETag)
+        _ = await model.contacts(postingFrom: Fixtures.origin)
+        try await apply(change, to: model)
+        transport.set(key, (500, ""))
+        #expect(await model.contacts(postingFrom: Fixtures.origin) == [])
+        let sent = try #require(transport.sent.last)
+        #expect(sent.value(forHTTPHeaderField: "Authorization") == "Bearer another")
+        #expect(sent.value(forHTTPHeaderField: "If-None-Match") == nil)
+    }
+
+    @Test(arguments: ConnectionChange.allCases)
+    func anAnswerToAnEarlierConnectionIsNeitherShownNorKept(_ change: ConnectionChange) async throws {
+        let (model, transport) = try await connected()
+        transport.tag(key, SandboxResponses.contactsETag)
+        let gate = transport.delay(key)
+        let read = Task { await model.contacts(postingFrom: Fixtures.origin) }
+        while !gate.wasReached { await Task.yield() }
+        try await apply(change, to: model)
+        gate.release()
+        #expect(await read.value == [])
+        _ = await model.contacts(postingFrom: Fixtures.origin)
+        #expect(transport.sent.last?.value(forHTTPHeaderField: "If-None-Match") == nil)
+    }
+
+    @Test(arguments: [true, false])
+    func anAnswerAfterTheConnectionEndsIsNotShown(_ unfollowed: Bool) async throws {
+        let (model, transport) = try await connected()
+        let gate = transport.delay(key)
+        let read = Task { await model.contacts(postingFrom: Fixtures.origin) }
+        while !gate.wasReached { await Task.yield() }
+        if unfollowed { model.remove(Fixtures.origin) } else { model.disconnect(Fixtures.origin) }
+        gate.release()
+        #expect(await read.value == [])
+    }
+
+    @Test func aCancelledReadIsNeitherShownNorKept() async throws {
+        let (model, transport) = try await connected()
+        transport.tag(key, SandboxResponses.contactsETag)
+        let gate = transport.delay(key)
+        let read = Task { await model.contacts(postingFrom: Fixtures.origin) }
+        while !gate.wasReached { await Task.yield() }
+        read.cancel()
+        gate.release()
+        #expect(await read.value == [])
+        _ = await model.contacts(postingFrom: Fixtures.origin)
+        #expect(transport.sent.last?.value(forHTTPHeaderField: "If-None-Match") == nil)
     }
 
     @Test func aBlygWithoutATokenIsNeverAsked() async throws {

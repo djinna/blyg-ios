@@ -45,6 +45,42 @@ final class MentionUITests: XCTestCase {
         XCTAssertEqual(editor.value as? String, "Lunch with @ada today", "typing goes on after the space")
     }
 
+    /// Intent: the suggestions come from the blyg being posted to, and a book that can't be read shows nothing.
+    @MainActor
+    func testTheChosenBlygsOwnBookIsSuggested() throws {
+        let app = XCUIApplication()
+        app.launchArguments = Self.connected + ["-alsoConnect", "replies.example,elsewhere.example/blyg/", "-openComposer"]
+        app.launch()
+
+        let picker = app.buttons["postToPicker"]
+        XCTAssertTrue(picker.waitForExistence(timeout: 15), "a choice of blygs:\n\(app.debugDescription)")
+        func post(to title: String) {
+            picker.tap()
+            let choice = app.buttons[title]
+            XCTAssertTrue(choice.waitForExistence(timeout: 5), "\(title) is offered:\n\(app.debugDescription)")
+            choice.tap()
+        }
+        post(to: "Sample Notes")
+        let editor = type("@a", in: app)
+        let suggestion = app.buttons.matching(identifier: "mentionSuggestion").firstMatch
+        XCTAssertTrue(suggestion.waitForExistence(timeout: 10), "someone is suggested:\n\(app.debugDescription)")
+        XCTAssertEqual(suggestion.label, "Mention Ada Example, @ada")
+
+        post(to: "Reply Notes")
+        XCTAssertTrue(app.buttons["Mention Abe Replies, @abe"].waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertFalse(app.buttons["Mention Ada Example, @ada"].exists, "the other blyg's people are gone")
+
+        post(to: "Elsewhere Journal")
+        XCTAssertTrue(app.buttons["mentionSuggestion"].waitForNonExistence(timeout: 5), "no book, no bar")
+        editor.typeText("l") // the word goes on being typed, and still nothing is offered
+        XCTAssertFalse(app.buttons["mentionSuggestion"].waitForExistence(timeout: 3))
+        XCTAssertEqual(editor.value as? String, "@al")
+        XCTAssertFalse(app.alerts.firstMatch.exists, "nothing is said about it")
+
+        post(to: "Sample Notes")
+        XCTAssertTrue(app.buttons["Mention Alan Placeholder, @alan"].waitForExistence(timeout: 10), app.debugDescription)
+    }
+
     @MainActor
     func testAReplyGetsTheSuggestionsToo() throws {
         let app = XCUIApplication()

@@ -20,6 +20,7 @@ nonisolated enum Mentions {
         guard text[at] == "@", at == text.startIndex || !blocksMention(text[text.index(before: at)]) else { return nil }
         var end = cursor
         while end < text.endIndex, isWordCharacter(text[end]) { end = text.index(after: end) }
+        guard !runsOn(text[end...]) else { return nil }
         return Query(word: at..<end, letters: String(text[start..<cursor]))
     }
 
@@ -31,6 +32,14 @@ nonisolated enum Mentions {
     /// Studio leaves an `@` alone after these (emails, `/@name` paths, `@a@b`): its `AT_HANDLE` pattern.
     private static func blocksMention(_ before: Character) -> Bool {
         (before.isASCII && (before.isLetter || before.isNumber)) || "_@./:+-".contains(before)
+    }
+
+    /// Studio's other boundary, the same pattern: `@ada@example.org` and `@ada.example` are addresses, not mentions
+    /// of ada, and a pick would split them. A full stop that ends a sentence is no such thing.
+    private static func runsOn(_ rest: Substring) -> Bool {
+        if rest.first == "@" { return true }
+        guard rest.first == ".", let next = rest.dropFirst().first else { return false }
+        return next == "_" || (next.isASCII && (next.isLetter || next.isNumber))
     }
 
     /// Those whose handle or name starts with the letters, then those who only hold them, ignoring case;

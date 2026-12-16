@@ -169,7 +169,7 @@ nonisolated struct URLSessionTransport: HTTPTransport {
 
     struct NotHTTP: Error {}
 
-    /// URLSession follows redirects by itself, after `StudioClient.send` has checked the first URL, so each
+    /// URLSession follows redirects by itself, after `StudioClient.exchange` has checked the first URL, so each
     /// request gets a `RedirectGuard`. A refused redirect is an error, whatever the redirecting answer held.
     func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
         let redirects = RedirectGuard()

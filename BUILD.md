@@ -27,8 +27,8 @@
 ### Unreleased: @ suggestions from your Studio's address book
 - Typing `@` and a letter in a new post or reply shows matching contacts (handle and name) in a bar above the keyboard; a tap writes `@handle` and a space. Matching ignores case, on handle and name, those that start with the letters first. The share sheet and the watch are unchanged.
 - The app only writes the handle. Studio turns a handle it knows into a link and h-card at publish, on every write path (Studio 0.80.0, `src/contacts.ts`; blygger-spec tn-6, non-normative). A mention notifies nobody, and contacts are added in Studio.
-- The book is `GET {api}/contacts` (`owner:read`, Studio 0.55.0 and later), asked each time the composer opens with the kept copy's ETag, held in memory only. A 404, any failure or an empty book shows nothing.
-- No suggestion after the characters Studio skips (an email address, a `/@name` path, a second `@`). Studio also leaves a handle in code, a link or a quoted line as typed; the composer still suggests there.
+- The book is `GET {api}/contacts` (`owner:read`, Studio 0.55.0 and later), asked each time the composer opens with the kept copy's ETag, held in memory only, and dropped when the blyg is unfollowed, disconnected or given another token; an answer to an earlier connection is ignored. A 404, any failure or an empty book shows nothing.
+- No suggestion after the characters Studio skips (an email address, a `/@name` path, a second `@`), nor inside an address it wouldn't read as a mention (`@ada@example.org`, `@ada.example`). Studio also leaves a handle in code, a link or a quoted line as typed; the composer still suggests there.
 
 ### Unreleased: several photos in one post
 - The composer and the share sheet take up to 4 photos, each with a preview, its own description and Remove, posted in the order picked. Progress reads "Uploading photo 2 of 3". A failure before publishing, after the draft exists, keeps the draft-saved message; a publish that timed out or got no answer is reported as unconfirmed, since the post may already be public.

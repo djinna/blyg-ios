@@ -240,6 +240,17 @@ nonisolated enum Fixtures {
             {"id":"c2c2c2c2c2c2c2c2c2c2c2c2c2","handle":"alan","name":"Alan Placeholder","url":"https://alan.example/","ids":[],"created":"2026-11-19T10:00:00Z","updated":"2026-11-19T10:00:00Z"},\
             {"id":"c3c3c3c3c3c3c3c3c3c3c3c3c3","handle":"grace","name":"Grace Sample","url":"https://grace.example/","ids":[],"created":"2026-11-19T10:00:00Z","updated":"2026-11-19T10:00:00Z"}]}
             """),
+        // Two more blygs to post from (`-alsoConnect`): one with a book of its own, and one whose Studio has no
+        // contacts route, like those before 0.55.0.
+        "GET https://replies.example/api/capabilities": Response(status: 200, contentType: "application/json", body: """
+            {"contractVersion":"7.7.0","endpoints":{"publicBase":"https://replies.example","studio":"https://replies.example/studio","api":"https://replies.example/api"},"operations":["createItem"]}
+            """),
+        "GET https://replies.example/api/contacts": Response(status: 200, contentType: "application/json", body: """
+            {"contacts":[{"id":"c4c4c4c4c4c4c4c4c4c4c4c4c4","handle":"abe","name":"Abe Replies","url":"https://abe.example/","ids":[],"created":"2026-11-19T10:00:00Z","updated":"2026-11-19T10:00:00Z"}]}
+            """),
+        "GET https://elsewhere.example/blyg/api/capabilities": Response(status: 200, contentType: "application/json", body: """
+            {"contractVersion":"5.14.0","endpoints":{"publicBase":"https://elsewhere.example/blyg","studio":"https://elsewhere.example/blyg/studio","api":"https://elsewhere.example/blyg/api"},"operations":["createItem"]}
+            """),
         "POST https://sample.example/api/items": Response(status: 201, contentType: "application/json", body: """
             {"id":"\(draftId)","revision":1,"kind":"fragment","status":"draft","created":"2026-11-20T21:37:10Z","updated":"2026-11-20T21:37:10Z","version":0,"contentMd":"Hello","dirty":true,"stubOf":null,"forkedFrom":null,"forkCite":null,"provenance":[],"responses":"default","highlight":"default"}
             """),
@@ -255,7 +266,7 @@ nonisolated enum Fixtures {
     ]
 
     static func response(for url: URL, method: String = "GET", authorization: String? = nil) -> Response {
-        if url.path().hasPrefix("/api/") {
+        if url.path().contains("/api/") { // a path-mounted blyg's API sits under its mount
             guard authorization == "Bearer \(fixtureToken)" else {
                 return Response(status: 401, contentType: "application/json", body: #"{"code":"unauthorized","message":"unauthorized"}"#)
             }
