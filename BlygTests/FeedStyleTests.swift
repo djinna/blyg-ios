@@ -1,0 +1,100 @@
+import Foundation
+import SwiftUI
+import Testing
+@testable import Blyg
+
+/// Intent, for every test here: "Blyglet's main feed rows keep a post's inline markdown styling: italic, bold,
+/// strikethrough and inline code. A quoted passage (markdown >, not a quoted post) shows as an indented quote."
+@Suite("Feed row styling")
+struct FeedStyleTests {
+    /// The words of each span of `html`'s own text, by style, as the row would show them after the cut.
+    private func styled(_ html: String, cut: Int = 600) -> [String] {
+        let text = String(HTMLText.plainText(from: html).prefix(cut))
+        return HTMLText.spans(in: html, text: text).styles
+            .sorted { $0.range.lowerBound < $1.range.lowerBound }
+            .map { "\($0.style): \(String(Array(text)[$0.range]))" }
+    }
+
+    @Test func eachElementStudioBakesIsItsStyle() {
+        #expect(styled("<p>one <em>two</em> <i>three</i></p>") == ["italic: two", "italic: three"])
+        #expect(styled("<p>one <strong>two</strong> <b>three</b></p>") == ["bold: two", "bold: three"])
+        #expect(styled("<p>one <s>two</s> <del>three</del> <strike>four</strike></p>")
+                == ["strikethrough: two", "strikethrough: three", "strikethrough: four"])
+        #expect(styled("<p>run <code>make &lt;all&gt;</code> now</p>") == ["code: make <all>"])
+        #expect(styled("<p>On harnesses:</p>\n<blockquote>\n<p>Keep it simple.</p>\n<p>Twice.</p>\n</blockquote>\n<p>I agree.</p>\n")
+                == ["quote: Keep it simple.\nTwice."])
+    }
+
+    // `<br>`, `<section>`, `<span>` and `<img>` share first letters with the styled elements and style nothing.
+    @Test func otherElementsAndCommentedOrEmptyOnesStyleNothing() {
+        let html = "<section><p>a<br>b <span>c</span> <img src=\"x.png\"> <!-- <em>d</em> --> <em></em><strong> </strong><code/> e</p></section>"
+        #expect(styled(html) == [])
+    }
+
+    @Test func nestedStylesEachCoverTheirOwnWords() {
+        #expect(styled("<p><strong>read <em>every</em> line</strong> first</p>") == ["bold: read every line", "italic: every"])
+        #expect(styled("<blockquote><p>put it into the <em>models</em>.</p></blockquote>")
+                == ["quote: put it into the models.", "italic: models"])
+        // The same style twice over is one stretch, to the outer element's end.
+        #expect(styled("<p><em>a <i>b</i> c</em> d</p>") == ["italic: a b c"])
+        #expect(styled("<p><s><a href=\"/x\">old name</a></s> new</p>") == ["strikethrough: old name"])
+    }
+
+    @Test func aStyleTheCutRunsThroughIsShortenedAndOnePastItIsDropped() {
+        let html = "<p>" + String(repeating: "a", count: 590) + " <em>italic words</em> <strong>later</strong></p>"
+        #expect(styled(html) == ["italic: italic wo"])
+        let quote = "<blockquote><p>" + String(repeating: "word ", count: 200) + "</p></blockquote>"
+        let text = String(HTMLText.plainText(from: quote).prefix(600))
+        #expect(HTMLText.spans(in: quote, text: text).styles == [.init(style: .quote, range: 0..<599)])
+    }
+
+    @Test func aStyleLeftOpenRunsToTheEndAndAStrayCloseIsIgnored() {
+        #expect(styled("<p></em>a <em>b c</p>") == ["italic: b c"])
+    }
+
+    @Test func stylesFollowEntitiesAccentsAndAmpersands() {
+        #expect(styled("<p>e&#769; <em>&ldquo;so&rdquo;</em></p>") == ["italic: “so”"])
+        #expect(styled("<p>Tom &amp; <s>Jerry</s></p>") == ["strikethrough: Jerry"])
+        #expect(styled("<p>AT&<em>T</em> and Fish &<b>chips</b></p>") == ["italic: T", "bold: chips"])
+    }
+
+    /// A blyg of one fragment with this `content_html`, and its row in the main feed.
+    private func row(_ contentHTML: String) throws -> TimelineEntry {
+        let id = Fixtures.fragmentPlain
+        let html = String(decoding: try JSONEncoder().encode(contentHTML), as: UTF8.self)
+        let json = """
+        {"blyg":"0.4","id":"\(id)","kind":"fragment","origin":"https://sample.example/","created":"2026-11-19T07:30:00Z","updated":"2026-11-19T07:30:00Z","version":1,"content_md":"x","content_html":\(html),"media":[]}
+        """
+        let document = try JSONDecoder().decode(ItemDocument.self, from: Data(json.utf8))
+        var blyg = SavedBlyg(origin: URL(string: "https://sample.example/")!, manifest: Manifest(blyg: "0.4"), addedAt: .now)
+        blyg.items[id] = SavedItem(id: id, kind: document.kind, version: 1, versionSeenAt: feedNow, document: document)
+        return try #require(Library(blygs: [blyg]).timeline(now: feedNow).first)
+    }
+
+    @Test func aFeedRowCarriesItsStylesAndReadsAsBefore() throws {
+        let row = try row("<p><em>Big</em> <strong><s>old</s></strong> <code>x = 1</code> <a href=\"/a\">link</a></p>")
+        #expect(row.excerpt == "Big old x = 1 link")
+        let styled = try #require(row.styledExcerpt)
+        let runs = styled.runs.map { "\(String(styled[$0.range].characters))|\($0.inlinePresentationIntent?.rawValue ?? 0)|\($0.underlineStyle == .single)" }
+        let italic = InlinePresentationIntent.emphasized.rawValue
+        let struckBold = InlinePresentationIntent([.stronglyEmphasized, .strikethrough]).rawValue
+        let code = InlinePresentationIntent.code.rawValue
+        #expect(runs == ["Big|\(italic)|false", " |0|false", "old|\(struckBold)|false", " |0|false", "x = 1|\(code)|false",
+                         " |0|false", "link|0|true"])
+    }
+
+    @Test func quotedPassagesAreTheirOwnBlocksAndQuotedPostsStayOut() throws {
+        let row = try row("""
+            <blockquote class="blyg-transclusion" data-blyg-id="a"><p>Theirs <em>entirely</em></p></blockquote>\
+            <p>Before.</p>\n<blockquote>\n<p>First <em>quote</em>.</p>\n</blockquote>\n<blockquote>\n<p>Second.</p>\n</blockquote>\n<p>After.</p>
+            """)
+        #expect(row.quoteCount == 1)
+        let blocks = try #require(row.styledExcerpt).feedBlocks
+        #expect(blocks.map { "\($0.isQuote ? "> " : "")\(String($0.text.characters))" }
+                == ["Before.", "> First quote.", "> Second.", "After."])
+    }
+
+    @Test func aPostWithNothingToStyleHasNoStyledText() throws {
+        #expect(try row("<p>Just words.<br>And more.</p>").styledExcerpt == nil)
+    }
+}
