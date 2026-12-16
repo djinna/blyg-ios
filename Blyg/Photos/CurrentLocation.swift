@@ -5,10 +5,10 @@ nonisolated enum CurrentLocation {
     enum Failure: Error { case refused, unavailable }
 
     static func once() async throws -> CLLocation {
-        // Reading the updates is what asks for access and starts the fix.
-        try Task.checkCancellation()
         return try await withThrowingTaskGroup(of: CLLocation.self) { group in
             group.addTask {
+                // Reading the updates is what asks for access and starts the fix, so a withdrawn request stops here.
+                try Task.checkCancellation()
                 for try await update in CLLocationUpdate.liveUpdates() {
                     if update.authorizationDenied || update.authorizationDeniedGlobally || update.authorizationRestricted {
                         throw Failure.refused

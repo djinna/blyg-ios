@@ -155,6 +155,8 @@ final class ShareModel {
     }
 
     func post() {
+        // A tap already queued can arrive after the button was disabled.
+        guard !photos.contains(where: \.blocksPosting) else { return }
         guard let target, let connection = connections.first(where: { $0.origin == target }),
               let token = tokens.token(for: target) else {
             error = "This phone isn't connected to that blyg any more. Open Blyglet and connect it again."
