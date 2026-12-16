@@ -201,7 +201,7 @@ struct ComposerView: View {
                             Text(label(for: step)).font(.footnote)
                         }
                     } else {
-                        let canPost = !(importing || photos.contains(where: \.isFindingPlace) || draft.isEmpty || linkIsInvalid || target == nil || (passage != nil && quoteSubscription == nil))
+                        let canPost = !(importing || photos.contains(where: \.blocksPosting) || draft.isEmpty || linkIsInvalid || target == nil || (passage != nil && quoteSubscription == nil))
                         // Text on blue only when enabled; disabled, the system's own gray reads properly.
                         Button(action: post) { Text("Post").foregroundStyle(canPost ? AnyShapeStyle(theme.onPencil) : AnyShapeStyle(.secondary)) }
                             .buttonStyle(.borderedProminent)

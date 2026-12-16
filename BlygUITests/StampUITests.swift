@@ -1,7 +1,7 @@
 import XCTest
 
 /// The date stamp's controls in the composer, with generated pictures (`-seedPhotos -datedPhotos`): the first has a
-/// date and a location, the second only a date, the third neither. Place names are sample answers.
+/// two have a date and a location, the third neither. Place names are sample answers.
 final class StampUITests: XCTestCase {
     override func setUpWithError() throws { continueAfterFailure = false }
 
@@ -78,6 +78,15 @@ final class StampUITests: XCTestCase {
         reveal(corners.element(boundBy: 1), in: app)
         XCTAssertTrue(corners.element(boundBy: 1).buttons["Bottom right"].isSelected, app.debugDescription)
         XCTAssertTrue(corners.element(boundBy: 0).buttons["Top left"].isSelected, app.debugDescription)
+
+        let places = app.switches.matching(identifier: "stampPlace")
+        reveal(places.element(boundBy: 1), in: app)
+        flip(places.element(boundBy: 1))
+        XCTAssertEqual(places.element(boundBy: 1).value as? String, "1")
+        XCTAssertEqual(places.element(boundBy: 0).value as? String, "0")
+        let sentences = app.staticTexts.matching(identifier: "stampSentence")
+        XCTAssertTrue(sentences.element(boundBy: 1).label.hasSuffix("Santa Monica, CA."), sentences.element(boundBy: 1).label)
+        XCTAssertFalse(sentences.element(boundBy: 0).label.contains("Santa Monica"), sentences.element(boundBy: 0).label)
     }
 
     @MainActor

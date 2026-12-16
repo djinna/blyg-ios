@@ -33,8 +33,8 @@ nonisolated enum LaunchFlags {
     static let quotePassage = "-quotePassage"
     /// `-seedPhotos <n>` (DEBUG), with the composer open: it starts with n generated photos, since simctl can't use the picker.
     static let seedPhotos = "-seedPhotos"
-    /// `-datedPhotos`, with -seedPhotos: the first photo carries a date and a public spot's location,
-    /// the second only a date, and any others nothing.
+    /// `-datedPhotos`, with -seedPhotos: the first two photos carry a date and a public spot's location,
+    /// and any others nothing.
     static let datedPhotos = "-datedPhotos"
     /// `-seedTakenPhoto` (DEBUG), with the composer open: one generated photo as if from the camera.
     static let seedTakenPhoto = "-seedTakenPhoto"

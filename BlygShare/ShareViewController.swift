@@ -228,7 +228,7 @@ struct ShareView: View {
                             }
                         } else {
                             Button("Post") { model.post() }
-                                .disabled(model.loading || model.photos.contains(where: \.isFindingPlace) || model.draft.isEmpty || model.target == nil
+                                .disabled(model.loading || model.photos.contains(where: \.blocksPosting) || model.draft.isEmpty || model.target == nil
                                           || (!model.link.isEmpty && model.linkURL == nil))
                         }
                     }
@@ -313,7 +313,7 @@ struct ShareView: View {
                     StampControls(photo: photo, editor: model.stampEditor)
                     let id = photo.id
                     Button("Remove photo", role: .destructive) {
-                        photo.lookup?.cancel()
+                        model.photos.first { $0.id == id }?.lookup?.cancel()
                         model.photos.removeAll { $0.id == id }
                     }
                 }

@@ -100,7 +100,7 @@ struct StampTests {
     }
 
     /// "Treat invalid offsets as absent": no crash, and the date is still the photo's.
-    @Test(arguments: ["+99999999999999999:00", "+05:99", "-15:00", "+05:xx", "+-5:00"])
+    @Test(arguments: ["+99999999999999999:00", "+05:99", "-15:00", "+05:xx", "+-5:00", "+05::30", "+05:30:00", ":+05:30", "+05"])
     func aMalformedOffsetIsNoOffset(offset: String) {
         let read = PhotoMetadata.read(properties: [kCGImagePropertyExifDictionary as String: [
             kCGImagePropertyExifDateTimeOriginal as String: "2026:12:06 16:31:00",
@@ -237,9 +237,9 @@ struct StampTests {
     func aLookupWithdrawnBeforeItsAnswerChangesNothing(byPlace: Bool) async throws {
         var photos = [try PickedPhoto(data: Self.photo())]
         var editor = StampEditor { _, change in change(&photos[0]) }
-        var withdrawn: Bool?
+        var asked = 0
         editor.findPlace = { _ in
-            withdrawn = Task.isCancelled
+            asked += 1
             return (.found("Santa Monica, CA"), nil)
         }
         let kept = PhotoStamp.remembered
@@ -250,7 +250,7 @@ struct StampTests {
         let lookup = try #require(photos[0].lookup)
         if byPlace { editor.setPlace(false, id) } else { editor.setStamp(false, id) }
         await lookup.value
-        #expect(withdrawn == true)
+        #expect(asked == 0, "no location fix and no lookup once withdrawn")
         #expect(photos[0].place == .notLookedUp)
         #expect(!photos[0].stamp.showsPlace)
     }
@@ -273,6 +273,16 @@ struct StampTests {
         #expect(!photo.stamp.isOn)
         #expect(photo.upload.data == plain)
         #expect(photo.upload.alt == "")
+    }
+
+    /// "The preview matches what posts": with no bytes at all, nothing can be posted.
+    @Test func aPhotoThatCannotBeEncodedBlocksThePost() throws {
+        var photo = try PickedPhoto(data: Self.photo())
+        #expect(!photo.blocksPosting)
+        photo.encode = { _ in throw PhotoPrep.Failure.tooLarge }
+        photo.setStamp(true)
+        #expect(!photo.isPrepared)
+        #expect(photo.blocksPosting)
     }
 
     @Test func aPickedPhotoWithNoLocationOffersNoPlace() throws {

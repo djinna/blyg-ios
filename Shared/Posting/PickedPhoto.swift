@@ -73,6 +73,9 @@ struct PickedPhoto: Identifiable {
         MediaUpload(data: jpeg, filename: "photo.jpg", mimeType: "image/jpeg", alt: postedAlt, size: size)
     }
 
+    /// False when not even the unstamped picture would encode: there's nothing to send.
+    var isPrepared: Bool { !jpeg.isEmpty }
+    var blocksPosting: Bool { isFindingPlace || !isPrepared }
     var canStamp: Bool { metadata.date != nil }
     var canShowPlace: Bool { taken != nil || metadata.coordinate != nil }
     var isFindingPlace: Bool { stamp.isOn && stamp.showsPlace && place == .looking }

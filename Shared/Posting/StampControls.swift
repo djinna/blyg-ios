@@ -34,6 +34,8 @@ struct StampEditor {
         update(id) { if $0.setPlace(on) { asked = $0 } }
         guard let asked else { return }
         let lookup = Task {
+            // Withdrawn before it started: no location fix, no lookup.
+            guard !Task.isCancelled else { return }
             let (answer, location) = await findPlace(asked)
             // Withdrawn meanwhile: the answer is nobody's.
             guard !Task.isCancelled else { return }
@@ -56,6 +58,9 @@ struct StampControls: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
+            if !photo.isPrepared {
+                Text("Couldn't prepare this photo. Remove it and add it again.").foregroundStyle(.red)
+            }
             Toggle(isOn: Binding(get: { photo.stamp.isOn }, set: { editor.setStamp($0, photo.id) })) {
                 label("Date stamp", photo.dateLine ?? "This photo doesn't say when it was taken")
             }

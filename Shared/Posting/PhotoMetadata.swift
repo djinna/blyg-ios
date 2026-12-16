@@ -59,15 +59,12 @@ nonisolated struct PhotoMetadata: Sendable {
         return result
     }
 
-    /// "+05:30" or "-07:00".
+    /// "+05:30" or "-07:00", and nothing else.
     private static func parseOffset(_ string: String) -> TimeZone? {
         let trimmed = string.trimmingCharacters(in: .whitespaces)
-        guard let sign = trimmed.first, sign == "+" || sign == "-" else { return nil }
-        let parts = trimmed.dropFirst().split(separator: ":")
-        // Checked before the arithmetic, which would trap on a huge number. No zone is further than 14 hours out.
-        guard let hours = Int(parts.first ?? ""), (0...14).contains(hours),
-              let minutes = parts.count > 1 ? Int(parts[1]) : 0, (0..<60).contains(minutes) else { return nil }
-        let seconds = (hours * 3600 + minutes * 60) * (sign == "-" ? -1 : 1)
-        return TimeZone(secondsFromGMT: seconds)
+        // No zone is further than 14 hours out.
+        guard let match = trimmed.wholeMatch(of: /([+-])([0-9]{2}):([0-9]{2})/),
+              let hours = Int(match.2), hours <= 14, let minutes = Int(match.3), minutes < 60 else { return nil }
+        return TimeZone(secondsFromGMT: (hours * 3600 + minutes * 60) * (match.1 == "-" ? -1 : 1))
     }
 }

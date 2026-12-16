@@ -13,7 +13,7 @@ enum SeededPhoto {
     static func dated(_ image: UIImage, index: Int) -> Data? {
         var properties: [String: Any] = [:]
         if index < 2 { properties[kCGImagePropertyExifDictionary as String] = exif }
-        if index == 0 {
+        if index < 2 {
             properties[kCGImagePropertyGPSDictionary as String] = [
                 kCGImagePropertyGPSLatitude as String: 34.0083, kCGImagePropertyGPSLatitudeRef as String: "N",
                 kCGImagePropertyGPSLongitude as String: 118.4987, kCGImagePropertyGPSLongitudeRef as String: "W",
