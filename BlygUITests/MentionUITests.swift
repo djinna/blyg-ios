@@ -58,4 +58,24 @@ final class MentionUITests: XCTestCase {
         suggestion.tap()
         XCTAssertEqual(editor.value as? String, "Agreed, @grace ")
     }
+
+    @MainActor
+    func testAtTheLargestTextSizeASuggestionStillSitsAboveTheKeyboardAndCanBePicked() throws {
+        let app = XCUIApplication()
+        app.launchArguments = Self.connected + ["-openComposer",
+                                                "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"]
+        app.launch()
+
+        let editor = type("Hi @a", in: app)
+        let suggestion = app.buttons.matching(identifier: "mentionSuggestion").firstMatch
+        XCTAssertTrue(suggestion.waitForExistence(timeout: 10), "someone is suggested:\n\(app.debugDescription)")
+        XCTAssertLessThanOrEqual(suggestion.frame.maxY, app.keyboards.firstMatch.frame.minY, "the bar sits above the keyboard")
+        XCTAssertTrue(suggestion.isHittable)
+        let bar = app.descendants(matching: .any)["mentionBar"].firstMatch
+        XCTAssertLessThanOrEqual(editor.frame.minY + 70, bar.frame.minY,
+                                 "the line being typed stays in view above the bar: editor \(editor.frame), bar \(bar.frame)")
+        keep(app, as: "mention-bar-largest")
+        suggestion.tap()
+        XCTAssertEqual(editor.value as? String, "Hi @ada ")
+    }
 }

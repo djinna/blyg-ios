@@ -8,6 +8,7 @@ struct ComposerView: View {
     @Environment(\.theme) private var theme
     @Environment(\.dismiss) private var dismiss
     @Environment(\.openURL) private var openURL
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     @State private var target: URL?
     @State private var text: String
@@ -95,6 +96,7 @@ struct ComposerView: View {
                         .focused($textFocused)
                         .accessibilityLabel("Post text")
                         .accessibilityIdentifier("composerText")
+                        .id("editor")
                         .overlay(alignment: .topLeading) {
                             if text.isEmpty {
                                 Text(replyTo == nil ? "Write a fragment" : passage == nil ? "Write your reply" : wordsAbove ? "Your words, above the quote" : "Your words, below the quote")
@@ -166,6 +168,10 @@ struct ComposerView: View {
                 .padding(.bottom, 32)
             }
             .scrollDismissesKeyboard(.interactively)
+            // At the accessibility sizes the header alone fills the space above the bar, hiding the word being typed.
+            .onChange(of: mention != nil) { _, shown in
+                if shown, dynamicTypeSize.isAccessibilitySize { scroller.scrollTo("editor", anchor: .top) }
+            }
             #if DEBUG
             .task(id: photos.count) {
                 if photos.count > 0, LaunchFlags.has(LaunchFlags.seedPhotos) {

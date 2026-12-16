@@ -31,6 +31,8 @@ struct MentionBar: View {
             .padding(.horizontal, 24)
             .padding(.vertical, 8)
         }
+        // Capped like a keyboard's own rows: at the largest sizes it would otherwise cover the text being typed.
+        .dynamicTypeSize(...DynamicTypeSize.accessibility1)
         .scrollIndicators(.hidden)
         .scrollDismissesKeyboard(.never)
         .background(theme.page)
