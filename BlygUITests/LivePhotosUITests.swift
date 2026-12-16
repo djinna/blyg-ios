@@ -26,11 +26,21 @@ final class LivePhotosUITests: XCTestCase {
         return app
     }
 
+    @MainActor
+    private func keepScreenshot(of app: XCUIApplication, _ name: String) {
+        app.swipeUp() // the shot's row, under the text and the link
+        let shot = XCTAttachment(screenshot: app.screenshot())
+        shot.name = name
+        shot.lifetime = .keepAlways
+        add(shot)
+    }
+
     /// The saved file itself is inspected in the simulator's library after the run.
     @MainActor
     func testAllowedTheShotIsSavedWithNoWarning() throws {
         let app = takeOne(answering: "Allow")
         XCTAssertFalse(app.staticTexts["photoCopyNote"].waitForExistence(timeout: 5))
+        keepScreenshot(of: app, "taken-and-saved")
     }
 
     @MainActor
@@ -39,6 +49,7 @@ final class LivePhotosUITests: XCTestCase {
         let note = app.staticTexts["photoCopyNote"]
         XCTAssertTrue(note.waitForExistence(timeout: 10), app.debugDescription)
         XCTAssertTrue(note.label.hasPrefix("Not saved to Photos, but still in this post."), note.label)
+        keepScreenshot(of: app, "taken-and-refused")
         app.buttons["postButton"].tap()
         XCTAssertTrue(app.buttons["composeButton"].waitForExistence(timeout: 15), "the composer closes after posting")
     }
