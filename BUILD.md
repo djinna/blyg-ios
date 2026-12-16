@@ -40,8 +40,8 @@
 
 ### Unreleased: feed rows keep their styling
 - **Main feed rows** keep italics, bold, strikethrough and inline code, and show a quoted passage (markdown `>`) indented with a bar, as the post page does (three tester reports). Quoted posts stay out, as before. A blyg's own list of posts and plain feeds' entries are unchanged, and replies still quote plain text.
-- Same 600-character cut and line limit (8, or 12 at the accessibility sizes). A row with a quote is several texts sharing that limit (`FeedExcerpt`), because one `Text` can't indent part of itself.
-- Build cost, measured on a Mac with `swiftc -O` over 200 rows: posts with nothing to style build faster than before (30 → 20 ms; they're now told apart by one pass over their bytes), styled posts slower (7 → 15 ms), and a worst case of 200 long posts full of links and styles about 11% slower. Not timed on a phone.
+- Same 600-character cut and line limit (8, or 12 at the accessibility sizes), the closing ellipsis included. Fenced code blocks look as before. A row with a quote is several texts sharing that limit (`FeedExcerpt`), because one `Text` can't indent part of itself.
+- A row is styled as it is drawn, not while the timeline is built (`TimelineEntry.styledExcerpt`). Timeline build, measured on a Mac with `swiftc -O` over 200 rows, before → after: plain posts 30 → 20 ms, a mixed feed (17 plain to 3 styled) 26 → 18 ms, the three reported posts 6.8 → 6.3 ms, long posts full of links and styles 200 → 168 ms. Drawing one styled row then costs about 0.08 ms for a reported post and 0.33 ms for a very long one. Not timed on a phone.
 
 ### Unreleased: several photos in one post
 - The composer and the share sheet take up to 4 photos, each with a preview, its own description and Remove, posted in the order picked. Progress reads "Uploading photo 2 of 3". A failure before publishing, after the draft exists, keeps the draft-saved message; a publish that timed out or got no answer is reported as unconfirmed, since the post may already be public.

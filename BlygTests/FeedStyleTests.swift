@@ -21,6 +21,8 @@ struct FeedStyleTests {
         #expect(styled("<p>one <s>two</s> <del>three</del> <strike>four</strike></p>")
                 == ["strikethrough: two", "strikethrough: three", "strikethrough: four"])
         #expect(styled("<p>run <code>make &lt;all&gt;</code> now</p>") == ["code: make <all>"])
+        // A fenced block isn't inline code.
+        #expect(styled("<pre><code class=\"language-sh\">make all</code></pre>\n<p>then <code>run</code></p>") == ["code: run"])
         #expect(styled("<p>On harnesses:</p>\n<blockquote>\n<p>Keep it simple.</p>\n<p>Twice.</p>\n</blockquote>\n<p>I agree.</p>\n")
                 == ["quote: Keep it simple.\nTwice."])
     }
@@ -38,6 +40,26 @@ struct FeedStyleTests {
         // The same style twice over is one stretch, to the outer element's end.
         #expect(styled("<p><em>a <i>b</i> c</em> d</p>") == ["italic: a b c"])
         #expect(styled("<p><s><a href=\"/x\">old name</a></s> new</p>") == ["strikethrough: old name"])
+    }
+
+    @Test func aStyledLinkIsOneRunThatKeepsBoth() throws {
+        let html = "<p><s><a href=\"/x\">old name</a></s> new</p>"
+        let text = try #require(HTMLText.styled("old name new", from: html))
+        let first = try #require(text.runs.first)
+        #expect(String(text[first.range].characters) == "old name")
+        #expect(first.underlineStyle == .single)
+        #expect(first.inlinePresentationIntent == .strikethrough)
+    }
+
+    // Unfinished and crossed tags after an "&", before any more words: what waits on the entity stays small.
+    @Test func tagsAfterAnAmpersandAreHeldInBoundedSpace() {
+        for tags in ["<em>", "<em><b></em></b>", "<a href=\"/e\"><em></a></em>", "<a href=\"/e\"><s></a>"] {
+            let html = "a &" + String(repeating: tags, count: 2000) + "x"
+            let text = HTMLText.plainText(from: html)
+            #expect(HTMLText.linkScanWork(in: html, text: text).peakEdges <= 6, "\(tags)")
+        }
+        #expect(styled("a &<em><b></em></b><s>x</s>") == ["strikethrough: x"])
+        #expect(styled("<p>a <b>b &</b><i></i> c</p>") == ["bold: b &"])
     }
 
     @Test func aStyleTheCutRunsThroughIsShortenedAndOnePastItIsDropped() {

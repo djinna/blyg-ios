@@ -9,11 +9,11 @@ struct FeedExcerpt: View {
 
     var body: some View {
         if let styled = entry.styledExcerpt {
-            let blocks = styled.coloringLinks(theme.pencil).feedBlocks
-            if blocks.contains(where: \.isQuote) {
-                quoted(blocks)
+            let text = styled.coloringLinks(theme.pencil)
+            if text.runs.contains(where: { $0[FeedQuoteAttribute.self] != nil }) {
+                quoted(text.feedBlocks)
             } else {
-                Text(styled.coloringLinks(theme.pencil)).lineLimit(lineLimit)
+                Text(text).lineLimit(lineLimit)
             }
         } else {
             Text(entry.excerpt).lineLimit(lineLimit)
@@ -51,7 +51,8 @@ struct FeedExcerpt: View {
 
 /// Stacks blocks of text within the height of its first subview. Its subviews are that ruler, the blocks, an
 /// ellipsis, and the blocks again at full length. A block that would pass the height is truncated and one with no
-/// room for a line is left out; the ellipsis says there's more when the last block shown doesn't say so itself.
+/// room for a line is left out; the ellipsis says there's more when the last block shown doesn't say so itself,
+/// and takes its line from the same height.
 private struct SharedLineLimit: Layout {
     private let spacing: CGFloat = 6
 
@@ -79,21 +80,29 @@ private struct SharedLineLimit: Layout {
         guard blocks > 0 else { return [] }
         let open = ProposedViewSize(width: width, height: nil)
         let budget = subviews[0].sizeThatFits(open).height
-        var result: [(index: Int, y: CGFloat, size: CGSize)] = []
-        var bottom: CGFloat = 0
-        for index in 1...blocks {
-            let y = result.isEmpty ? 0 : bottom + spacing
-            let size = subviews[index].sizeThatFits(ProposedViewSize(width: width, height: max(budget - y, 0)))
-            // A `Text` never goes below one line, so a height past the budget means not even that fits.
-            guard result.isEmpty || y + size.height <= budget + 0.5 else {
-                if let last = result.last, last.size.height + 0.5 >= subviews[blocks + 1 + last.index].sizeThatFits(open).height {
-                    result.append((blocks + 1, bottom, subviews[blocks + 1].sizeThatFits(open)))
+        let ellipsis = subviews[blocks + 1].sizeThatFits(open)
+        /// The blocks that fit in `height`, and whether an ellipsis has to say that some don't.
+        func fit(_ height: CGFloat) -> (shown: [(index: Int, y: CGFloat, size: CGSize)], cut: Bool) {
+            var shown: [(index: Int, y: CGFloat, size: CGSize)] = []
+            var bottom: CGFloat = 0
+            for index in 1...blocks {
+                let y = shown.isEmpty ? 0 : bottom + spacing
+                let size = subviews[index].sizeThatFits(ProposedViewSize(width: width, height: max(height - y, 0)))
+                // A `Text` never goes below one line, so a height past the limit means not even that fits.
+                if let last = shown.last, y + size.height > height + 0.5 {
+                    let full = subviews[blocks + 1 + last.index].sizeThatFits(open).height
+                    return (shown, last.size.height + 0.5 >= full)
                 }
-                break
+                shown.append((index, y, size))
+                bottom = y + size.height
             }
-            result.append((index, y, size))
-            bottom = y + size.height
+            return (shown, false)
         }
-        return result
+        let whole = fit(budget)
+        guard whole.cut else { return whole.shown }
+        // Again with a line kept back for the ellipsis, which the last block may now be short enough to say itself.
+        var (shown, cut) = fit(budget - ellipsis.height)
+        if cut, let last = shown.last { shown.append((blocks + 1, last.y + last.size.height, ellipsis)) }
+        return shown
     }
 }

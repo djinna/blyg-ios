@@ -88,15 +88,21 @@ nonisolated struct TimelineEntry: Sendable, Identifiable, Hashable {
     var sortDate: Date
     /// Plain text for the row, worked out once rather than on every redraw.
     var excerpt: String
-    /// `excerpt` with its links, inline styles and quoted passages marked, when it has any (not for a plain feed's
-    /// entries, which stay as they are).
-    /// Kept apart from `excerpt`, which replies quote.
-    var styledExcerpt: AttributedString?
+    /// Whether the row shows its styling: only in the main feed, and not for a plain feed's entries.
+    var isStyled = false
     var imageURL: URL?
     /// How many other posts a thread quotes (baked transclusions, §10). They're kept out of `excerpt`.
     var quoteCount = 0
     /// An entry of a plain feed (§13.6): a summary and a link, which opens in Safari rather than in the app.
     var isFeed = false
+
+    /// `excerpt` with its links, inline styles and quoted passages marked, when `isStyled` and it has any. Kept
+    /// apart from `excerpt`, which replies quote. Worked out as a row is drawn, not while the timeline is built,
+    /// so building up to 200 rows doesn't pay for it.
+    var styledExcerpt: AttributedString? {
+        guard isStyled else { return nil }
+        return HTMLText.styled(excerpt, from: HTMLText.withoutTransclusions(document.contentHTML).html)
+    }
 
     /// Where a feed entry opens: its own page.
     var feedLink: URL? { isFeed ? document.page.flatMap { URL(string: $0) } : nil }
@@ -108,14 +114,14 @@ nonisolated struct TimelineEntry: Sendable, Identifiable, Hashable {
 nonisolated extension TimelineEntry {
     /// The row for one post. This is the costly part of building a timeline: the post's HTML is read through
     /// for its text and first picture. So it's done only for posts that will be shown.
-    /// `styled`: also mark the links, inline styles and quotes in the text, which only the main feed shows.
+    /// `styled`: the row also shows the links, inline styles and quotes in the text, which only the main feed does.
     init(blyg: SavedBlyg, document: ItemDocument, sortDate: Date, styled: Bool = false) {
         // Only the author's own words and pictures: quoted posts are someone else's.
         let own = HTMLText.withoutTransclusions(document.contentHTML)
         let excerpt = String(HTMLText.plainText(from: own.html).prefix(600))
         self.init(origin: blyg.origin, blygTitle: blyg.title, document: document, sortDate: sortDate,
                   excerpt: excerpt,
-                  styledExcerpt: styled && !blyg.isFeed ? HTMLText.styled(excerpt, from: own.html) : nil,
+                  isStyled: styled && !blyg.isFeed,
                   imageURL: HTMLText.firstImageURL(in: own.html, origin: blyg.origin),
                   quoteCount: own.quotes, isFeed: blyg.isFeed)
     }

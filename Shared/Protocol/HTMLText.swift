@@ -74,6 +74,7 @@ nonisolated enum HTMLText {
         var open = false
         var commentEnd: String.Index? // where a comment or literal-text element ends: no anchors count before it
         var realTagEnd = html.startIndex // where the latest tag really ends, quotes respected
+        var preDepth = 0 // inside `<pre>` a `<code>` is a fenced block, not inline code
         func append(_ char: Character) {
             if let tracker { tracker.feed(char) } else { out.append(char) }
         }
@@ -123,8 +124,14 @@ nonisolated enum HTMLText {
                     } else if closed, let anchor = anchorTag(in: html, tagStart: tagStart, textEnd: close, end: end) {
                         closeAnchor()
                         if anchor.hasHref { openAt = html.index(after: end) }
-                    } else if closed, !tag.hasSuffix("/"), let style = styleTags[exactTagName(tag)] {
-                        tracker?.mark(style, opens: !tag.hasPrefix("/"))
+                    } else if closed, !tag.hasSuffix("/") {
+                        let element = exactTagName(tag)
+                        let opens = !tag.hasPrefix("/")
+                        if element == "pre" {
+                            preDepth = max(preDepth + (opens ? 1 : -1), 0)
+                        } else if let style = styleTags[element], style != .code || preDepth == 0 {
+                            tracker?.mark(style, opens: opens)
+                        }
                     }
                 }
             }
@@ -154,9 +161,11 @@ nonisolated enum HTMLText {
         private(set) var count = 0
         private(set) var links: [Range<Int>] = []
         private var pending: [Character]? // what follows an "&" until it's known whether it's an entity
-        // Link and style edges that arrived while `pending` was open: how many of its characters came before, and
-        // whether it opens or closes. They're placed once it's known whether it was an entity.
-        private var edges: [(after: Int, opens: Bool, style: Style?)] = [] // a nil style is a link
+        // Link and style edges that arrived while `pending` was open, placed once it's known whether it was an
+        // entity: how many of its characters came before, which style (nil is a link), and what the tags there came
+        // to, some closes and then some opens. One entry for each place and style, so what's held stays small however
+        // many tags follow an "&".
+        private var edges: [(after: Int, style: Style?, closes: Int, opens: Int)] = []
         private(set) var spans: [(style: Style, range: Range<Int>)] = []
         // How deep each style is nested, and where its outermost element started.
         private var depth: [Style: Int] = [:]
@@ -193,37 +202,40 @@ nonisolated enum HTMLText {
         }
 
         func open() {
-            if let pending { edges.append((pending.count, true, nil)); noteEdges(); return }
+            if let pending { hold(nil, opens: true, after: pending.count); return }
             isOpen = true
             startedAt = place
         }
 
         func close() {
-            if let pending {
-                // An opening edge straight before this closing one is an empty link: drop both, so what's held
-                // stays small however many empty anchors follow an "&".
-                holdClose(of: nil, after: pending.count)
-                return
-            }
+            if let pending { hold(nil, opens: false, after: pending.count); return }
             defer { isOpen = false; startedAt = nil }
             // A link with no visible words is dropped here, so what's kept grows with the excerpt, not the post.
             if isOpen, let from = startedAt, let to = place, to > from { links.append(from..<to) }
         }
 
-        private func holdClose(of style: Style?, after: Int) {
-            if let last = edges.last, last.opens, last.after == after, last.style == style {
-                edges.removeLast()
+        private func hold(_ style: Style?, opens: Bool, after: Int) {
+            // Places only grow, so the entries for this one are the last ones.
+            let here = edges.indices.reversed().prefix(while: { edges[$0].after == after })
+            var index = edges.count
+            if let found = here.first(where: { edges[$0].style == style }) {
+                index = found
             } else {
-                edges.append((after, false, style))
-                noteEdges()
+                edges.append((after, style, 0, 0))
+                if measuring { peakEdges = max(peakEdges, edges.count) }
+            }
+            if opens {
+                edges[index].opens += 1
+            } else if edges[index].opens > 0 {
+                edges[index].opens -= 1 // an element with nothing in it
+                if edges[index].opens == 0, edges[index].closes == 0 { edges.remove(at: index) }
+            } else {
+                edges[index].closes += 1
             }
         }
 
         func mark(_ style: Style, opens: Bool) {
-            if let pending {
-                if opens { edges.append((pending.count, true, style)); noteEdges() } else { holdClose(of: style, after: pending.count) }
-                return
-            }
+            if let pending { hold(style, opens: opens, after: pending.count); return }
             let open = depth[style, default: 0]
             if opens {
                 if open == 0 { spanStart[style] = place }
@@ -236,10 +248,6 @@ nonisolated enum HTMLText {
 
         private func endSpan(_ style: Style) {
             if let from = spanStart.removeValue(forKey: style), let to = place, to > from { spans.append((style, from..<to)) }
-        }
-
-        private func noteEdges() {
-            if measuring { peakEdges = max(peakEdges, edges.count) }
         }
 
         func finish() {
@@ -275,8 +283,11 @@ nonisolated enum HTMLText {
             pending = nil
             let todo = edges
             edges = []
-            func place(_ edge: (after: Int, opens: Bool, style: Style?)) {
-                if let style = edge.style { mark(style, opens: edge.opens) } else if edge.opens { open() } else { close() }
+            func place(_ edge: (after: Int, style: Style?, closes: Int, opens: Int)) {
+                for i in 0..<(edge.closes + edge.opens) {
+                    let opens = i >= edge.closes
+                    if let style = edge.style { mark(style, opens: opens) } else if opens { open() } else { close() }
+                }
             }
             if after.last == ";", let replacement = HTMLText.entityReplacement(String(after.dropLast())) {
                 replacement.unicodeScalars.forEach(emit)
@@ -284,7 +295,7 @@ nonisolated enum HTMLText {
                     if edge.style != nil {
                         place(edge)
                     } else {
-                        isOpen = edge.opens
+                        isOpen = edge.opens > 0
                         startedAt = nil
                     }
                 }
@@ -364,7 +375,7 @@ nonisolated enum HTMLText {
         }
     }
 
-    /// How much work finding the links of `html` took, for tests that guard the launch cost: the most link edges held
+    /// How much work finding the links and styles of `html` took, for tests that guard its cost: the most edges held
     /// at once, and the scalars examined deciding which scalars join into one character.
     static func linkScanWork(in html: String, text: String) -> (peakEdges: Int, joinWork: Int, scalars: Int) {
         let tracker = LinkTracker(limit: text.unicodeScalars.count, measuring: true)

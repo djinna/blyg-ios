@@ -207,6 +207,10 @@ nonisolated enum Fixtures {
          #"<p>On harnesses:</p>\n<blockquote>\n<p>Get behind a simple open standard, and put the energy into the <em>models</em>.</p>\n</blockquote>\n<p>I agree.</p>\n"#),
         ("4d4d4d4d4d4d4d4d4d4d4d4d4d", "fragment", 15,
          #"<p><strong>Ship it</strong> with <code>make release</code>, <del>not</del> and <strong>read <em>every</em> line</strong> first.</p>\n"#),
+        ("7a7a7a7a7a7a7a7a7a7a7a7a7a", "fragment", 17,
+         #"<p>Read <em><a href=\"https://example.org/margins\">the margins essay</a></em> first.</p>\n"#),
+        ("8b8b8b8b8b8b8b8b8b8b8b8b8b", "fragment", 16,
+         #"<blockquote>\n<p>Nothing here but the quoted line.</p>\n</blockquote>\n"#),
         // Two posts longer than a row shows, the same but for the quote: the rows should end up about as tall.
         ("5e5e5e5e5e5e5e5e5e5e5e5e5e", "fragment", 14,
          #"<p>A long quoted one.</p>\n<blockquote>\n<p>\#(longWords)</p>\n</blockquote>\n<p>\#(longWords)</p>\n"#),

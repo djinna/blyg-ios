@@ -33,6 +33,8 @@ final class FeedStyleUITests: XCTestCase {
     func testStyledRowsKeepTheirWordsAndOpenThePost() throws {
         let app = launch()
         XCTAssertTrue(row(app, containing: "Cross-posted from the sandbox").waitForExistence(timeout: 30), app.debugDescription)
+        XCTAssertTrue(row(app, containing: "margins essay").exists)
+        XCTAssertTrue(row(app, containing: "Nothing here but").exists)
         XCTAssertTrue(row(app, containing: "insects").label.contains("Quotes a post"))
         XCTAssertFalse(row(app, containing: "insects").label.contains("Someone else"))
         keep(app, as: "styled-feed")
@@ -42,18 +44,38 @@ final class FeedStyleUITests: XCTestCase {
         XCTAssertTrue(words.waitForExistence(timeout: 20), app.debugDescription)
     }
 
-    /// The blocks of a quoted row share the row's one line limit: a long quoted post's row is no taller than a long
-    /// plain one's, give or take the gaps between blocks and the closing ellipsis.
+    private static let largestText = ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"]
+
+    /// Swipes down the feed until the row with `words` is there, and gives its height.
+    @MainActor
+    private func height(_ app: XCUIApplication, ofRow words: String) -> CGFloat {
+        let found = row(app, containing: words)
+        for _ in 1...12 where !(found.exists && found.isHittable) { app.swipeUp() }
+        XCTAssertTrue(found.exists, app.debugDescription)
+        return found.frame.height
+    }
+
+    /// The blocks of a quoted row, and the ellipsis that closes it, share the row's one line limit: a long quoted
+    /// post's row is no taller than a long plain one's.
+    @MainActor
+    private func checkTheLineLimit(_ extra: [String], keepingAs name: String) {
+        let app = launch(extra)
+        XCTAssertTrue(row(app, containing: "Cross-posted").waitForExistence(timeout: 30), app.debugDescription)
+        let quoted = height(app, ofRow: "A long quoted one")
+        keep(app, as: "\(name)-quoted")
+        let plain = height(app, ofRow: "A long plain one")
+        keep(app, as: "\(name)-plain")
+        XCTAssertLessThanOrEqual(quoted, plain + 1)
+    }
+
     @MainActor
     func testALongQuotedRowKeepsTheRowsLineLimit() throws {
-        let app = launch()
-        let quoted = row(app, containing: "A long quoted one")
-        let plain = row(app, containing: "A long plain one")
-        XCTAssertTrue(row(app, containing: "Cross-posted").waitForExistence(timeout: 30), app.debugDescription)
-        for _ in 1...4 where !(plain.exists && plain.isHittable) { app.swipeUp() }
-        XCTAssertTrue(quoted.exists && plain.exists, app.debugDescription)
-        keep(app, as: "long-rows")
-        XCTAssertLessThan(quoted.frame.height, plain.frame.height + 50)
+        checkTheLineLimit([], keepingAs: "long-rows")
+    }
+
+    @MainActor
+    func testALongQuotedRowKeepsTheRowsLineLimitAtTheLargestTextSize() throws {
+        checkTheLineLimit(Self.largestText, keepingAs: "long-rows-largest")
     }
 
     @MainActor
@@ -68,12 +90,13 @@ final class FeedStyleUITests: XCTestCase {
 
     @MainActor
     func testStyledRowsAtTheLargestTextSize() throws {
-        let app = launch(["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"])
+        let app = launch(Self.largestText)
         XCTAssertTrue(row(app, containing: "Cross-posted").waitForExistence(timeout: 30), app.debugDescription)
-        for page in 1...4 {
-            keep(app, as: "styled-feed-largest-\(page)")
-            app.swipeUp()
-            sleep(1)
+        // Each kind of row in turn, down to the styled link and the quote-only post.
+        for (page, words) in ["Cross-posted", "insects", "margins essay", "simple open standard",
+                              "Nothing here but", "make release"].enumerated() {
+            _ = height(app, ofRow: words)
+            keep(app, as: "styled-feed-largest-\(page + 1)")
         }
     }
 }
