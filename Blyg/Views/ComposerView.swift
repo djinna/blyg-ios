@@ -1,4 +1,4 @@
-import AVFoundation
+import CoreLocation
 import PhotosUI
 import SwiftUI
 
@@ -203,7 +203,7 @@ struct ComposerView: View {
                             Text(label(for: step)).font(.footnote)
                         }
                     } else {
-                        let canPost = !(importing || draft.isEmpty || linkIsInvalid || target == nil || (passage != nil && quoteSubscription == nil))
+                        let canPost = !(importing || photos.contains(where: \.isFindingPlace) || draft.isEmpty || linkIsInvalid || target == nil || (passage != nil && quoteSubscription == nil))
                         // Text on blue only when enabled; disabled, the system's own gray reads properly.
                         Button(action: post) { Text("Post").foregroundStyle(canPost ? AnyShapeStyle(theme.onPencil) : AnyShapeStyle(.secondary)) }
                             .buttonStyle(.borderedProminent)
@@ -221,7 +221,12 @@ struct ComposerView: View {
                 }
                 textFocused = true
                 #if DEBUG
+                if LaunchFlags.has(LaunchFlags.forgetStamp) { PhotoStamp.forget() }
                 if photos.isEmpty, let count = LaunchFlags.value(after: LaunchFlags.seedPhotos).flatMap(Int.init) { photos = Self.seededPhotos(count) }
+                if photos.isEmpty, LaunchFlags.has(LaunchFlags.seedTakenPhoto) {
+                    let (image, properties) = SeededPhoto.taken()
+                    addTaken(image, properties: properties)
+                }
                 #endif
             }
             .fullScreenCover(isPresented: $showingCamera) {
@@ -515,7 +520,9 @@ struct ComposerView: View {
                 UIColor(hue: CGFloat(index) / 5 + 0.05, saturation: 0.55, brightness: 0.85, alpha: 1).setFill()
                 context.fill(CGRect(origin: .zero, size: size))
             }
-            return image.jpegData(compressionQuality: 0.8).flatMap { try? PickedPhoto(data: $0, alt: "Sample photo \(index + 1)") }
+            let data = LaunchFlags.has(LaunchFlags.datedPhotos) ? SeededPhoto.dated(image, index: index)
+                : image.jpegData(compressionQuality: 0.8)
+            return data.flatMap { try? PickedPhoto(data: $0, alt: "Sample photo \(index + 1)", stamp: .remembered) }
         }
     }
     #endif
@@ -524,7 +531,7 @@ struct ComposerView: View {
     /// which measure them, expose one to accessibility.
     private var measuresPreviews: Bool {
         #if DEBUG
-        LaunchFlags.has(LaunchFlags.seedPhotos)
+        LaunchFlags.has(LaunchFlags.seedPhotos) || LaunchFlags.has(LaunchFlags.seedTakenPhoto)
         #else
         false
         #endif
@@ -534,7 +541,7 @@ struct ComposerView: View {
     @ViewBuilder private func photoRow(_ photo: Binding<PickedPhoto>) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             photo.wrappedValue.preview.resizable().scaledToFit()
-                .photoPreviewSize(canSizePhotos ? photo.wrappedValue.upload.size : .full, maxHeight: 220)
+                .photoPreviewSize(canSizePhotos ? photo.wrappedValue.size : .full, maxHeight: 220)
                 .clipShape(.rect(cornerRadius: 2))
                 .accessibilityHidden(!measuresPreviews)
                 .accessibilityIdentifier("photoPreview")
@@ -542,10 +549,21 @@ struct ComposerView: View {
                 // The fixture UI tests read each preview's frame, and wait for the size check's answer before asserting.
                 .accessibilityValue(target.flatMap { bakesWidth[$0] } == nil ? "checking" : "checked")
                 #endif
-            TextField("Describe the photo for people who can't see it", text: photo.upload.alt, axis: .vertical)
+            if let note = savedNote(photo.wrappedValue) {
+                Text(note)
+                    .font(theme.apparatus).foregroundStyle(theme.soft)
+                    .accessibilityIdentifier("photoSavedNote")
+            }
+            TextField("Describe the photo for people who can't see it", text: photo.alt, axis: .vertical)
                 .font(theme.prose().italic())
                 .frame(minHeight: 44)
-            if canSizePhotos { PhotoSizePicker(size: photo.upload.size).frame(minHeight: 44) }
+            if let sentence = photo.wrappedValue.stampSentence {
+                Text("The description ends: \(sentence)")
+                    .font(theme.apparatus).foregroundStyle(theme.soft)
+                    .accessibilityIdentifier("stampSentence")
+            }
+            if canSizePhotos { PhotoSizePicker(size: photo.size).frame(minHeight: 44) }
+            StampControls(photo: photo.wrappedValue, editor: stampEditor, soft: theme.soft)
             let id = photo.wrappedValue.id // read before the list changes, not from the row's binding while it does
             if let note = copyNotes[id] {
                 Text(note).font(theme.apparatus).foregroundStyle(theme.soft)
@@ -557,6 +575,70 @@ struct ComposerView: View {
         }
         .padding(.bottom, 8)
         .accessibilityElement(children: .contain)
+    }
+
+    private var stampEditor: StampEditor {
+        var editor = StampEditor(update: updatePhoto)
+        editor.findPlace = { photo in
+            var photo = photo
+            var location: CLLocation?
+            if photo.taken != nil {
+                do { location = try await CurrentLocation.once() }
+                catch CurrentLocation.Failure.refused { return (.failed("Location access is off. Allow it in Settings."), nil) }
+                catch { return (.failed("Couldn't get your location"), nil) }
+            } else if let coordinate = photo.metadata.coordinate {
+                location = CLLocation(latitude: coordinate.latitude, longitude: coordinate.longitude)
+            }
+            guard let location else { return (.failed(PlaceLookup.noName), nil) }
+            #if DEBUG
+            // UI tests answer for themselves; `-realPlaces` asks Apple even with fixtures.
+            if LaunchFlags.has(LaunchFlags.useFixtures), !LaunchFlags.has(LaunchFlags.realPlaces) {
+                return (.found("Santa Monica, CA"), location)
+            }
+            #endif
+            guard let name = await PlaceLookup.name(for: location) else { return (.failed(PlaceLookup.noName), nil) }
+            return (.found(name), location)
+        }
+        return editor
+    }
+
+    private func updatePhoto(_ id: UUID, _ change: (inout PickedPhoto) -> Void) {
+        guard let index = photos.firstIndex(where: { $0.id == id }) else { return }
+        change(&photos[index])
+    }
+
+    /// A photo from the system camera joins the post, and goes to Photos as taken straight away,
+    /// so cancelling the post doesn't lose it.
+    private func addTaken(_ image: UIImage, properties: [String: Any]) {
+        guard photos.count < PostLimits.maxPhotos,
+              let photo = try? PickedPhoto(taken: image, properties: properties, stamp: .remembered),
+              let original = photo.taken?.original else {
+            error = "Couldn't use that photo."
+            return
+        }
+        photos.append(photo)
+        Task {
+            let saved = await PhotoLibrary.add(original, takenAt: photo.metadata.date, location: nil)
+            updatePhoto(photo.id) { $0.taken?.originalSaved = saved }
+        }
+    }
+
+    private func savedNote(_ photo: PickedPhoto) -> String? {
+        switch photo.taken?.originalSaved {
+        case nil: nil
+        case false?: PhotoLibrary.refusedNote
+        case true?: photo.stamp.isOn ? "Saved to Photos. The stamped copy goes beside it when you post." : "Saved to Photos."
+        }
+    }
+
+    /// Saved once the post is out, so a send that failed and is tried again saves one copy.
+    private static func saveStampedCopies(_ photos: [PickedPhoto]) async {
+        for photo in photos {
+            guard let taken = photo.taken, photo.stamp.isOn else { continue }
+            _ = await PhotoLibrary.addStampedCopy(of: taken.original, lines: photo.stampLines, corner: photo.stamp.corner,
+                                                  takenAt: photo.metadata.date,
+                                                  location: photo.placeName == nil ? nil : taken.location)
+        }
     }
 
     /// Reads the picks in the order picked, adds them after the photos already here, and clears the picker.
@@ -571,7 +653,7 @@ struct ComposerView: View {
             for item in items {
                 do {
                     guard let data = try await item.loadTransferable(type: Data.self) else { throw PhotoPrep.Failure.unreadable }
-                    added.append(try PickedPhoto(data: data))
+                    added.append(try PickedPhoto(data: data, stamp: .remembered))
                 } catch {
                     failed = true
                 }
@@ -599,6 +681,7 @@ struct ComposerView: View {
         }
         let title = model.blyg(target)?.title ?? "the blyg"
         let draft = draft
+        let sent = photos
         let quote = passage.flatMap { words in quoteSubscription.map { ReplyQuote(subscriptionId: $0, passage: words, wordsAbove: wordsAbove) } }
         error = nil
         step = .creating
@@ -607,6 +690,7 @@ struct ComposerView: View {
                 _ = try await poster.post(draft, replyTo: replyTo, quote: quote) { newStep in
                     await MainActor.run { step = newStep }
                 }
+                await Self.saveStampedCopies(sent)
                 step = nil
                 PostTarget.lastUsed = target
                 dismiss()

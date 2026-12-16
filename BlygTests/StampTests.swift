@@ -1,0 +1,227 @@
+import CoreLocation
+import ImageIO
+import Testing
+import UIKit
+import UniformTypeIdentifiers
+@testable import Blyg
+
+/// The date stamp: "Date stamp Blyglet photos with their date, time and place, in the corner you pick; uploads
+/// still carry no location data." Fixtures are drawn here; the only location is a public pier.
+@MainActor
+struct StampTests {
+    static let taken: [String: Any] = [
+        kCGImagePropertyExifDateTimeOriginal as String: "2026:12:06 16:31:00",
+        kCGImagePropertyExifOffsetTimeOriginal as String: "-08:00",
+    ]
+    static let pier: [String: Any] = [
+        kCGImagePropertyGPSLatitude as String: 34.0083, kCGImagePropertyGPSLatitudeRef as String: "N",
+        kCGImagePropertyGPSLongitude as String: 118.4987, kCGImagePropertyGPSLongitudeRef as String: "W",
+    ]
+
+    static func black(_ width: Int, _ height: Int) -> UIImage {
+        let format = UIGraphicsImageRendererFormat.default()
+        format.scale = 1
+        return UIGraphicsImageRenderer(size: CGSize(width: width, height: height), format: format).image {
+            UIColor.black.setFill()
+            $0.fill(CGRect(x: 0, y: 0, width: width, height: height))
+        }
+    }
+
+    static func photo(exif: [String: Any]? = taken, gps: [String: Any]? = pier) throws -> Data {
+        var properties: [String: Any] = [:]
+        properties[kCGImagePropertyExifDictionary as String] = exif
+        properties[kCGImagePropertyGPSDictionary as String] = gps
+        let data = NSMutableData()
+        let destination = try #require(CGImageDestinationCreateWithData(data, UTType.jpeg.identifier as CFString, 1, nil))
+        CGImageDestinationAddImage(destination, try #require(black(1200, 900).cgImage), properties as CFDictionary)
+        #expect(CGImageDestinationFinalize(destination))
+        return data as Data
+    }
+
+    /// The box around the stamp's white pixels, in pixels from the top left.
+    static func whiteBox(_ image: UIImage) throws -> CGRect {
+        let picture = try #require(image.cgImage)
+        let width = picture.width, height = picture.height
+        var pixels = [UInt8](repeating: 0, count: width * height)
+        let context = try #require(CGContext(data: &pixels, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width,
+                                             space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue))
+        context.draw(picture, in: CGRect(x: 0, y: 0, width: width, height: height))
+        var box = CGRect.null
+        for y in 0..<height {
+            for x in 0..<width where pixels[y * width + x] > 180 {
+                box = box.union(CGRect(x: x, y: y, width: 1, height: 1))
+            }
+        }
+        return box
+    }
+
+    // MARK: Reading the photo
+
+    @Test func readsTheDateInThePhotosOwnOffsetAndThePlaceWithItsHemispheres() throws {
+        let read = PhotoMetadata.read(from: try Self.photo())
+        #expect(read.date == ISO8601DateFormatter().date(from: "2026-12-07T00:31:00Z"))
+        #expect(read.timeZone == TimeZone(secondsFromGMT: -8 * 3600))
+        #expect(read.coordinate?.latitude == 34.0083)
+        #expect(read.coordinate?.longitude == -118.4987)
+        let south = PhotoMetadata.read(from: try Self.photo(gps: [
+            kCGImagePropertyGPSLatitude as String: 33.8568, kCGImagePropertyGPSLatitudeRef as String: "S",
+            kCGImagePropertyGPSLongitude as String: 151.2153, kCGImagePropertyGPSLongitudeRef as String: "E",
+        ]))
+        #expect(south.coordinate?.latitude == -33.8568)
+        #expect(south.coordinate?.longitude == 151.2153)
+    }
+
+    @Test func aDateWithNoOffsetIsThePhonesClock() throws {
+        let read = PhotoMetadata.read(from: try Self.photo(exif: [kCGImagePropertyExifDateTimeOriginal as String: "2026:12:06 16:31:00"]))
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = .current
+        #expect(read.date == calendar.date(from: DateComponents(year: 2026, month: 12, day: 6, hour: 16, minute: 31)))
+        #expect(read.timeZone == nil)
+    }
+
+    @Test func zeroZeroAndBareImagesCarryNothing() throws {
+        let zero = PhotoMetadata.read(from: try Self.photo(gps: [
+            kCGImagePropertyGPSLatitude as String: 0.0, kCGImagePropertyGPSLongitude as String: 0.0,
+        ]))
+        #expect(zero.coordinate == nil)
+        let bare = PhotoMetadata.read(from: try #require(Self.black(10, 10).jpegData(compressionQuality: 1)))
+        #expect(bare.date == nil)
+        #expect(bare.coordinate == nil)
+    }
+
+    @Test func aCameraPhotoIsReadFromTheDataBesideIt() throws {
+        let photo = try PickedPhoto(taken: Self.black(400, 300), properties: [kCGImagePropertyExifDictionary as String: Self.taken])
+        #expect(photo.metadata.date == ISO8601DateFormatter().date(from: "2026-12-07T00:31:00Z"))
+        #expect(photo.canShowPlace, "the phone's own location stands in for the missing GPS")
+    }
+
+    // MARK: The words and where they go
+
+    @Test func dateAndTimeFollowThePhonesLanguageAndClock() throws {
+        let date = try #require(ISO8601DateFormatter().date(from: "2026-12-07T00:31:00Z"))
+        let zone = TimeZone(secondsFromGMT: -8 * 3600)
+        let us = PhotoStamp.dateAndTime(date, timeZone: zone, locale: Locale(identifier: "en_US"))
+        #expect(us.date == "Dec 6, 2026")
+        #expect(us.time == "4:31\u{202F}PM")
+        let german = PhotoStamp.dateAndTime(date, timeZone: zone, locale: Locale(identifier: "de_DE"))
+        #expect(german.date == "6. Dez. 2026")
+        #expect(german.time == "16:31")
+    }
+
+    @Test(arguments: StampCorner.allCases, [(2048, 1536), (1536, 2048)])
+    func theStampStaysInItsCornerInsideTheFivePercentMargins(corner: StampCorner, size: (Int, Int)) throws {
+        let (width, height) = (CGFloat(size.0), CGFloat(size.1))
+        let box = try Self.whiteBox(PhotoStamp.draw(["Dec 6, 2026 · 4:31 PM", "Santa Monica, CA"], in: corner,
+                                                    on: Self.black(size.0, size.1)))
+        #expect(box.minX >= width * 0.05 && box.maxX <= width * 0.95)
+        #expect(box.minY >= height * 0.05 && box.maxY <= height * 0.95)
+        // Against the margin on its own two sides, within a line's padding.
+        #expect(corner.isLeft ? box.minX < width * 0.06 : box.maxX > width * 0.94)
+        #expect(corner.isTop ? box.minY < height * 0.07 : box.maxY > height * 0.93)
+    }
+
+    @Test func aPlaceTooLongForThePhotoShrinksToFit() throws {
+        let box = try Self.whiteBox(PhotoStamp.draw(["Llanfairpwllgwyngyllgogerychwyrndrobwllllantysiliogogogoch, GB"],
+                                                    in: .bottomRight, on: Self.black(600, 800)))
+        #expect(box.minX >= 30 && box.maxX <= 570)
+    }
+
+    // MARK: What is uploaded
+
+    @Test func aStampedUploadCarriesNoLocationOrCameraDataAndAnUnstampedOneIsAsBefore() throws {
+        let data = try Self.photo()
+        var photo = try PickedPhoto(data: data)
+        let plain = photo.upload.data
+        #expect(plain == (try PhotoPrep.jpeg(PhotoPrep.resized(from: data))))
+        photo.setStamp(true)
+        #expect(photo.upload.data != plain)
+        #expect(try !Self.whiteBox(#require(UIImage(data: photo.upload.data))).isNull, "the stamp is in the uploaded picture")
+        let read = PhotoMetadata.read(from: photo.upload.data)
+        #expect(read.date == nil)
+        #expect(read.coordinate == nil)
+        photo.setStamp(false)
+        #expect(photo.upload.data == plain)
+    }
+
+    @Test func aPhotoWithNoDateCannotBeStamped() throws {
+        var photo = try PickedPhoto(data: Self.photo(exif: nil), stamp: PhotoStamp(isOn: true))
+        #expect(!photo.stamp.isOn)
+        photo.setStamp(true)
+        #expect(!photo.stamp.isOn)
+        #expect(photo.stampLines.isEmpty)
+        #expect(photo.upload.alt == "")
+    }
+
+    @Test func theDescriptionEndsWithTheStampsWordsAndThePlaceOnlyWithPlaceOn() throws {
+        var photo = try PickedPhoto(data: Self.photo(), alt: "Sunset from the pier")
+        #expect(photo.upload.alt == "Sunset from the pier")
+        photo.setStamp(true)
+        let parts = PhotoStamp.dateAndTime(try #require(photo.metadata.date), timeZone: photo.metadata.timeZone)
+        #expect(photo.upload.alt == "Sunset from the pier. Stamped \(parts.date), \(parts.time).")
+        let asked = photo.setPlace(true)
+        #expect(asked)
+        photo.placeAnswered(.found("Santa Monica, CA"))
+        #expect(photo.upload.alt == "Sunset from the pier. Stamped \(parts.date), \(parts.time), Santa Monica, CA.")
+        let again = photo.setPlace(false)
+        #expect(!again)
+        #expect(photo.upload.alt == "Sunset from the pier. Stamped \(parts.date), \(parts.time).")
+    }
+
+    // MARK: Place
+
+    @Test func thePlaceIsLookedUpOnlyWhenTurnedOnAndOnlyOnce() async throws {
+        var photos = [try PickedPhoto(data: Self.photo())]
+        var lookups = 0
+        var editor = StampEditor { _, change in change(&photos[0]) }
+        editor.findPlace = { _ in
+            lookups += 1
+            return (.found("Santa Monica, CA"), nil)
+        }
+        let kept = PhotoStamp.remembered
+        defer { PhotoStamp.remembered = kept }
+        let id = photos[0].id
+        editor.setStamp(true, id)
+        editor.setCorner(.topLeft, id)
+        #expect(lookups == 0)
+        editor.setPlace(true, id)
+        while photos[0].isFindingPlace { await Task.yield() }
+        #expect(photos[0].stampLines.last == "Santa Monica, CA")
+        editor.setPlace(false, id)
+        editor.setPlace(true, id)
+        #expect(photos[0].placeName == "Santa Monica, CA")
+        #expect(lookups == 1)
+    }
+
+    @Test func aFailedLookupTurnsPlaceOff() throws {
+        var photo = try PickedPhoto(data: Self.photo())
+        photo.setStamp(true)
+        let asked = photo.setPlace(true)
+        #expect(asked)
+        photo.placeAnswered(.failed(PlaceLookup.noName))
+        #expect(!photo.stamp.showsPlace)
+        #expect(photo.stampLines.count == 1)
+    }
+
+    @Test func aPickedPhotoWithNoLocationOffersNoPlace() throws {
+        var photo = try PickedPhoto(data: Self.photo(gps: nil))
+        #expect(!photo.canShowPlace)
+        let asked = photo.setPlace(true)
+        #expect(!asked)
+        #expect(!photo.stamp.showsPlace)
+    }
+
+    @Test func theCornerAndSwitchAreRememberedAndPlaceStartsOff() {
+        let kept = PhotoStamp.remembered
+        defer { PhotoStamp.remembered = kept }
+        PhotoStamp.forget()
+        #expect(PhotoStamp.remembered == PhotoStamp(isOn: false, corner: .bottomRight, showsPlace: false))
+        PhotoStamp.remembered = PhotoStamp(isOn: true, corner: .topLeft, showsPlace: true)
+        #expect(PhotoStamp.remembered == PhotoStamp(isOn: true, corner: .topLeft, showsPlace: false))
+    }
+
+    @Test func theOlderGeocodersNamesAreCityAndStateOrCountry() {
+        #expect(PlaceLookup.name(locality: "Santa Monica", area: "CA", countryCode: "US") == "Santa Monica, CA")
+        #expect(PlaceLookup.name(locality: "Bristol", area: "England", countryCode: "GB") == "Bristol, GB")
+        #expect(PlaceLookup.name(locality: nil, area: "CA", countryCode: "US") == nil)
+    }
+}

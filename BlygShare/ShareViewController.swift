@@ -130,11 +130,18 @@ final class ShareModel {
         if let url = item as? URL { data = try? Data(contentsOf: url) }
         else if let image = item as? UIImage { data = image.jpegData(compressionQuality: 0.9) }
         else if let raw = item as? Data { data = raw }
-        guard let data, let photo = try? PickedPhoto(data: data) else {
+        guard let data, let photo = try? PickedPhoto(data: data, stamp: .remembered) else {
             error = "Couldn't read that photo."
             return
         }
         photos.append(photo)
+    }
+
+    var stampEditor: StampEditor {
+        StampEditor { id, change in
+            guard let index = self.photos.firstIndex(where: { $0.id == id }) else { return }
+            change(&self.photos[index])
+        }
     }
 
     func checkPhotoSizing() async {
@@ -215,7 +222,7 @@ struct ShareView: View {
                             }
                         } else {
                             Button("Post") { model.post() }
-                                .disabled(model.loading || model.draft.isEmpty || model.target == nil
+                                .disabled(model.loading || model.photos.contains(where: \.isFindingPlace) || model.draft.isEmpty || model.target == nil
                                           || (!model.link.isEmpty && model.linkURL == nil))
                         }
                     }
@@ -290,10 +297,14 @@ struct ShareView: View {
             ForEach($model.photos) { $photo in
                 Section(model.photos.count > 1 ? "Photo \((model.photos.firstIndex { $0.id == photo.id } ?? 0) + 1)" : "Photo") {
                     photo.preview.resizable().scaledToFit()
-                        .photoPreviewSize(model.canSizePhotos ? photo.upload.size : .full, maxHeight: 200)
+                        .photoPreviewSize(model.canSizePhotos ? photo.size : .full, maxHeight: 200)
                         .accessibilityHidden(true)
-                    TextField("Describe the photo for people who can't see it", text: $photo.upload.alt, axis: .vertical)
-                    if model.canSizePhotos { PhotoSizePicker(size: $photo.upload.size) }
+                    TextField("Describe the photo for people who can't see it", text: $photo.alt, axis: .vertical)
+                    if let sentence = photo.stampSentence {
+                        Text("The description ends: \(sentence)").font(.footnote).foregroundStyle(.secondary)
+                    }
+                    if model.canSizePhotos { PhotoSizePicker(size: $photo.size) }
+                    StampControls(photo: photo, editor: model.stampEditor)
                     let id = photo.id
                     Button("Remove photo", role: .destructive) { model.photos.removeAll { $0.id == id } }
                 }

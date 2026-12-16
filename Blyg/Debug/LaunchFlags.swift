@@ -33,15 +33,15 @@ nonisolated enum LaunchFlags {
     static let quotePassage = "-quotePassage"
     /// `-seedPhotos <n>` (DEBUG), with the composer open: it starts with n generated photos, since simctl can't use the picker.
     static let seedPhotos = "-seedPhotos"
-    /// `-stubCamera` (DEBUG), with the composer open: Take photo shows and hands over a generated shot, since a UI
-    /// test can't use the system camera. The copy to Photos is the real one unless `-stubPhotoCopy` answers for it.
-    static let stubCamera = "-stubCamera"
-    /// `-noCamera` (DEBUG), with the composer open: Take photo is hidden, as on a device without a camera. Whether a
-    /// simulator reports a camera depends on the Mac it runs on (the same iOS 27.2 simulator did on one Mac and not
-    /// on another), so a UI test about the camera says which case it means.
-    static let noCamera = "-noCamera"
-    /// `-stubPhotoCopy saved|refused|failed` (DEBUG): every copy to Photos ends this way and nothing touches the library.
-    static let stubPhotoCopy = "-stubPhotoCopy"
+    /// `-datedPhotos`, with -seedPhotos: the first photo carries a date and a public spot's location,
+    /// the second only a date, and any others nothing.
+    static let datedPhotos = "-datedPhotos"
+    /// `-seedTakenPhoto` (DEBUG), with the composer open: one generated photo as if from the camera.
+    static let seedTakenPhoto = "-seedTakenPhoto"
+    /// `-forgetStamp`: the composer starts with no remembered stamp corner or switch.
+    static let forgetStamp = "-forgetStamp"
+    /// `-realPlaces`, with -useFixtures: look place names up with Apple instead of answering with a sample one.
+    static let realPlaces = "-realPlaces"
     /// `-noPhotoWidth` (DEBUG, with `-useFixtures`): the fixture Studio prints `{width=N%}` as text, like 0.65.0.
     static let noPhotoWidth = "-noPhotoWidth"
     /// Open the composer at launch.
