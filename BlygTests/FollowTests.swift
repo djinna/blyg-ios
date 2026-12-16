@@ -545,7 +545,8 @@ struct FetchCancelTests {
         let fetcher = URLSessionFetcher(configuration: config)
         let fetch = Task { try await fetcher.get(URL(string: "https://silent.example/")!) }
         fetch.cancel()
-        await #expect(throws: (any Error).self) { try await fetch.value }
+        let error = await #expect(throws: URLError.self) { try await fetch.value }
+        #expect(error?.code == .cancelled) // not the time-out an abandoned request would end in
     }
 }
 
