@@ -1,5 +1,7 @@
 import Foundation
+import Security
 import Testing
+import os
 @testable import Blyg
 
 /// The share sheet's Follow (BLI-41): a request left in the Keychain, which the app follows as Add a blyg does.
@@ -12,7 +14,8 @@ struct FollowStoreTests {
 
     private func clear(_ store: KeychainFollowStore) {
         for request in store.requests() { store.removeRequest(request.address) }
-        try? store.saveFollowed([])
+        SecItemDelete([kSecClass: kSecClassGenericPassword, kSecAttrService: store.followedService,
+                       kSecUseDataProtectionKeychain: true] as [CFString: Any] as CFDictionary)
     }
 
     private let one = FollowRequest(address: URL(string: "https://sample.example/")!, title: "Sample Notes",
@@ -83,7 +86,8 @@ struct FollowOfferTests {
     }
 }
 
-/// An endless-enough answer, sent in pieces as a server would.
+/// Sends as many megabytes as the address says, in pieces. Over eight it never finishes, so only a reader that
+/// stops at the limit ever gets an answer.
 private final class LargePage: URLProtocol, @unchecked Sendable {
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
@@ -92,7 +96,7 @@ private final class LargePage: URLProtocol, @unchecked Sendable {
         client?.urlProtocol(self, didReceive: HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!,
                             cacheStoragePolicy: .notAllowed)
         for _ in 0..<megabytes { client?.urlProtocol(self, didLoad: Data(count: 1024 * 1024)) }
-        client?.urlProtocolDidFinishLoading(self)
+        if megabytes <= 8 { client?.urlProtocolDidFinishLoading(self) }
     }
     override func stopLoading() {}
 }
@@ -104,10 +108,65 @@ struct FetchLimitTests {
         return URLSessionFetcher(configuration: config)
     }()
 
-    /// The resolver reads pages up to 8 MB, in the extension too, and no more.
-    @Test func aPageIsReadUpToEightMegabytes() async throws {
+    /// The resolver reads pages up to 8 MB, in the extension too, and stops there.
+    @Test(.timeLimit(.minutes(1))) func aPageIsReadUpToEightMegabytes() async throws {
         #expect(try await fetcher.get(URL(string: "https://large.example/8")!).data.count == 8 * 1024 * 1024)
         await #expect(throws: FetchError.tooLarge) { try await fetcher.get(URL(string: "https://large.example/9")!) }
+    }
+}
+
+/// A page whose links and redirects all lead to another site, and a note of every address asked.
+private final class OffSiteLinks: URLProtocol, @unchecked Sendable {
+    static let asked = OSAllocatedUnfairLock(initialState: [String]())
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func startLoading() {
+        let url = request.url!
+        Self.asked.withLock { $0.append(url.absoluteString) }
+        if url.host() == "own.example", url.path() == "/blyg.json" {
+            let target = URL(string: "https://redirected.example/blyg.json")!
+            let response = HTTPURLResponse(url: url, statusCode: 302, httpVersion: nil, headerFields: ["Location": target.absoluteString])!
+            client?.urlProtocol(self, wasRedirectedTo: URLRequest(url: target), redirectResponse: response)
+            client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        } else {
+            let page = url.host() == "own.example" && url.path() == "/post" ? """
+            <html><head><link rel="blyg" href="https://linked.example/blyg.json">
+            <link rel="alternate" type="application/rss+xml" href="https://feeds.example/feed.xml"></head></html>
+            """ : Fixtures.manifest
+            let status = url.path() == "/post" || url.host() != "own.example" ? 200 : 404
+            client?.urlProtocol(self, didReceive: HTTPURLResponse(url: url, statusCode: status, httpVersion: nil, headerFields: nil)!,
+                                cacheStoragePolicy: .notAllowed)
+            client?.urlProtocol(self, didLoad: Data(page.utf8))
+        }
+        client?.urlProtocolDidFinishLoading(self)
+    }
+    override func stopLoading() {}
+}
+
+struct FollowSiteTests {
+    /// The plan: before any tap, the sheet asks the shared page's own site and no other.
+    @Test func theCheckAsksNoOtherSite() async {
+        let page = URL(string: "https://own.example/post")!
+        let config = URLSessionFetcher.defaultConfiguration()
+        config.protocolClasses = [OffSiteLinks.self]
+        let offer = await FollowOffer.check(page, fetcher: URLSessionFetcher(configuration: config, confinedTo: page),
+                                            store: MemoryFollowStore())
+        #expect(offer == nil)
+        let asked = OffSiteLinks.asked.withLock { $0 }
+        #expect(asked.contains(page.absoluteString))
+        #expect(asked.allSatisfy { URL(string: $0)?.host() == "own.example" })
+    }
+
+    /// The sheet closed: the resolver asks nothing more.
+    @Test func aCancelledCheckAsksNoFurther() async {
+        let fetcher = FakeFetcher.sample()
+        let gate = fetcher.delay("https://sample.example/post/blyg.json")
+        let check = Task { await FollowOffer.check(URL(string: "https://sample.example/post")!, fetcher: fetcher, store: MemoryFollowStore()) }
+        await until { gate.wasReached }
+        check.cancel()
+        gate.release()
+        _ = await check.value
+        #expect(fetcher.requested == ["https://sample.example/post/blyg.json"])
     }
 }
 
@@ -254,6 +313,90 @@ struct FetchLimitTests {
         await model.followRequested()
         #expect(model.blyg(Fixtures.origin) != nil)
         #expect(follows.requests().map(\.address) == [Fixtures.origin])
+    }
+
+    /// Follow approved the blyg the sheet showed: another blyg or a plain feed at that address isn't added.
+    @Test(arguments: [("https://elsewhere.example/blyg/blyg.json", Fixtures.elsewhereManifest), (nil, Fixtures.plainFeed)] as [(String?, String)])
+    func whatTheAddressLeadsToNowIsNotFollowed(movedTo: String?, body: String) async throws {
+        let follows = MemoryFollowStore()
+        let address = movedTo == nil ? Fixtures.plainFeedURL : Fixtures.origin
+        try follows.save(request(address))
+        let fetcher = FakeFetcher.sample()
+        if let movedTo { fetcher.set("https://sample.example/blyg.json", .init(body: body, finalURL: movedTo)) }
+        let model = LibraryModel(store: nil, fetcher: fetcher, follows: follows)
+        await model.followRequested()
+        #expect(model.library.blygs.isEmpty)
+        #expect(follows.requests().map(\.tries) == [1])
+    }
+
+    /// Added by hand, or by a blogroll, the request stays until the library is on disk.
+    @Test func anotherRouteClearsTheRequestOnlyOnceSaved() async throws {
+        let store = CountingStore()
+        defer { store.removeFiles() }
+        let follows = MemoryFollowStore()
+        try follows.save(request(Fixtures.origin))
+        for n in 1...4 { store.failSave(n) }
+        let model = model(.sample(), follows, store)
+        try await model.add("sample.example")
+        await model.saveFinished()
+        #expect(follows.requests().count == 1)
+
+        let written = CountingStore()
+        defer { written.removeFiles() }
+        let second = self.model(.sample(), follows, written)
+        try await second.add("sample.example")
+        await second.saveFinished()
+        #expect(follows.requests().isEmpty)
+    }
+
+    /// A pass still waiting on an old request leaves a later tap for the same blyg alone.
+    @Test func anOlderAttemptDoesntCancelANewTap() async throws {
+        let store = CountingStore()
+        defer { store.removeFiles() }
+        let follows = MemoryFollowStore()
+        try follows.save(request(Fixtures.origin))
+        let fetcher = FakeFetcher.sample()
+        let gate = fetcher.delayNext("https://sample.example/blyg.json")
+        let model = model(fetcher, follows, store)
+        let older = Task { await model.followRequested() }
+        await until { gate.wasReached }
+        try await model.add("sample.example")
+        model.remove(Fixtures.origin)
+        try follows.save(request(Fixtures.origin, asked: 60))
+        gate.release()
+        await older.value
+        #expect(model.blyg(Fixtures.origin) == nil)
+        #expect(follows.requests().map(\.tries) == [0])
+        await model.followRequested()
+        #expect(model.blyg(Fixtures.origin) != nil)
+        #expect(follows.requests().isEmpty)
+    }
+
+    /// Rule 2: the app's own retry and a Studio's list share one lookup of an address in a launch.
+    @Test func aRetryAndAStudiosListAskADeadAddressOnce() async throws {
+        let store = CountingStore()
+        defer { store.removeFiles() }
+        let follows = MemoryFollowStore()
+        let dead = URL(string: "https://dead.example/")!
+        let fetcher = FakeFetcher.sample()
+        fetcher.fail("dead.example", with: .timedOut)
+        var library = Library()
+        var studio = try SavedBlyg.sample()
+        studio.studioFollows = []
+        studio.pendingFollows = [PendingFollow(origin: dead, attempts: 1)]
+        studio.postingAPI = StudioClient.apiBase(forOrigin: Fixtures.origin)
+        library.blygs = [studio]
+        try store.save(library)
+        var retry = request(dead)
+        retry.tries = 1
+        try follows.save(retry)
+
+        let model = model(fetcher, follows, store)
+        await model.followRequested()
+        let asked = fetcher.requested.filter { $0 == "https://dead.example/blyg.json" }.count
+        #expect(asked == 1)
+        #expect(follows.requests().map(\.tries) == [2])
+        #expect(model.blyg(Fixtures.origin)?.pendingFollows == [PendingFollow(origin: dead, attempts: 2)])
     }
 
     @Test func aBlygFollowedAlreadyClearsItsRequestAndIsNotFollowedTwice() async throws {

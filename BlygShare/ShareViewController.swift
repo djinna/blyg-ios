@@ -6,6 +6,8 @@ import UniformTypeIdentifiers
 /// and the blygs this phone is connected to from the shared Keychain, then posts with the same code as the app.
 /// A shared page that belongs to a blyg is also offered for following (`FollowOffer`).
 final class ShareViewController: UIViewController {
+    private var reading: Task<Void, Never>?
+
     override func viewDidLoad() {
         super.viewDidLoad()
         let model = ShareModel(context: extensionContext)
@@ -15,10 +17,15 @@ final class ShareViewController: UIViewController {
         host.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         view.addSubview(host.view)
         host.didMove(toParent: self)
-        Task {
+        reading = Task {
             await model.load()
             await model.checkFollow()
         }
+    }
+
+    override func viewDidDisappear(_ animated: Bool) {
+        super.viewDidDisappear(animated)
+        reading?.cancel()
     }
 }
 
@@ -94,7 +101,7 @@ final class ShareModel {
     /// Asks the shared page's own site whether it's a blyg. Posting doesn't wait for the answer.
     func checkFollow() async {
         guard let page = linkURL else { return }
-        follow = await FollowOffer.check(page, fetcher: URLSessionFetcher(), store: follows)
+        follow = await FollowOffer.check(page, fetcher: URLSessionFetcher(confinedTo: page), store: follows)
     }
 
     func askToFollow() {

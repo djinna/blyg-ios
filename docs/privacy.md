@@ -30,7 +30,7 @@ title: Blyglet privacy policy
 
 - **Apple Watch app (posting only):** the iPhone tells the watch the address and title of each blyg you have connected, never a token. When you post from the watch, it sends the words to your iPhone over Apple's watch connection, and the iPhone posts them to your blyg as above. The watch remembers which blyg you last posted to.
 
-- **To the site of a web page you share to Blyglet:** as soon as the sheet opens, before you tap anything, the Share extension fetches from the shared page's own site to see whether it's a blyg: the page itself, the usual places a blyg's files are, and whatever address the page names for them. It does this whether or not you post or follow. That server, like any website, can see your IP address. If you tap **Follow in Blyglet**, the app fetches that blyg when you next open it, like any blyg you follow.
+- **To the site of a web page you share to Blyglet:** as soon as the sheet opens, before you tap anything, the Share extension fetches from the shared page's own site to see whether it's a blyg: the page itself, the usual places a blyg's files are, and whatever address on that same site the page names for them. It follows no link or redirect to another site. It does this whether or not you post or follow. That server, like any website, can see your IP address. If you tap **Follow in Blyglet**, the app fetches that blyg when you next open it, like any blyg you follow.
 
 The Share extension ("Post to blyg") reads only what you choose to share. What you write and attach is sent only to the blyg you post to.
 

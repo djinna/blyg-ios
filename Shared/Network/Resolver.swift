@@ -44,6 +44,7 @@ nonisolated struct Resolver: Sendable {
         var discovered: URL?
 
         func get(_ url: URL) async -> FetchResult? {
+            guard !Task.isCancelled else { return nil } // nobody is waiting for the answer: ask no further
             tried.append(url)
             guard let result = try? await fetcher.get(url) else { return nil }
             answered = true

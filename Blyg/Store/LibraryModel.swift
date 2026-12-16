@@ -36,13 +36,10 @@ final class LibraryModel {
     var tokenStore: any TokenStore { tokens }
     /// What the Share extension and the app tell each other about following (`FollowRequest`).
     private let follows: any FollowStore
-    /// The followed addresses last written there, so it's only written when they change.
-    @ObservationIgnored private var publishedFollows: Set<URL>?
+    /// Writing the followed addresses there failed: tried again with the next save.
+    @ObservationIgnored private var followsUnpublished = false
     /// Share sheet requests tried since the app opened: each gets one try per launch.
     @ObservationIgnored private var triedRequests: Set<String> = []
-    /// Passes over the share sheet's requests under way, and the blygs unfollowed meanwhile, which they skip.
-    @ObservationIgnored private var requestPasses = 0
-    @ObservationIgnored private var unfollowedDuringRequests: Set<URL> = []
     private let transport: any HTTPTransport
     private let buildTimeline: @Sendable (Library) -> [TimelineEntry]
     /// While several blygs are being refreshed at once, the least time between one timeline rebuild finishing
@@ -131,16 +128,18 @@ final class LibraryModel {
         await Resolver(fetcher: fetcher).nearby(after: error, for: input)
     }
 
-    /// Who asked for a follow: the person, the person earlier from the share sheet (`followRequested`), or a list
-    /// followed on their behalf, a Studio's (`followFromStudio`) or a blogroll (`followBlogroll`).
-    private enum Asker { case person, shareSheet, studioList, blogroll }
+    /// Who asked for a follow: the person, or a list followed on their behalf, a Studio's (`followFromStudio`) or
+    /// a blogroll (`followBlogroll`).
+    private enum Asker { case person, studioList, blogroll }
+
+    /// A share sheet request's address no longer leads to the blyg the sheet named.
+    private struct NotTheBlygAskedFor: Error {}
 
     /// The blygs unfollowed by hand while lists of this kind were being worked through: a follow such a list asks
     /// for doesn't bring them back. The person can always follow one again.
     private func unfollowedMeanwhile(for asker: Asker) -> Set<URL> {
         switch asker {
         case .person: []
-        case .shareSheet: unfollowedDuringRequests
         case .studioList: unfollowedDuringStudioFollow
         case .blogroll: unfollowedDuringBlogroll
         }
@@ -149,8 +148,15 @@ final class LibraryModel {
     /// `asker`: who asked for this follow. `whenFollowed` runs once the blyg is in the library (or is found there
     /// already, or is left out as unfollowed meanwhile), before its posts are fetched.
     @discardableResult
-    private func add(_ input: String, in batch: Batch?, by asker: Asker = .person, whenFollowed: () -> Void = {}) async throws -> URL {
+    private func add(_ input: String, in batch: Batch?, by asker: Asker = .person, for request: FollowRequest? = nil,
+                     whenFollowed: () -> Void = {}) async throws -> URL {
         let resolved = try await Resolver(fetcher: fetcher).resolve(input)
+        if let request {
+            // Follow approved the blyg the sheet showed, not whatever its address leads to by now.
+            guard resolved.feed == nil, resolved.origin == request.address else { throw NotTheBlygAskedFor() }
+            // Unfollowed, or added by hand and saved, while it was looked up: the request is gone.
+            guard follows.requests().contains(where: { $0.id == request.id }) else { return resolved.origin }
+        }
         // Unfollowed by hand while a list was still asking after it: it stays unfollowed. Checked once the address
         // has resolved, since that's the blyg the answer would follow, and an unfollow may have come during the lookup.
         if unfollowedMeanwhile(for: asker).contains(resolved.origin) {
@@ -168,6 +174,7 @@ final class LibraryModel {
                 added.lastRefresh = .now
             }
             library.blygs.append(added)
+            publishFollows()
             save(in: batch)
         }
         // Under the address it turned out to have and the one that was asked for: a Studio lists a blyg by the
@@ -176,9 +183,6 @@ final class LibraryModel {
         for address in Set([resolved.origin, asked].compactMap { $0 }) {
             unreachableThisLaunch[address] = nil
             noLongerPending(address, in: batch)
-            // Added by hand while a share sheet request for it was still waiting: that's done too. The request's
-            // own pass clears it only once the library is written.
-            if asker == .person { follows.removeRequest(address) }
             // A Studio's list is asking after this same address right now: whatever its own answer, it's been dealt with.
             if !forStudio, followsUnderWay[address] != nil { followedByHandDuringStudioFollow.insert(address) }
         }
@@ -216,13 +220,13 @@ final class LibraryModel {
         tokenHolders.remove(origin)
         onConnectionsChanged?()
         library.blygs.removeAll { $0.origin == origin }
+        publishFollows()
         // A Studio's list may be asking after this very blyg right now: its answer mustn't follow it again.
         // (Or it may be further down a list being worked through, its turn still to come.)
         if studioListsUnderWay > 0 || !followsUnderWay.isEmpty { unfollowedDuringStudioFollow.insert(origin) }
         if blogrollsUnderWay > 0 { unfollowedDuringBlogroll.insert(origin) }
         // A share sheet request still waiting for this blyg would bring it back.
         follows.removeRequest(origin)
-        if requestPasses > 0 { unfollowedDuringRequests.insert(origin) }
         // The same rows a rebuild would leave, without rescanning every post on the main actor: taken out in
         // place, and a blyg with no posts showing changes nothing, so views aren't told and no row is copied.
         let shown = rows.count
@@ -242,43 +246,70 @@ final class LibraryModel {
     }
 
     /// Follows what was asked for from the share sheet (`FollowRequest`), oldest first, as Add a blyg does. Called
-    /// at launch and on coming to the foreground. A request is cleared once its blyg is in the saved library; one
-    /// that fails waits for the next launch, and is given up after as many tries as a Studio's list gets.
+    /// at launch and on coming to the foreground. A request that fails waits for the next launch, and is given up
+    /// after as many tries as a Studio's list gets; one whose blyg is in the saved library is cleared (`acknowledge`).
     func followRequested() async {
         let waiting = follows.requests().filter { triedRequests.insert($0.id).inserted }
-        guard !waiting.isEmpty else { return }
-        requestPasses += 1
-        defer {
-            requestPasses -= 1
-            if requestPasses == 0 { unfollowedDuringRequests = [] }
-        }
-        for request in waiting {
-            // Gone if it was unfollowed, or added by hand, while the ones before it were followed.
-            guard follows.requests().contains(where: { $0.id == request.id }) else { continue }
+        for request in waiting { await follow(request) }
+        await saveFinished()
+    }
+
+    private func follow(_ request: FollowRequest) async {
+        let address = request.address
+        // A Studio's list is asking after this address right now: its answer comes first.
+        if let underWay = followsUnderWay[address] { _ = await underWay.value }
+        // Gone if it was unfollowed, or added by hand, meanwhile.
+        guard follows.requests().contains(where: { $0.id == request.id }) else { return }
+        // A retry is one of the app's own lookups, and an address gets one of those per launch. A first try is the
+        // person's tap, which is always looked up.
+        if request.tries > 0, unreachableThisLaunch[address] != nil { return countFailure(of: request) }
+        // Shared with the Studios' lists, so one wanting this address meanwhile waits for this answer.
+        let task = Task { () -> FollowOutcome in
             do {
-                try await add(request.address.absoluteString, in: nil, by: .shareSheet)
-                await saveFinished()
-                if !saveFailed { follows.removeRequest(request.address) }
+                try await self.add(address.absoluteString, in: nil, for: request)
+                self.save() // also when nothing changed: the write is what clears the request
+                return .followed
             } catch {
-                guard var current = follows.requests().first(where: { $0.id == request.id }) else { continue }
-                current.tries += 1
-                if current.tries >= PendingFollow.maxAttempts {
-                    follows.removeRequest(current.address)
-                } else {
-                    try? follows.save(current)
+                if case Resolver.Failure.notFound = error {
+                    // Counted on every Studio's list this address is waiting on.
+                    let tries = self.recordFollow(.unreachable, of: address, for: address, wasPending: true, in: nil)
+                    self.unreachableThisLaunch[address] = tries ?? 1
                 }
+                self.countFailure(of: request)
+                return .unreachable
             }
+        }
+        followsUnderWay[address] = task
+        _ = await task.value
+        followsUnderWay[address] = nil
+        forgetStudioFollowNotesIfIdle()
+    }
+
+    private func countFailure(of request: FollowRequest) {
+        guard var current = follows.requests().first(where: { $0.id == request.id }) else { return }
+        current.tries += 1
+        if current.tries >= PendingFollow.maxAttempts {
+            follows.removeRequest(current.address)
+        } else {
+            try? follows.save(current)
         }
     }
 
-    /// Tells the share sheet which blygs are followed, so it says so instead of offering.
+    /// Clears the requests whose blyg is in `written`, the library now on disk, by whatever route it got there.
+    private func acknowledge(_ written: Library) {
+        for request in follows.requests()
+        where written.blygs.contains(where: { $0.origin == request.address && !$0.isFeed }) && blyg(request.address) != nil {
+            follows.removeRequest(request.address)
+        }
+    }
+
+    /// Tells the share sheet which blygs are followed, so it says so instead of offering. Called when that changes.
     private func publishFollows() {
-        let followed = Set(library.blygs.filter { !$0.isFeed }.map(\.origin))
-        guard followed != publishedFollows else { return }
         do {
-            try follows.saveFollowed(followed)
-            publishedFollows = followed
+            try follows.saveFollowed(Set(library.blygs.filter { !$0.isFeed }.map(\.origin)))
+            followsUnpublished = false
         } catch {
+            followsUnpublished = true
             Log.store.error("couldn't share the followed list: \(String(describing: error), privacy: .public)")
         }
     }
@@ -493,8 +524,8 @@ final class LibraryModel {
     /// refreshed at once, and one save at their end covers them all. Not in the background, though: there iOS
     /// may stop the app before that end comes, so each blyg is saved as it arrives, as it always was.
     private func save(in batch: Batch? = nil) {
-        publishFollows()
-        guard store != nil else { return }
+        if followsUnpublished { publishFollows() }
+        guard store != nil else { return acknowledge(library) }
         if let batch, !inBackground {
             awaitingSave.insert(batch.id)
         } else {
@@ -520,6 +551,7 @@ final class LibraryModel {
                 let snapshot = library
                 do {
                     try await Self.offMain { try store.save(snapshot) }
+                    acknowledge(snapshot)
                     saveFailed = false
                     retried = false
                 } catch {

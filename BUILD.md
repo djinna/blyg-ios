@@ -16,8 +16,8 @@
 
 ### Unreleased: follow a blyg from the share sheet
 - Sharing a web page that belongs to a blyg shows "{title} is a blyg" with **Follow in Blyglet** at the top of the sheet, also with no blyg connected. The sheet can't open the app, so it says Blyglet will follow it when you next open the app. A blyg followed already says "You follow {title}". Plain RSS and Atom feeds aren't offered; they stay in Add a blyg.
-- The check asks the shared page's own site before any tap; the privacy page says so.
-- Verified on the simulator only.
+- The check asks only the shared page's own site, before any tap; the privacy page says so.
+- Checked by unit tests on the simulator. The share sheet itself hasn't been driven yet.
 
 ### Unreleased: several photos in one post
 - The composer and the share sheet take up to 4 photos, each with a preview, its own description and Remove, posted in the order picked. Progress reads "Uploading photo 2 of 3". A failure before publishing, after the draft exists, keeps the draft-saved message; a publish that timed out or got no answer is reported as unconfirmed, since the post may already be public.
@@ -133,7 +133,9 @@
 
 - **Follow from the share sheet is a note in the Keychain (2026-12-16).** The extension can't open the app or write its library, and there's no App Group (below). So Follow saves `{address, title}` in the access group the tokens use, and the app follows it at launch or on coming to the foreground, through `add`, as Add a blyg does.
   - **One Keychain item per request, one for the followed list,** so the extension adding a request and the app clearing another can't overwrite each other.
-  - **A request is cleared once its blyg is in the saved library.** One that fails waits for the next launch, three tries in all, like a Studio's list; asking again starts afresh. Unfollowing, or adding the blyg by hand, clears it, so it can't bring back a blyg you unfollowed.
+  - **A request is cleared once its blyg is in the saved library,** by whatever route it got there. One that fails waits for the next launch, three tries in all, like a Studio's list, and shares that launch's lookup with them. Unfollowing clears it, so it can't bring back a blyg you unfollowed.
+  - **Only the blyg the sheet named is followed.** If its address now leads to another blyg or a plain feed, nothing is added.
+  - **Before any tap, only the shared page's own site is asked:** same host and port, redirects included. A page whose blyg is on another host isn't offered; Add a blyg still finds it.
   - **One resolver for both targets** (`Shared/Network/Resolver.swift`); the extension asks it for blygs only, which skips parsing plain feeds. Every download now stops at 8 MB as it arrives, not after.
   - *Beat:* an App Group holding the library; resolving again in the extension by its own code (a rule built twice drifts).
 

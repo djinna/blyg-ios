@@ -28,15 +28,27 @@ nonisolated extension Fetching {
 nonisolated enum FetchError: Error, Equatable {
     case tooLarge
     case notHTTP
+    case offSite
 }
 
 /// Plain GETs of public blyg files. No cookies, no credentials: reading needs none.
 nonisolated struct URLSessionFetcher: Fetching {
     static let maxBytes = 8 * 1024 * 1024
     let session: URLSession
+    /// When set, only this page's own site is asked, redirects included: the Share extension looks before anyone
+    /// has tapped anything.
+    let confinedTo: URL?
 
-    init(configuration: URLSessionConfiguration = Self.defaultConfiguration()) {
+    init(configuration: URLSessionConfiguration = Self.defaultConfiguration(), confinedTo: URL? = nil) {
         session = URLSession(configuration: configuration)
+        self.confinedTo = confinedTo
+    }
+
+    /// The same host and port, and no step down from https.
+    static func isOnSite(_ url: URL, of page: URL) -> Bool {
+        let scheme = url.scheme?.lowercased(), pageScheme = page.scheme?.lowercased()
+        return url.host()?.lowercased() == page.host()?.lowercased() && url.port == page.port
+            && (scheme == "https" || scheme == pageScheme)
     }
 
     static func defaultConfiguration() -> URLSessionConfiguration {
@@ -55,7 +67,10 @@ nonisolated struct URLSessionFetcher: Fetching {
         // A conditional request is answered by the server, not by the session's own cache, so a 304 arrives as one.
         if !headers.isEmpty { request.cachePolicy = .reloadIgnoringLocalCacheData }
         for (name, value) in headers { request.setValue(value, forHTTPHeaderField: name) }
-        let (data, response) = try await CappedDownload(limit: Self.maxBytes).run(session.dataTask(with: request))
+        let page = confinedTo
+        let allows: @Sendable (URL) -> Bool = { url in page.map { Self.isOnSite(url, of: $0) } ?? true }
+        guard allows(url) else { throw FetchError.offSite }
+        let (data, response) = try await CappedDownload(limit: Self.maxBytes, allows: allows).run(session.dataTask(with: request))
         guard let http = response as? HTTPURLResponse else { throw FetchError.notHTTP }
         return FetchResult(data: data, finalURL: http.url ?? url, status: http.statusCode,
                            contentType: http.value(forHTTPHeaderField: "Content-Type"),
@@ -67,24 +82,40 @@ nonisolated struct URLSessionFetcher: Fetching {
 /// One response's body, given up as soon as it passes `limit` rather than after it has all arrived: the Share
 /// extension may resolve any page shared to it, and iOS ends an extension that holds too much.
 private nonisolated final class CappedDownload: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+    private typealias Answer = Result<(Data, URLResponse?), Error>
     private let limit: Int
-    // The session calls its delegate one message at a time, and the continuation is set before the task starts.
+    private let allows: @Sendable (URL) -> Bool
+    // The session calls its delegate one message at a time.
     private var body = Data()
     private var tooLarge = false
-    private var done: CheckedContinuation<(Data, URLResponse?), Error>?
+    // A cancelled task may complete before anyone is waiting, so whichever comes second finishes the job.
+    private let waiting = OSAllocatedUnfairLock<(continuation: CheckedContinuation<(Data, URLResponse?), Error>?, answer: Answer?)>(uncheckedState: (nil, nil))
 
-    init(limit: Int) { self.limit = limit }
+    init(limit: Int, allows: @escaping @Sendable (URL) -> Bool) {
+        self.limit = limit
+        self.allows = allows
+    }
 
     func run(_ task: URLSessionDataTask) async throws -> (Data, URLResponse?) {
         task.delegate = self
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
-                done = continuation
+                let early = waiting.withLockUnchecked { state -> Answer? in
+                    if state.answer == nil { state.continuation = continuation }
+                    return state.answer
+                }
+                if let early { continuation.resume(with: early) }
                 task.resume()
             }
         } onCancel: {
             task.cancel()
         }
+    }
+
+    /// A redirect that isn't allowed is not followed: its own 3xx is then the answer.
+    func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+                    newRequest request: URLRequest, completionHandler: @escaping @Sendable (URLRequest?) -> Void) {
+        completionHandler(request.url.map(allows) == true ? request : nil)
     }
 
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
@@ -99,14 +130,19 @@ private nonisolated final class CappedDownload: NSObject, URLSessionDataDelegate
     }
 
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
-        if tooLarge {
-            done?.resume(throwing: FetchError.tooLarge)
+        let answer: Answer = if tooLarge {
+            .failure(FetchError.tooLarge)
         } else if let error {
-            done?.resume(throwing: error)
+            .failure(error)
         } else {
-            done?.resume(returning: (body, task.response))
+            .success((body, task.response))
         }
-        done = nil
+        let continuation = waiting.withLockUnchecked { state in
+            defer { state.continuation = nil }
+            if state.continuation == nil { state.answer = answer }
+            return state.continuation
+        }
+        continuation?.resume(with: answer)
     }
 }
 
