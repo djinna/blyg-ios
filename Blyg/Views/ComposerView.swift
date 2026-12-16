@@ -19,8 +19,8 @@ struct ComposerView: View {
     @State private var importing = false
     @State private var photos: [PickedPhoto] = []
     @State private var showingCamera = false
-    /// Why the last taken photo has no copy in Photos. It never holds up the post.
-    @State private var copyNote: String?
+    /// Why a taken photo has no copy in Photos, by photo. It never holds up the post.
+    @State private var copyNotes: [PickedPhoto.ID: String] = [:]
     /// What each blyg's Studio said when asked whether it bakes photo widths, by blyg. Only a confirmed answer for the
     /// blyg being posted to shows the Size control or writes a width.
     @State private var bakesWidth: [URL: Bool] = [:]
@@ -134,10 +134,6 @@ struct ComposerView: View {
                         } else {
                             Text("Up to \(PostLimits.maxPhotos) photos in a post.")
                                 .font(theme.apparatus).foregroundStyle(theme.soft)
-                        }
-                        if let copyNote {
-                            Text(copyNote).font(theme.apparatus).foregroundStyle(theme.soft)
-                                .accessibilityIdentifier("photoCopyNote")
                         }
                     }
                     .disabled(step != nil) // what is sent was snapshotted at Post; editing now would only look effective
@@ -267,27 +263,36 @@ struct ComposerView: View {
             return
         }
         #endif
-        // Refused, the camera opens black and says nothing, so say it here instead.
-        switch AVCaptureDevice.authorizationStatus(for: .video) {
-        case .denied, .restricted: error = "Blyglet can't use the camera. You can allow it in Settings."
-        default: showingCamera = true
+        // Refused, the camera opens black and says nothing, so ask before opening it and say so here instead.
+        // This is the system's own question, asked once; afterwards it answers at once.
+        Task {
+            if await AVCaptureDevice.requestAccess(for: .video) {
+                showingCamera = true
+            } else {
+                error = "Blyglet can't use the camera. You can allow it in Settings."
+            }
         }
     }
 
     /// A taken photo joins the picked ones, and the full file is saved to Photos at once, posted or not.
     private func take(_ image: UIImage, metadata: [String: Any]) {
-        guard photos.count < PostLimits.maxPhotos, let data = CameraPhoto.data(from: image, metadata: metadata),
-              let photo = try? PickedPhoto(data: data) else {
-            error = "Couldn't use that photo."
-            return
-        }
-        photos.append(photo)
-        copyNote = nil
+        guard photos.count < PostLimits.maxPhotos else { return }
+        importing = true // Add and Post wait, as for picked photos
+        nonisolated(unsafe) let metadata = metadata // the camera's own values, which nothing changes once handed over
         Task {
-            switch await PhotoCopy.save(data) {
-            case .saved: break
-            case .refused: copyNote = "Not saved to Photos, but still in this post. To keep copies, allow Blyglet to add photos in Settings."
-            case .failed: copyNote = "Couldn't save a copy to Photos. The photo is still in this post."
+            defer { importing = false }
+            guard let shot = await CameraPhoto.prepare(image, metadata: metadata),
+                  let photo = try? PickedPhoto(upload: shot.upload) else {
+                error = "Couldn't use that photo."
+                return
+            }
+            photos.append(photo)
+            Task { // apart from the import, so Post doesn't wait on the Photos permission
+                switch await PhotoCopy.save(shot.file) {
+                case .saved: break
+                case .refused: copyNotes[photo.id] = "Not saved to Photos, but still in this post. To keep copies, allow Blyglet to add photos in Settings."
+                case .failed: copyNotes[photo.id] = "Couldn't save a copy to Photos. The photo is still in this post."
+                }
             }
         }
     }
@@ -505,10 +510,11 @@ struct ComposerView: View {
                 .frame(minHeight: 44)
             if canSizePhotos { PhotoSizePicker(size: photo.upload.size).frame(minHeight: 44) }
             let id = photo.wrappedValue.id // read before the list changes, not from the row's binding while it does
-            Button("Remove photo", role: .destructive) {
-                photos.removeAll { $0.id == id }
-                copyNote = nil // it speaks of a photo "still in this post"
+            if let note = copyNotes[id] {
+                Text(note).font(theme.apparatus).foregroundStyle(theme.soft)
+                    .accessibilityIdentifier("photoCopyNote")
             }
+            Button("Remove photo", role: .destructive) { photos.removeAll { $0.id == id } }
                 .font(theme.apparatus)
                 .frame(minHeight: 44)
         }

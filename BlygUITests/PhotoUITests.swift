@@ -49,35 +49,26 @@ final class PhotoUITests: XCTestCase {
         XCTAssertFalse(app.buttons["takePhoto"].exists, "the simulator has no camera")
     }
 
-    /// The composer with `-stubCamera` standing in for the system camera, and iOS about to ask again whether
-    /// Blyglet may add to Photos. The save and the permission are the simulator's real ones.
+    /// The composer with `-stubCamera` standing in for the system camera and `-stubPhotoCopy` for Photos, so a run
+    /// leaves nothing in the library. `LivePhotosUITests` checks the real save.
     @MainActor
-    private func launchWithStubCamera() -> XCUIApplication {
+    private func launchWithStubCamera(copy: String, largestText: Bool = false) -> XCUIApplication {
         let app = XCUIApplication()
-        app.resetAuthorizationStatus(for: .photos)
         app.launchArguments = ["-useFixtures", "-inMemoryLibrary", "-seedBlyg", "sample.example", "-connectToken", "fixture-token",
-                               "-openComposer", "-stubCamera"]
+                               "-openComposer", "-stubCamera", "-stubPhotoCopy", copy]
+            + (largestText ? ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"] : [])
         app.launch()
         return app
     }
 
     @MainActor
-    private func answerPhotosPrompt(_ label: String) {
-        let button = XCUIApplication(bundleIdentifier: "com.apple.springboard").buttons[label].firstMatch
-        XCTAssertTrue(button.waitForExistence(timeout: 15), "iOS asks before the first copy is saved")
-        button.tap()
-    }
-
-    @MainActor
     func testTakenPhotosFillTheSameFourPlacesAsPickedOnesAndPost() throws {
-        let app = launchWithStubCamera()
+        let app = launchWithStubCamera(copy: "saved")
         let take = app.buttons["takePhoto"]
         XCTAssertTrue(take.waitForExistence(timeout: 15), app.debugDescription)
-        take.tap()
-        answerPhotosPrompt("Allow")
 
         let remove = app.buttons.matching(identifier: "Remove photo")
-        for count in 2...4 {
+        for count in 1...4 {
             take.tap()
             XCTAssertTrue(remove.element(boundBy: count - 1).waitForExistence(timeout: 10))
         }
@@ -88,7 +79,6 @@ final class PhotoUITests: XCTestCase {
         let sizes = app.segmentedControls.matching(identifier: "photoSize")
         XCTAssertTrue(sizes.firstMatch.waitForExistence(timeout: 15))
         XCTAssertEqual(sizes.count, 4, "one Size control per taken photo")
-        XCTAssertFalse(app.staticTexts["photoCopyNote"].exists, "every copy was saved")
 
         remove.element(boundBy: 0).tap()
         XCTAssertTrue(take.waitForExistence(timeout: 5), "below the cap, more can be taken")
@@ -98,20 +88,54 @@ final class PhotoUITests: XCTestCase {
 
     @MainActor
     func testARefusedCopyToPhotosKeepsThePhotoAndStillPosts() throws {
-        let app = launchWithStubCamera()
+        try checkUnsavedCopy("refused", says: "Not saved to Photos, but still in this post.")
+    }
+
+    @MainActor
+    func testAFailedCopyToPhotosKeepsThePhotoAndStillPosts() throws {
+        try checkUnsavedCopy("failed", says: "Couldn't save a copy to Photos.")
+    }
+
+    /// Each unsaved shot says so on its own row, and removing one takes only its own note.
+    @MainActor
+    private func checkUnsavedCopy(_ outcome: String, says: String) throws {
+        let app = launchWithStubCamera(copy: outcome)
         let take = app.buttons["takePhoto"]
         XCTAssertTrue(take.waitForExistence(timeout: 15), app.debugDescription)
-        take.tap()
-        answerPhotosPrompt("Don’t Allow")
+        let remove = app.buttons.matching(identifier: "Remove photo")
+        let notes = app.staticTexts.matching(identifier: "photoCopyNote")
+        for count in 1...2 {
+            take.tap()
+            XCTAssertTrue(remove.element(boundBy: count - 1).waitForExistence(timeout: 10))
+            XCTAssertTrue(notes.element(boundBy: count - 1).waitForExistence(timeout: 10), app.debugDescription)
+        }
+        XCTAssertTrue(notes.firstMatch.label.hasPrefix(says), notes.firstMatch.label)
 
-        let note = app.staticTexts["photoCopyNote"]
-        XCTAssertTrue(note.waitForExistence(timeout: 10), app.debugDescription)
-        XCTAssertTrue(note.label.hasPrefix("Not saved to Photos, but still in this post."), note.label)
-        XCTAssertEqual(app.buttons.matching(identifier: "Remove photo").count, 1)
+        remove.element(boundBy: 0).tap()
+        XCTAssertEqual(remove.count, 1)
+        XCTAssertEqual(notes.count, 1, "the other shot keeps its note")
         let post = app.buttons["postButton"]
         XCTAssertTrue(post.isEnabled)
         post.tap()
         XCTAssertTrue(app.buttons["composeButton"].waitForExistence(timeout: 15), "the composer closes after posting")
+    }
+
+    @MainActor
+    func testTakePhotoSitsBesideAddPhotosAndUnderItAtTheLargestText() throws {
+        for largestText in [false, true] {
+            let app = launchWithStubCamera(copy: "saved", largestText: largestText)
+            let take = app.buttons["takePhoto"], add = app.buttons["addPhotos"]
+            XCTAssertTrue(take.waitForExistence(timeout: 15), app.debugDescription)
+            XCTAssertTrue(add.exists)
+            if largestText {
+                XCTAssertGreaterThanOrEqual(take.frame.minY, add.frame.maxY, "one under the other")
+                XCTAssertEqual(take.frame.minX, add.frame.minX, accuracy: 2)
+            } else {
+                XCTAssertGreaterThan(take.frame.minX, add.frame.maxX, "side by side")
+                XCTAssertEqual(take.frame.midY, add.frame.midY, accuracy: 2)
+            }
+            app.terminate()
+        }
     }
 
     /// Fixture Studios stand in for Studio 0.78.1 (bakes the width) and 0.65.0 (prints the braces).

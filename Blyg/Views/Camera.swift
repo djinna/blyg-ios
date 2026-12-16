@@ -38,6 +38,14 @@ struct CameraPicker: UIViewControllerRepresentable {
 
 /// A camera shot as a photo file, so it goes where a picked one does.
 nonisolated enum CameraPhoto {
+    /// The file to keep and the upload made from it. Off the main thread: a full-size shot is slow to encode and resize,
+    /// and the camera can't close while the main thread does it.
+    @concurrent static func prepare(_ image: UIImage, metadata: [String: Any]) async -> (file: Data, upload: MediaUpload)? {
+        guard let file = data(from: image, metadata: metadata),
+              let upload = try? PhotoPrep.upload(from: file, alt: "") else { return nil }
+        return (file, upload)
+    }
+
     /// A full-size JPEG that keeps what the camera recorded, the date taken above all, and carries no location.
     /// The camera hands over pixels and metadata apart, so the file has to be put together here.
     static func data(from image: UIImage, metadata: [String: Any], now: Date = .now) -> Data? {
@@ -86,10 +94,13 @@ nonisolated enum CameraPhoto {
 
 /// The copy of a taken photo kept in Photos. Nonisolated because Photos runs its change block off the main thread.
 nonisolated enum PhotoCopy {
-    enum Outcome { case saved, refused, failed }
+    enum Outcome: String { case saved, refused, failed }
 
     /// Asks only to add, never to read the library.
     static func save(_ data: Data) async -> Outcome {
+        #if DEBUG
+        if let stubbed = LaunchFlags.value(after: LaunchFlags.stubPhotoCopy).flatMap(Outcome.init) { return stubbed }
+        #endif
         let status = await PHPhotoLibrary.requestAuthorization(for: .addOnly)
         guard status == .authorized || status == .limited else { return .refused }
         do {

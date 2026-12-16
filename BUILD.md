@@ -7,7 +7,7 @@
 ### Unreleased: take a photo from the composer
 - **Take photo** sits beside Add photos, and is hidden where there's no camera. A shot joins the picked photos (description, Size, Remove, four at most). A full-size copy is saved to Photos as soon as it's kept, with add-only access; a refused or failed save says so under the photos and never holds up the post.
 - The share sheet is unchanged. A shot carries its date and no place.
-- Checked on an iOS 27.2 simulator with a generated shot in the camera's place (`-stubCamera`); the real camera has not been tried on a phone.
+- Checked on an iOS 27.2 simulator with a generated shot in the camera's place (`-stubCamera`); the real save to Photos is `LivePhotosUITests`, run with `TEST_RUNNER_BLYG_LIVE_PHOTOS=1`. The real camera has not been tried on a phone.
 
 ### Uploaded in build 15: Apple Watch app (2026-12-09)
 - **Post from your wrist:** New post (speak, scribble or type), check the words and blyg, Post. Text only, no reading. A complication opens New post, and "Post to Blyglet" works in Siri, Shortcuts and the Action button.
