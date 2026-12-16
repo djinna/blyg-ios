@@ -12,6 +12,8 @@ final class FeedStyleUITests: XCTestCase {
         let app = XCUIApplication()
         app.launchArguments = ["-useFixtures", "-inMemoryLibrary", "-seedBlyg", "https://styles.example/",
                                "-feedNow", "2026-11-20T12:00:00Z"] + extra
+        // The default look unless a test picks one: another test on the same simulator may have saved its own.
+        if !extra.contains("-appearance") { app.launchArguments += ["-appearance", "system", "-colorTheme", "pencilBlue"] }
         app.launch()
         return app
     }
