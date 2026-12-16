@@ -30,6 +30,9 @@ nonisolated enum LaunchFlags {
     static let quotePassage = "-quotePassage"
     /// `-seedPhotos <n>` (DEBUG), with the composer open: it starts with n generated photos, since simctl can't use the picker.
     static let seedPhotos = "-seedPhotos"
+    /// `-stubCamera` (DEBUG), with the composer open: Take photo shows and hands over a generated shot, since the
+    /// simulator has no camera. The copy to Photos is the real one.
+    static let stubCamera = "-stubCamera"
     /// `-noPhotoWidth` (DEBUG, with `-useFixtures`): the fixture Studio prints `{width=N%}` as text, like 0.65.0.
     static let noPhotoWidth = "-noPhotoWidth"
     /// Open the composer at launch.

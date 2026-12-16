@@ -1,6 +1,7 @@
 import XCTest
 
-/// Several photos in the composer, with generated pictures standing in for the system picker (`-seedPhotos`, DEBUG):
+/// Photos in the composer, with generated pictures standing in for the system picker (`-seedPhotos`, DEBUG) and for
+/// the system camera (`-stubCamera`):
 /// the simulator's photo library can't be filled by script. This checks the composer's cap, descriptions and Remove
 /// against fixture answers; it does not exercise the real picker or a real publish.
 final class PhotoUITests: XCTestCase {
@@ -34,6 +35,81 @@ final class PhotoUITests: XCTestCase {
 
         let post = app.buttons["postButton"]
         XCTAssertTrue(post.isEnabled, "photos alone are enough to post")
+        post.tap()
+        XCTAssertTrue(app.buttons["composeButton"].waitForExistence(timeout: 15), "the composer closes after posting")
+    }
+
+    @MainActor
+    func testWithNoCameraThereIsNoTakePhotoButton() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["-useFixtures", "-inMemoryLibrary", "-seedBlyg", "sample.example", "-connectToken", "fixture-token",
+                               "-openComposer"]
+        app.launch()
+        XCTAssertTrue(app.buttons["addPhotos"].waitForExistence(timeout: 15), app.debugDescription)
+        XCTAssertFalse(app.buttons["takePhoto"].exists, "the simulator has no camera")
+    }
+
+    /// The composer with `-stubCamera` standing in for the system camera, and iOS about to ask again whether
+    /// Blyglet may add to Photos. The save and the permission are the simulator's real ones.
+    @MainActor
+    private func launchWithStubCamera() -> XCUIApplication {
+        let app = XCUIApplication()
+        app.resetAuthorizationStatus(for: .photos)
+        app.launchArguments = ["-useFixtures", "-inMemoryLibrary", "-seedBlyg", "sample.example", "-connectToken", "fixture-token",
+                               "-openComposer", "-stubCamera"]
+        app.launch()
+        return app
+    }
+
+    @MainActor
+    private func answerPhotosPrompt(_ label: String) {
+        let button = XCUIApplication(bundleIdentifier: "com.apple.springboard").buttons[label].firstMatch
+        XCTAssertTrue(button.waitForExistence(timeout: 15), "iOS asks before the first copy is saved")
+        button.tap()
+    }
+
+    @MainActor
+    func testTakenPhotosFillTheSameFourPlacesAsPickedOnesAndPost() throws {
+        let app = launchWithStubCamera()
+        let take = app.buttons["takePhoto"]
+        XCTAssertTrue(take.waitForExistence(timeout: 15), app.debugDescription)
+        take.tap()
+        answerPhotosPrompt("Allow")
+
+        let remove = app.buttons.matching(identifier: "Remove photo")
+        for count in 2...4 {
+            take.tap()
+            XCTAssertTrue(remove.element(boundBy: count - 1).waitForExistence(timeout: 10))
+        }
+        XCTAssertEqual(remove.count, 4)
+        XCTAssertFalse(take.exists, "no more photos can be taken at the cap")
+        XCTAssertFalse(app.buttons["addPhotos"].exists)
+        XCTAssertEqual(app.textFields.matching(NSPredicate(format: "placeholderValue BEGINSWITH %@", "Describe the photo")).count, 4)
+        let sizes = app.segmentedControls.matching(identifier: "photoSize")
+        XCTAssertTrue(sizes.firstMatch.waitForExistence(timeout: 15))
+        XCTAssertEqual(sizes.count, 4, "one Size control per taken photo")
+        XCTAssertFalse(app.staticTexts["photoCopyNote"].exists, "every copy was saved")
+
+        remove.element(boundBy: 0).tap()
+        XCTAssertTrue(take.waitForExistence(timeout: 5), "below the cap, more can be taken")
+        app.buttons["postButton"].tap()
+        XCTAssertTrue(app.buttons["composeButton"].waitForExistence(timeout: 15), "the composer closes after posting")
+    }
+
+    @MainActor
+    func testARefusedCopyToPhotosKeepsThePhotoAndStillPosts() throws {
+        let app = launchWithStubCamera()
+        let take = app.buttons["takePhoto"]
+        XCTAssertTrue(take.waitForExistence(timeout: 15), app.debugDescription)
+        take.tap()
+        answerPhotosPrompt("Don’t Allow")
+
+        let note = app.staticTexts["photoCopyNote"]
+        XCTAssertTrue(note.waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertTrue(note.label.hasPrefix("Not saved to Photos, but still in this post."), note.label)
+        XCTAssertEqual(app.buttons.matching(identifier: "Remove photo").count, 1)
+        let post = app.buttons["postButton"]
+        XCTAssertTrue(post.isEnabled)
         post.tap()
         XCTAssertTrue(app.buttons["composeButton"].waitForExistence(timeout: 15), "the composer closes after posting")
     }
