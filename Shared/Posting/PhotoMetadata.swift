@@ -18,7 +18,7 @@ nonisolated struct PhotoMetadata: Sendable {
         return read(properties: properties)
     }
 
-    /// ImageIO's property dictionary, which is also what the system camera hands back beside its picture.
+    /// ImageIO's property dictionary.
     static func read(properties: [String: Any]) -> PhotoMetadata {
         let exif = properties[kCGImagePropertyExifDictionary as String] as? [String: Any]
         let tiff = properties[kCGImagePropertyTIFFDictionary as String] as? [String: Any]

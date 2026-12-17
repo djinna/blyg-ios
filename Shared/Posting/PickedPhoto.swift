@@ -3,7 +3,7 @@ import SwiftUI
 import UIKit
 
 /// How adding a picture to Photos went.
-nonisolated enum PhotoSave: Sendable { case saved, refused, failed }
+nonisolated enum PhotoSave: String, Sendable { case saved, refused, failed }
 
 /// A photo chosen for a post: what will be uploaded, and the picture shown while it's being described.
 struct PickedPhoto: Identifiable {
@@ -50,12 +50,10 @@ struct PickedPhoto: Identifiable {
         try self.init(resized: PhotoPrep.resized(from: data), metadata: PhotoMetadata.read(from: data), alt: alt, stamp: stamp)
     }
 
-    /// A photo from the system camera: a picture, and its data beside it rather than inside.
-    init(taken image: UIImage, properties: [String: Any], stamp: PhotoStamp = PhotoStamp()) throws {
-        guard let original = image.jpegData(compressionQuality: 0.95) else { throw PhotoPrep.Failure.unreadable }
-        try self.init(resized: PhotoPrep.fitted(image, within: PhotoPrep.maxDimension),
-                      metadata: PhotoMetadata.read(properties: properties), alt: "", stamp: stamp)
-        taken = Taken(original: original)
+    /// A photo from the camera, as the file `CameraPhoto` made, which Photos keeps whole beside the stamped copy.
+    init(takenFile data: Data, stamp: PhotoStamp = PhotoStamp()) throws {
+        try self.init(data: data, stamp: stamp)
+        taken = Taken(original: data)
     }
 
     private init(resized: UIImage, metadata: PhotoMetadata, alt: String, stamp: PhotoStamp) throws {

@@ -1,3 +1,4 @@
+import AVFoundation
 import CoreLocation
 import PhotosUI
 import SwiftUI
@@ -21,7 +22,6 @@ struct ComposerView: View {
     @State private var photos: [PickedPhoto] = []
     @State private var showingCamera = false
     /// Why a taken photo has no copy in Photos, by photo. It never holds up the post.
-    @State private var copyNotes: [PickedPhoto.ID: String] = [:]
     /// What each blyg's Studio said when asked whether it bakes photo widths, by blyg. Only a confirmed answer for the
     /// blyg being posted to shows the Size control or writes a width.
     @State private var bakesWidth: [URL: Bool] = [:]
@@ -30,6 +30,10 @@ struct ComposerView: View {
     @State private var error: String?
     /// The post is out but a stamped copy isn't in Photos: said before the composer closes.
     @State private var copyNote: String?
+    /// Where the cursor is in the post text, to find the `@` word being typed.
+    @State private var selection: TextSelection?
+    /// Each posting blyg's address book, as read since the composer opened.
+    @State private var contacts: [URL: [StudioContact]] = [:]
     @FocusState private var textFocused: Bool
     /// The words quoted from the post being answered, if any.
     @State private var passage: String?
@@ -228,8 +232,8 @@ struct ComposerView: View {
                 if LaunchFlags.has(LaunchFlags.forgetStamp) { PhotoStamp.forget() }
                 if photos.isEmpty, let count = LaunchFlags.value(after: LaunchFlags.seedPhotos).flatMap(Int.init) { photos = Self.seededPhotos(count) }
                 if photos.isEmpty, LaunchFlags.has(LaunchFlags.seedTakenPhoto) {
-                    let (image, properties) = SeededPhoto.taken()
-                    addTaken(image, properties: properties)
+                    let (image, metadata) = SeededPhoto.taken()
+                    take(image, metadata: metadata)
                 }
                 #endif
             }
@@ -314,25 +318,23 @@ struct ComposerView: View {
         }
     }
 
-    /// A taken photo joins the picked ones, and the full file is saved to Photos at once, posted or not.
+    /// A taken photo joins the picked ones, and its file goes to Photos as taken straight away, posted or not,
+    /// so cancelling the post doesn't lose it. A stamped copy follows at Post.
     private func take(_ image: UIImage, metadata: [String: Any]) {
         guard photos.count < PostLimits.maxPhotos else { return }
         importing = true // Add and Post wait, as for picked photos
         nonisolated(unsafe) let metadata = metadata // the camera's own values, which nothing changes once handed over
         Task {
             defer { importing = false }
-            guard let shot = await CameraPhoto.prepare(image, metadata: metadata),
-                  let photo = try? PickedPhoto(upload: shot.upload) else {
+            guard let file = await CameraPhoto.prepare(image, metadata: metadata),
+                  let photo = try? PickedPhoto(takenFile: file, stamp: .remembered) else {
                 error = "Couldn't use that photo."
                 return
             }
             photos.append(photo)
             Task { // apart from the import, so Post doesn't wait on the Photos permission
-                switch await PhotoCopy.save(shot.file) {
-                case .saved: break
-                case .refused: copyNotes[photo.id] = "Not saved to Photos, but still in this post. To keep copies, allow Blyglet to add photos in Settings."
-                case .failed: copyNotes[photo.id] = "Couldn't save a copy to Photos. The photo is still in this post."
-                }
+                let saved = await PhotoLibrary.add(file, takenAt: photo.metadata.date, location: nil)
+                updatePhoto(photo.id) { $0.taken?.originalSaved = saved }
             }
         }
     }
@@ -554,9 +556,9 @@ struct ComposerView: View {
                 .accessibilityValue(target.flatMap { bakesWidth[$0] } == nil ? "checking" : "checked")
                 #endif
             if let note = savedNote(photo.wrappedValue) {
-                Text(note)
+                Text(note.words)
                     .font(theme.apparatus).foregroundStyle(theme.soft)
-                    .accessibilityIdentifier("photoSavedNote")
+                    .accessibilityIdentifier(note.id)
             }
             TextField("Describe the photo for people who can't see it", text: photo.alt, axis: .vertical)
                 .font(theme.prose().italic())
@@ -610,28 +612,14 @@ struct ComposerView: View {
         change(&photos[index])
     }
 
-    /// A photo from the system camera joins the post, and goes to Photos as taken straight away,
-    /// so cancelling the post doesn't lose it.
-    private func addTaken(_ image: UIImage, properties: [String: Any]) {
-        guard photos.count < PostLimits.maxPhotos,
-              let photo = try? PickedPhoto(taken: image, properties: properties, stamp: .remembered),
-              let original = photo.taken?.original else {
-            error = "Couldn't use that photo."
-            return
-        }
-        photos.append(photo)
-        Task {
-            let saved = await PhotoLibrary.add(original, takenAt: photo.metadata.date, location: nil)
-            updatePhoto(photo.id) { $0.taken?.originalSaved = saved }
-        }
-    }
-
-    private func savedNote(_ photo: PickedPhoto) -> String? {
+    /// What to say under a taken photo, and the identifier the note is found by. A saved original says nothing
+    /// unless a stamped copy is coming, so a note under a photo always means something needs attention or is still to come.
+    private func savedNote(_ photo: PickedPhoto) -> (id: String, words: String)? {
         switch photo.taken?.originalSaved {
         case nil: nil
-        case .refused?: PhotoLibrary.refusedNote
-        case .failed?: PhotoLibrary.failedNote
-        case .saved?: photo.stamp.isOn ? "Saved to Photos. The stamped copy goes beside it when you post." : "Saved to Photos."
+        case .refused?: ("photoCopyNote", PhotoLibrary.originalRefusedNote)
+        case .failed?: ("photoCopyNote", PhotoLibrary.originalFailedNote)
+        case .saved?: photo.stamp.isOn ? ("photoSavedNote", "Saved to Photos. The stamped copy goes beside it when you post.") : nil
         }
     }
 

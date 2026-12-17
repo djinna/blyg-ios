@@ -93,8 +93,10 @@ struct StampTests {
         #expect(bare.coordinate == nil)
     }
 
-    @Test func aCameraPhotoIsReadFromTheDataBesideIt() throws {
-        let photo = try PickedPhoto(taken: Self.black(400, 300), properties: [kCGImagePropertyExifDictionary as String: Self.taken])
+    @Test func aCameraPhotoIsStampedWithTheDateOfItsFile() throws {
+        let file = try #require(CameraPhoto.data(from: Self.black(400, 300),
+                                                 metadata: [kCGImagePropertyExifDictionary as String: Self.taken]))
+        let photo = try PickedPhoto(takenFile: file)
         #expect(photo.metadata.date == ISO8601DateFormatter().date(from: "2026-12-07T00:31:00Z"))
         #expect(photo.canShowPlace, "the phone's own location stands in for the missing GPS")
     }

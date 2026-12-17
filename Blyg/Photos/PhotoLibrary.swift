@@ -5,10 +5,15 @@ import UIKit
 nonisolated enum PhotoLibrary {
     static let refusedNote = "Blyglet can't add to Photos. Allow Add Photos Only in Settings."
 
-    static let failedNote = "Couldn't save this photo to Photos."
+    /// Under a taken photo whose original wasn't saved; a saved one needs no note.
+    static let originalRefusedNote = "Not saved to Photos, but still in this post. To keep copies, allow Blyglet to add photos in Settings."
+    static let originalFailedNote = "Couldn't save a copy to Photos. The photo is still in this post."
     static let copyFailedNote = "Blyglet couldn't save the stamped copy to Photos."
 
     static func add(_ jpeg: Data, takenAt date: Date?, location: CLLocation?) async -> PhotoSave {
+        #if DEBUG
+        if let stubbed = LaunchFlags.value(after: LaunchFlags.stubPhotoCopy).flatMap(PhotoSave.init(rawValue:)) { return stubbed }
+        #endif
         let status = await PHPhotoLibrary.requestAuthorization(for: .addOnly)
         guard status == .authorized || status == .limited else { return .refused }
         do {

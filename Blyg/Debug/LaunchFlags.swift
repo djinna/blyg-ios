@@ -42,6 +42,11 @@ nonisolated enum LaunchFlags {
     static let forgetStamp = "-forgetStamp"
     /// `-realPlaces`, with -useFixtures: look place names up with Apple instead of answering with a sample one.
     static let realPlaces = "-realPlaces"
+    /// `-stubCamera` (DEBUG), with the composer open: Take photo shows and hands over a generated shot, since the
+    /// simulator has no camera. The copy to Photos is the real one unless `-stubPhotoCopy` answers for it.
+    static let stubCamera = "-stubCamera"
+    /// `-stubPhotoCopy saved|refused|failed` (DEBUG): every copy to Photos ends this way and nothing touches the library.
+    static let stubPhotoCopy = "-stubPhotoCopy"
     /// `-noPhotoWidth` (DEBUG, with `-useFixtures`): the fixture Studio prints `{width=N%}` as text, like 0.65.0.
     static let noPhotoWidth = "-noPhotoWidth"
     /// Open the composer at launch.
