@@ -53,7 +53,7 @@ nonisolated struct Syncer: Sendable {
         // A library saved before owners were kept folds its bursts from the thread version it holds; record who owns
         // what before a changed version replaces a saved post that has no owner, so an edit of the thread can't release
         // the posts it was folded with. Only a document `apply` would store counts: new items, replays and unknown kinds
-        // replace nothing, so a modern archive doesn't pay for this.
+        // replace nothing. A modern archive still pays for it when a changed version arrives for a saved post that has no owner (such as an ordinary post that was edited), once per such refresh.
         if fetched.contains(where: { _, document in
             guard ItemKind(rawValue: document.kind) != nil,
                   let held = blyg.items[document.id], held.document != nil, held.burstOwner == nil else { return false }

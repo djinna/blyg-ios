@@ -315,6 +315,8 @@ struct BurstTests {
     @Test func aQuoteThatIsOnlyInsideACommentOrLiteralTextDoesNotFoldThePost() throws {
         for wrap in [("<!-- ", " -->"), ("<textarea>", "</textarea>"), ("<script>", "</script>"), ("<template>", "</template>"),
                      ("<template><template></template>", "</template>"),
+                     // A final unquoted value ending in a slash doesn't make the tag self-closing: it still opens a template.
+                     ("<template class=x/>", "</template>"),
                      // Template-like text inside a comment or a textarea doesn't close or open the real template.
                      ("<template><!-- </template> --><textarea></template></textarea>", "</template>")] {
             var thread = try Self.thread(names: ["a"])

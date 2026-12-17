@@ -618,7 +618,7 @@ nonisolated enum HTMLText {
             }
             // Templates nest, and what is inside one is inert; its depth is counted here, after the comment and
             // literal-text skips above, so template-like text inside those never moves it.
-            if name == "template", !tag.hasSuffix("/") {
+            if name == "template" {
                 templates = max(templates + (closing ? -1 : 1), 0)
                 index = after
                 continue
