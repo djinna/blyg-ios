@@ -1,5 +1,6 @@
 import CoreLocation
 import ImageIO
+import Synchronization
 import Testing
 import UIKit
 import UniformTypeIdentifiers
@@ -96,9 +97,26 @@ struct StampTests {
     @Test func aCameraPhotoIsStampedWithTheDateOfItsFile() throws {
         let file = try #require(CameraPhoto.data(from: Self.black(400, 300),
                                                  metadata: [kCGImagePropertyExifDictionary as String: Self.taken]))
-        let photo = try PickedPhoto(takenFile: file)
+        let plain = try PickedPhoto(takenFile: file)
+        let photo = try PickedPhoto(takenFile: file, stamp: PhotoStamp(isOn: true))
         #expect(photo.metadata.date == ISO8601DateFormatter().date(from: "2026-12-07T00:31:00Z"))
         #expect(photo.canShowPlace, "the phone's own location stands in for the missing GPS")
+        #expect(photo.stamp.isOn)
+        #expect(photo.upload.data != plain.upload.data, "the stamp is drawn into the bytes that post")
+        #expect(photo.upload.alt.contains("Dec 6, 2026"), "and its words end the description")
+        #expect(photo.taken?.original == file, "the original goes to Photos untouched")
+    }
+
+    @Test func aRecordedDigitizedDateBeatsTheMomentOfCapture() throws {
+        let now = try #require(ISO8601DateFormatter().date(from: "2026-12-16T00:00:00Z"))
+        let metadata: [String: Any] = [kCGImagePropertyExifDictionary as String: [
+            kCGImagePropertyExifDateTimeDigitized as String: "2026:12:06 16:31:00",
+        ]]
+        let file = try #require(CameraPhoto.data(from: Self.black(40, 30), metadata: metadata, now: now))
+        #expect(PhotoMetadata.read(from: file).date != nil)
+        let source = try #require(CGImageSourceCreateWithData(file as CFData, nil))
+        let kept = try #require(CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [String: Any])
+        #expect((kept["{Exif}"] as? [String: Any])?["DateTimeOriginal"] == nil, "no invented date over a recorded one")
     }
 
     /// "Treat invalid offsets as absent": no crash, and the date is still the photo's.
@@ -265,10 +283,9 @@ struct StampTests {
         let asked = photo.setPlace(true)
         #expect(asked)
         photo.placeAnswered(.found("Santa Monica, CA"))
-        var calls = 0
+        let calls = Mutex(0)
         photo.encode = { image in
-            calls += 1
-            if calls == 1 { throw PhotoPrep.Failure.tooLarge }
+            if calls.withLock({ $0 += 1; return $0 }) == 1 { throw PhotoPrep.Failure.tooLarge }
             return try PhotoPrep.jpeg(image)
         }
         _ = photo.setPlace(false)

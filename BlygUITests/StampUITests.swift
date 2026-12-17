@@ -111,4 +111,21 @@ final class StampUITests: XCTestCase {
         app.buttons["Top right"].tap()
         XCTAssertEqual(corner.value as? String, "Top right")
     }
+
+    /// A saved original says so with the stamp off, and that its stamped copy follows with it on.
+    @MainActor
+    func testATakenPhotoSavedToPhotosSaysSoWithTheStampOffAndOn() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["-useFixtures", "-inMemoryLibrary", "-seedBlyg", "sample.example", "-connectToken", "fixture-token",
+                               "-openComposer", "-seedTakenPhoto", "-stubPhotoCopy", "saved", "-forgetStamp",
+                               "-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
+        app.launch()
+        let note = app.staticTexts["photoSavedNote"]
+        XCTAssertTrue(note.waitForExistence(timeout: 15), app.debugDescription)
+        XCTAssertEqual(note.label, "Saved to Photos.")
+        let stamp = app.switches.matching(identifier: "photoStamp").firstMatch
+        reveal(stamp, in: app)
+        flip(stamp)
+        XCTAssertTrue(app.staticTexts["Saved to Photos. The stamped copy goes beside it when you post."].waitForExistence(timeout: 5))
+    }
 }

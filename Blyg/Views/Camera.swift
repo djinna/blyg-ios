@@ -51,7 +51,12 @@ nonisolated enum CameraPhoto {
         properties[kCGImagePropertyGPSDictionary as String] = nil
 
         var exif = properties[kCGImagePropertyExifDictionary as String] as? [String: Any] ?? [:]
-        if exif[kCGImagePropertyExifDateTimeOriginal as String] == nil {
+        let tiff = properties[kCGImagePropertyTIFFDictionary as String] as? [String: Any]
+        // The moment of capture stands in only when the camera recorded no date at all, so a recorded
+        // digitized or TIFF date still wins, in the order PhotoMetadata reads them.
+        if exif[kCGImagePropertyExifDateTimeOriginal as String] == nil,
+           exif[kCGImagePropertyExifDateTimeDigitized as String] == nil,
+           tiff?[kCGImagePropertyTIFFDateTime as String] == nil {
             let format = DateFormatter()
             format.locale = Locale(identifier: "en_US_POSIX")
             format.dateFormat = "yyyy:MM:dd HH:mm:ss" // EXIF's own form, in local time

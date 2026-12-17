@@ -6,7 +6,7 @@ import UIKit
 nonisolated enum PhotoSave: String, Sendable { case saved, refused, failed }
 
 /// A photo chosen for a post: what will be uploaded, and the picture shown while it's being described.
-struct PickedPhoto: Identifiable {
+nonisolated struct PickedPhoto: Identifiable, Sendable {
     /// The longest side of the picture under the photo's controls.
     static let previewDimension: CGFloat = 1200
 
@@ -36,7 +36,7 @@ struct PickedPhoto: Identifiable {
     /// The Place lookup under way. Cancel it when the photo is removed or its draft closed, so nothing more is asked.
     var lookup: Task<Void, Never>?
     /// A seam for the tests: a real photo at upload size always encodes.
-    var encode: (UIImage) throws -> Data = PhotoPrep.jpeg
+    var encode: @Sendable (UIImage) throws -> Data = PhotoPrep.jpeg
     private(set) var stamp: PhotoStamp
     private(set) var place = Place.notLookedUp
     private(set) var preview = Image(decorative: "")
@@ -54,6 +54,11 @@ struct PickedPhoto: Identifiable {
     init(takenFile data: Data, stamp: PhotoStamp = PhotoStamp()) throws {
         try self.init(data: data, stamp: stamp)
         taken = Taken(original: data)
+    }
+
+    /// The same photo made off the main actor: decoding, resizing and drawing a full-size shot takes long enough to stall the screen.
+    @concurrent static func made(fromTakenFile data: Data, stamp: PhotoStamp) async throws -> sending PickedPhoto {
+        try PickedPhoto(takenFile: data, stamp: stamp)
     }
 
     private init(resized: UIImage, metadata: PhotoMetadata, alt: String, stamp: PhotoStamp) throws {

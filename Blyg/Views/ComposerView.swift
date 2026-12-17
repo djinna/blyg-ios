@@ -21,7 +21,6 @@ struct ComposerView: View {
     @State private var importing = false
     @State private var photos: [PickedPhoto] = []
     @State private var showingCamera = false
-    /// Why a taken photo has no copy in Photos, by photo. It never holds up the post.
     /// What each blyg's Studio said when asked whether it bakes photo widths, by blyg. Only a confirmed answer for the
     /// blyg being posted to shows the Size control or writes a width.
     @State private var bakesWidth: [URL: Bool] = [:]
@@ -327,7 +326,7 @@ struct ComposerView: View {
         Task {
             defer { importing = false }
             guard let file = await CameraPhoto.prepare(image, metadata: metadata),
-                  let photo = try? PickedPhoto(takenFile: file, stamp: .remembered) else {
+                  let photo = try? await PickedPhoto.made(fromTakenFile: file, stamp: .remembered) else {
                 error = "Couldn't use that photo."
                 return
             }
@@ -612,14 +611,14 @@ struct ComposerView: View {
         change(&photos[index])
     }
 
-    /// What to say under a taken photo, and the identifier the note is found by. A saved original says nothing
-    /// unless a stamped copy is coming, so a note under a photo always means something needs attention or is still to come.
+    /// What to say under a taken photo, and the identifier the note is found by. A refusal or failed write is a warning;
+    /// a saved original is a confirmation, which also says when a stamped copy is still to come.
     private func savedNote(_ photo: PickedPhoto) -> (id: String, words: String)? {
         switch photo.taken?.originalSaved {
         case nil: nil
         case .refused?: ("photoCopyNote", PhotoLibrary.originalRefusedNote)
         case .failed?: ("photoCopyNote", PhotoLibrary.originalFailedNote)
-        case .saved?: photo.stamp.isOn ? ("photoSavedNote", "Saved to Photos. The stamped copy goes beside it when you post.") : nil
+        case .saved?: ("photoSavedNote", photo.stamp.isOn ? "Saved to Photos. The stamped copy goes beside it when you post." : "Saved to Photos.")
         }
     }
 
