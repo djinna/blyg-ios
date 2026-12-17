@@ -161,6 +161,10 @@
 
 ## Decisions
 
+- **Agents' tests take turns on one simulator (2026-12-17).** Every checkout of this repo on a Mac uses `Blyglet-agent`, and agents often test from several at once. `scripts/simulator.sh` runs a command once the simulator is free, holding a lock in `~/Library/Caches/blyg-ios/simulator-turns/` for as long as the command runs; `scripts/test.sh` builds first, then takes its turn for the test step only.
+  - The lock is an fcntl lock owned by the command's process, so it ends when the command ends, however it ends; nothing is left to clean up.
+  - `BLYG_SIMULATOR` names another simulator, which takes turns of its own.
+  - *Beat:* a simulator per checkout (each run boots its own, more simulators at once than a Mac's memory allows, and each has to be found and deleted afterwards); a test retry (it hides the collision and still fails when the other run lasts longer).
 - **The date stamp (2026-12-16).** Jenna approved the plan, which had a playable preview.
   - Per photo, not per post. The corner and switch are remembered in each target's own defaults; Place never is, so no place shows unasked. First corner bottom right.
   - One Core Graphics function draws the preview and the upload, on the resized photo before the one JPEG encode. The photo's date and location are read first, because `PhotoPrep` drops them.
@@ -356,6 +360,9 @@
 
 ## Lessons
 
+- **Two test runs on one simulator break each other.** Several agents tested on `Blyglet-agent` at once, from separate checkouts. Installing the app or the UI test runner ends the other run's copy ("Test crashed with signal kill before establishing connection"), a unit-test run's host app takes the screen from a UI test, which then reads the wrong app, and xcodebuild shuts down a simulator it booted when its own run ends, in the middle of the other's test. The failures moved from test to test between runs, so they looked like flaky tests. Two runs now take turns (`scripts/simulator.sh`).
+- **A launch flag's step on a timer races the UI test it serves.** With `-seedPhotos`, the composer put the keyboard away 1.5 s after the photos appeared and scrolled to them 0.8 s later, for screenshots. A quick run tapped Remove just as that scroll moved the screen, so the tap landed on a photo and nothing was removed: once in 20 runs on an idle simulator. Seeded photos now open with the keyboard down and scroll into view as they appear.
+- **xcodebuild's `name=` destination means the newest iOS installed.** With an iOS 27.3 runtime installed, `name=Blyglet-agent` matched nothing, because that simulator runs 27.2. `scripts/test.sh` names the simulator by id.
 - **Whether a simulator has a camera depends on the Mac it runs on.** The same iOS 27.2 simulator runtime reported a camera to the app on one Mac and none on another, so a UI test that took "the simulator has no camera" for granted failed on the first. A UI test about the camera now says which case it means: `-stubCamera` or `-noCamera`.
 - **Before guessing an address, read what the document already carries.** The line under a quote guessed the quoted post's page from its id, while every quote Studio publishes from another blyg carries that page in its citation (`transclusions[].cited.url`), which the app didn't decode.
 - **A rule built twice drifts.** "A blyg you unfollow isn't followed again by a list being worked through" had one copy for Studio lists and one for blogrolls, and only the Studio's checked again once the address had resolved. One check in the follow path both go through now serves both.
