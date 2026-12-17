@@ -55,7 +55,35 @@ nonisolated struct ItemDocument: Codable, Sendable, Hashable {
     nonisolated struct Transclusion: Codable, Sendable, Hashable {
         var id: String
         var origin: String?
+        /// The version of the quoted post that the thread baked.
+        var version: Int?
+        /// Set when the entry carries a `selector` (§10.3): the thread quotes only a passage, not the whole post.
+        var isPartial = false
         var cited: Cited?
+
+        private enum CodingKeys: String, CodingKey { case id, origin, version, selector, cited }
+
+        init(id: String, origin: String? = nil, version: Int? = nil, isPartial: Bool = false, cited: Cited? = nil) {
+            self.id = id; self.origin = origin; self.version = version; self.isPartial = isPartial; self.cited = cited
+        }
+
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            id = try c.decode(String.self, forKey: .id)
+            origin = c.lenient(String.self, .origin)
+            version = c.lenient(Int.self, .version)
+            isPartial = c.contains(.selector) && ((try? c.decodeNil(forKey: .selector)) == false)
+            cited = c.lenient(Cited.self, .cited)
+        }
+
+        func encode(to encoder: Encoder) throws {
+            var c = encoder.container(keyedBy: CodingKeys.self)
+            try c.encode(id, forKey: .id)
+            try c.encodeIfPresent(origin, forKey: .origin)
+            try c.encodeIfPresent(version, forKey: .version)
+            if isPartial { try c.encode([String: String](), forKey: .selector) }
+            try c.encodeIfPresent(cited, forKey: .cited)
+        }
     }
 
     /// The human half of a reference (§5.9): what the citing publisher saw when it made the reference, frozen then.

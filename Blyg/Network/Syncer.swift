@@ -53,6 +53,7 @@ nonisolated struct Syncer: Sendable {
         for (entry, document) in fetched {
             apply(document, entry: entry, to: &blyg, now: now)
         }
+        blyg.confirmBursts()
 
         blyg.manifest = manifest
         blyg.lastRefresh = now

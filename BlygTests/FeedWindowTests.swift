@@ -120,7 +120,7 @@ struct FeedWindowTests {
         let oldest = Self.daysAgo(2)
         let busy = FeedWindow.endLine(shown: 200, oldest: oldest)
         #expect(busy.hasPrefix("You're up to date."))
-        #expect(busy.contains("newest 200 posts"))
+        #expect(busy.contains("newest 200 rows"))
         #expect(busy.contains(oldest.formatted(.dateTime.month(.abbreviated).day())))
         #expect(!busy.contains("14 days")) // it stopped at 200, short of 14 days back
 

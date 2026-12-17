@@ -73,6 +73,10 @@ nonisolated struct SavedItem: Codable, Sendable, Equatable {
     var versionSeenAt: Date
     /// The latest document, or nil when withdrawn or not fetched yet.
     var document: ItemDocument?
+    /// The thread of this blyg this post was confirmed to be published with (§13.7), kept so that a later edit of
+    /// the thread doesn't release it: a refresh sets it the first time exactly one thread's burst covers the post.
+    /// Nil when none was confirmed, and in a file saved before this existed.
+    var burstOwner: String?
 
     var isShowable: Bool {
         guard let document, document.version == version else { return false }
@@ -137,22 +141,51 @@ nonisolated extension TimelineEntry {
 nonisolated enum Burst {
     static let window: TimeInterval = 15 * 60
 
-    /// The ids of `blyg`'s showable posts (of either kind: Studio makes a thread's inline spans threads too) that the thread `document` folds: named by it (this blyg's own, never
-    /// another's), first published inside the window up to this version, and not changed since (a later version
-    /// of a part is an update in its own right).
-    static func parts(of document: ItemDocument, in blyg: SavedBlyg) -> Set<String> {
-        guard document.kind == ItemKind.thread.rawValue, !document.transclusions.isEmpty,
-              let published = BlygDate.parse(document.updated) else { return [] }
-        let earliest = published.addingTimeInterval(-window)
-        var folded: Set<String> = []
-        for quote in document.transclusions where quote.id != document.id && !folded.contains(quote.id) {
+    /// The posts of `blyg` that the thread `document` shows whole, as a fold needs: this blyg's own, showable, quoted
+    /// at their current version and in full (never a passage), and not the thread itself. Ids only.
+    static func quoted(by document: ItemDocument, in blyg: SavedBlyg) -> [(id: String, part: ItemDocument)] {
+        guard document.kind == ItemKind.thread.rawValue else { return [] }
+        var seen: Set<String> = []
+        var found: [(id: String, part: ItemDocument)] = []
+        for quote in document.transclusions where quote.id != document.id && !quote.isPartial && seen.insert(quote.id).inserted {
             if let origin = quote.origin, BlygURL.resolve(origin, against: blyg.origin) != blyg.origin { continue }
-            guard let item = blyg.items[quote.id], item.isShowable, let part = item.document,
-                  let created = BlygDate.parse(part.created), created >= earliest, created <= published,
-                  let updated = BlygDate.parse(part.updated), updated <= published else { continue }
-            folded.insert(quote.id)
+            guard let item = blyg.items[quote.id], item.isShowable, let part = item.document, quote.version == part.version else { continue }
+            found.append((quote.id, part))
         }
-        return folded
+        return found
+    }
+
+    /// Of those, the ones first published inside the window up to the thread's version and not changed since (a
+    /// later version of a part is an update in its own right). This is the heuristic for a thread version whose earlier
+    /// quote lists this phone never saw, so it can only claim a post that no thread has been confirmed to own.
+    static func publishedWith(_ document: ItemDocument, in blyg: SavedBlyg) -> [String] {
+        guard let published = BlygDate.parse(document.updated) else { return [] }
+        let earliest = published.addingTimeInterval(-window)
+        return quoted(by: document, in: blyg).compactMap { id, part in
+            guard blyg.items[id]?.burstOwner == nil,
+                  let created = BlygDate.parse(part.created), created >= earliest, created <= published,
+                  let updated = BlygDate.parse(part.updated), updated <= published else { return nil }
+            return id
+        }
+    }
+
+    /// The posts confirmed as the thread `document`'s own that it still shows whole, which an edit of the thread
+    /// past the window keeps together.
+    static func confirmed(by document: ItemDocument, in blyg: SavedBlyg) -> [String] {
+        quoted(by: document, in: blyg).compactMap { id, _ in blyg.items[id]?.burstOwner == document.id ? id : nil }
+    }
+}
+
+nonisolated extension SavedBlyg {
+    /// Records which thread each post was published with, the first time exactly one thread's burst covers it. Run
+    /// after a refresh, while the thread version that names the post is the one just seen, and so is inside the window.
+    mutating func confirmBursts() {
+        var claims: [String: [String]] = [:]
+        for item in items.values where item.kind == ItemKind.thread.rawValue {
+            guard item.isShowable, let document = item.document else { continue }
+            for id in Burst.publishedWith(document, in: self) { claims[id, default: []].append(item.id) }
+        }
+        for (id, threads) in claims where threads.count == 1 { items[id]?.burstOwner = threads[0] }
     }
 }
 
@@ -161,18 +194,18 @@ nonisolated enum Burst {
 nonisolated enum FeedWindow {
     /// Posts from this many days back...
     static let days = 14
-    /// ...and no more than this many, the newest. Whichever is fewer.
+    /// ...and no more than this many rows, the newest: a thread and the posts folded into it are one row. Whichever is fewer.
     static let maxPosts = 200
 
     /// The oldest moment the feed reaches back to, measured from `now`.
     static func cutoff(from now: Date) -> Date { now.addingTimeInterval(-Double(days) * 86_400) }
 
     /// The line the feed ends with: that this is the end, and how far back it goes.
-    /// `shown`: the posts in the feed; `oldest`: the date on the last of them.
+    /// `shown`: the rows in the feed; `oldest`: the date on the last of them.
     static func endLine(shown: Int, oldest: Date?) -> String {
         if shown == 0 { return "No posts in the last \(days) days." }
         if shown >= maxPosts, let oldest {
-            return "You're up to date. These are the newest \(maxPosts) posts, back to \(oldest.formatted(.dateTime.month(.abbreviated).day()))."
+            return "You're up to date. These are the newest \(maxPosts) rows, back to \(oldest.formatted(.dateTime.month(.abbreviated).day()))."
         }
         return "You're up to date. That's everything from the last \(days) days."
     }
@@ -223,7 +256,6 @@ nonisolated extension Library {
             var sortDate: Date
         }
         let cutoff = FeedWindow.cutoff(from: now)
-        var candidates: [Candidate] = []
         var found: [Candidate] = []
         for (index, blyg) in blygs.enumerated() {
             for item in blyg.items.values where item.versionSeenAt >= cutoff {
@@ -232,32 +264,58 @@ nonisolated extension Library {
                 if sortDate >= cutoff { found.append(Candidate(blyg: index, document: document, sortDate: sortDate)) }
             }
         }
+        // The same order as the rows' own ids give (origin, then item id); the strings are only made for a tie.
+        func id(_ candidate: Candidate) -> String { blygs[candidate.blyg].origin.absoluteString + "#" + candidate.document.id }
+        found.sort { $0.sortDate != $1.sortDate ? $0.sortDate > $1.sortDate : id($0) < id($1) }
+
         // Fold a thread's burst (§13.7) before the cut, so 36 parts don't use up the window. Only threads in the
         // window are read for what they name; the parts are looked up by id, wherever they sit in time.
-        var parts: [(thread: Candidate, ids: Set<String>)] = []
-        for thread in found where thread.document.kind == ItemKind.thread.rawValue {
-            let ids = Burst.parts(of: thread.document, in: blygs[thread.blyg])
-            if !ids.isEmpty { parts.append((thread, ids)) }
+        struct Key: Hashable { var blyg: Int; var id: String }
+        // A thread folds its confirmed posts, and the unconfirmed ones its version was published with, except any a
+        // second thread's burst covers just the same: which came first isn't known, so that post stays on its own.
+        var fresh: [(thread: Key, parts: [Key])] = []
+        var claims: [Key: Int] = [:]
+        for candidate in found where candidate.document.kind == ItemKind.thread.rawValue {
+            let parts = Burst.publishedWith(candidate.document, in: blygs[candidate.blyg]).map { Key(blyg: candidate.blyg, id: $0) }
+            fresh.append((Key(blyg: candidate.blyg, id: candidate.document.id), parts))
+            for part in parts { claims[part, default: 0] += 1 }
+        }
+        var bursts: [(thread: Key, parts: [Key])] = []
+        for (candidate, claimed) in zip(found.filter { $0.document.kind == ItemKind.thread.rawValue }, fresh) {
+            let parts = Burst.confirmed(by: candidate.document, in: blygs[candidate.blyg]).map { Key(blyg: candidate.blyg, id: $0) }
+                + claimed.parts.filter { claims[$0] == 1 }
+            if !parts.isEmpty { bursts.append((claimed.thread, parts)) }
+        }
+        guard !bursts.isEmpty else {
+            return found.prefix(FeedWindow.maxPosts).map { row(blygs[$0.blyg], $0.document, $0.sortDate) }
         }
         // A post that heads a burst of its own is never folded under another, so each burst keeps a row to sit under
         // (and two threads naming each other can't hide both).
-        let heads = Set(parts.map { blygs[$0.thread.blyg].origin.absoluteString + "#" + $0.thread.document.id })
-        var folded: [Set<String>] = Array(repeating: [], count: blygs.count)
-        var burstCounts: [String: Int] = [:]
-        for (thread, ids) in parts {
-            let origin = blygs[thread.blyg].origin.absoluteString
-            let kept = ids.filter { !heads.contains(origin + "#" + $0) }
-            if kept.isEmpty { continue }
-            folded[thread.blyg].formUnion(kept)
-            burstCounts[origin + "#" + thread.document.id] = kept.count
+        let heads = Set(bursts.map(\.thread))
+        for index in bursts.indices { bursts[index].parts.removeAll { heads.contains($0) } }
+        var owners: [Key: [Int]] = [:]
+        for (index, burst) in bursts.enumerated() { for part in burst.parts { owners[part, default: []].append(index) } }
+        var counts: [Key: Int] = [:]
+        for burst in bursts where !burst.parts.isEmpty { counts[burst.thread] = burst.parts.count }
+
+        // A part is hidden while a thread that shows it is in the feed. A thread the 200-row cut drops shows nothing,
+        // so it lets its parts go, and they take their places in the order: a release can push another thread out,
+        // so this runs until every thread with parts hidden is inside the cut (it can only release more, never fewer).
+        var released: Set<Int> = []
+        var shown: [Candidate] = []
+        while true {
+            shown = found.filter { candidate in
+                !(owners[Key(blyg: candidate.blyg, id: candidate.document.id)] ?? []).contains { !released.contains($0) }
+            }
+            shown.removeSubrange(min(FeedWindow.maxPosts, shown.count)...)
+            let inside = Set(shown.map { Key(blyg: $0.blyg, id: $0.document.id) })
+            let dropped = bursts.indices.filter { !released.contains($0) && !bursts[$0].parts.isEmpty && !inside.contains(bursts[$0].thread) }
+            if dropped.isEmpty { break }
+            released.formUnion(dropped)
         }
-        candidates = found.filter { !folded[$0.blyg].contains($0.document.id) }
-        // The same order as the rows' own ids give (origin, then item id); the strings are only made for a tie.
-        func id(_ candidate: Candidate) -> String { blygs[candidate.blyg].origin.absoluteString + "#" + candidate.document.id }
-        candidates.sort { $0.sortDate != $1.sortDate ? $0.sortDate > $1.sortDate : id($0) < id($1) }
-        return candidates.prefix(FeedWindow.maxPosts).map { candidate in
+        return shown.map { candidate in
             var entry = row(blygs[candidate.blyg], candidate.document, candidate.sortDate)
-            entry.burstCount = burstCounts[id(candidate)] ?? 0
+            entry.burstCount = counts[Key(blyg: candidate.blyg, id: candidate.document.id)] ?? 0
             return entry
         }
     }

@@ -43,4 +43,28 @@ final class BurstUITests: XCTestCase {
     @MainActor func testABurstIsOneRowAtTheLargestText() {
         check(["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"], keepingAs: "burst-largest-text")
     }
+
+    private static let spans = ["First span of the burst.", "Second span of the burst.", "Third span of the burst.",
+                                "Fourth span of the burst.", "Fifth span of the burst."]
+
+    /// Folding hides nothing: the thread's own page still reads all five posts it quotes.
+    @MainActor func testTheFoldedPostsAreReadableInsideTheThread() {
+        let app = launch(["-openPost", "7t1h6x2y4xeqtsnyqz90cv4de6"])
+        for span in Self.spans {
+            let words = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", span)).firstMatch
+            XCTAssertTrue(words.waitForExistence(timeout: 30), "\(span) is on the thread's page:\n\(app.debugDescription)")
+        }
+        keep(app, as: "burst-thread-page")
+    }
+
+    /// ...and the blyg's own page still lists every post, the thread and all five folded ones.
+    @MainActor func testTheFoldedPostsHaveTheirOwnRowsOnTheBlygPage() {
+        let app = launch(["-openBlygPosts"])
+        for span in Self.spans {
+            let row = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", span)).firstMatch
+            XCTAssertTrue(row.waitForExistence(timeout: 30), "\(span) has a row on the blyg's page:\n\(app.debugDescription)")
+        }
+        XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Burst fixture thread")).firstMatch.exists)
+        keep(app, as: "burst-blyg-page")
+    }
 }
