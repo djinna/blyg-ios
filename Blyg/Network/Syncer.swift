@@ -51,8 +51,12 @@ nonisolated struct Syncer: Sendable {
 
         let fetched = try await fetchDocuments(batch, origin: blyg.origin, manifest: manifest)
         // A library saved before owners were kept folds its bursts from the thread version it holds; record who owns
-        // what before a changed version replaces it, so an edit of the thread can't release the posts it was folded with.
-        if !fetched.isEmpty { blyg.confirmBursts() }
+        // what before a changed version replaces a saved post that has no owner, so an edit of the thread can't release
+        // the posts it was folded with. New items and replays replace nothing, so a modern archive never pays for this.
+        if fetched.contains(where: { _, document in
+            guard let held = blyg.items[document.id], held.document != nil, held.burstOwner == nil else { return false }
+            return document.version > held.version
+        }) { blyg.confirmBursts() }
         var saved = false
         for (entry, document) in fetched {
             saved = apply(document, entry: entry, to: &blyg, now: now) || saved

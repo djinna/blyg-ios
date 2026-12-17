@@ -559,32 +559,27 @@ nonisolated enum HTMLText {
     /// transclusion that itself contains blockquotes is removed whole. Studio does the same for every
     /// one-line summary (its `authorOwnHtml`), so a thread that opens with a quote isn't shown as the quoted words.
     static func withoutTransclusions(_ html: String) -> (html: String, quotes: Int) {
-        guard html.range(of: "blyg-transclusion") != nil,
-              let regex = try? NSRegularExpression(pattern: "<blockquote\\b[^>]*>|</blockquote\\s*>", options: [.caseInsensitive])
-        else { return (html, 0) }
-        let text = html as NSString
+        guard html.range(of: "blyg-transclusion") != nil else { return (html, 0) }
         var out = ""
-        var kept = 0 // where the next kept run starts
+        var kept = html.startIndex // where the next kept run starts
         var stack: [Bool] = [] // is each open blockquote a transclusion?
         var quotes = 0
-        for match in regex.matches(in: html, range: NSRange(location: 0, length: text.length)) {
-            let tag = text.substring(with: match.range)
+        for tag in HTMLText.blockquoteTags(in: html) {
             let inside = stack.contains(true)
-            if tag.hasPrefix("</") {
+            if tag.closing {
                 guard let wasQuote = stack.popLast() else { continue }
-                if wasQuote, !stack.contains(true) { kept = match.range.location + match.range.length }
+                if wasQuote, !stack.contains(true) { kept = tag.range.upperBound }
             } else {
-                let isQuote = HTMLText.attribute("class", in: Substring(tag.dropFirst("<blockquote".count)))?
-                    .split(separator: " ").contains("blyg-transclusion") ?? false
+                let isQuote = HTMLText.attribute("class", in: tag.attributes)?.split(separator: " ").contains("blyg-transclusion") ?? false
                 if isQuote, !inside {
-                    out += text.substring(with: NSRange(location: kept, length: match.range.location - kept))
+                    out += html[kept..<tag.range.lowerBound]
                     quotes += 1
                 }
                 stack.append(isQuote)
             }
         }
         // An unclosed transclusion swallows the rest, as a browser would put the rest inside it.
-        if !stack.contains(true) { out += text.substring(from: kept) }
+        if !stack.contains(true) { out += html[kept...] }
         return (out, quotes)
     }
 
@@ -617,7 +612,7 @@ nonisolated enum HTMLText {
             let name = exactTagName(tag)
             let closing = tag.hasPrefix("/")
             if !closing, skippedTags.contains(name) || literalTextTags.contains(name) {
-                index = literalTextEnd(of: name, in: html, from: after)
+                index = name == "template" ? templateEnd(in: html, from: after) : literalTextEnd(of: name, in: html, from: after)
                 continue
             }
             if name == "blockquote" {
@@ -637,16 +632,56 @@ nonisolated enum HTMLText {
         return BlygURL.resolve(decodeEntities(src), against: origin)
     }
 
+    /// The value of the first attribute called `name` (any case) in the text after a tag's name, read attribute by
+    /// attribute so that words inside another attribute's quoted value are never taken for one. A bare name has no value.
     static func attribute(_ name: String, in tag: Substring) -> String? {
-        let pattern = "(?:^|\\s)" + name + "\\s*=\\s*(?:\"([^\"]*)\"|'([^']*)'|([^\\s>]+))"
-        guard let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) else { return nil }
-        let text = String(tag)
-        let range = NSRange(text.startIndex..., in: text)
-        guard let match = regex.firstMatch(in: text, range: range) else { return nil }
-        for group in 1...3 {
-            if let r = Range(match.range(at: group), in: text) { return String(text[r]) }
+        let wanted = name.lowercased()
+        var i = tag.startIndex
+        func skip(_ stop: (Character) -> Bool) { while i < tag.endIndex, stop(tag[i]) { i = tag.index(after: i) } }
+        while i < tag.endIndex {
+            skip { $0.isWhitespace || $0 == "/" }
+            let start = i
+            skip { !$0.isWhitespace && $0 != "=" && $0 != "/" && $0 != ">" }
+            let key = tag[start..<i].lowercased()
+            skip { $0.isWhitespace }
+            guard i < tag.endIndex, tag[i] == "=" else {
+                if i == start { i = tag.index(after: i) } // a stray character: step over it
+                continue
+            }
+            i = tag.index(after: i)
+            skip { $0.isWhitespace }
+            guard i < tag.endIndex else { return nil }
+            var value: Substring
+            if tag[i] == "\"" || tag[i] == "'" {
+                let quote = tag[i]
+                i = tag.index(after: i)
+                let from = i
+                skip { $0 != quote }
+                value = tag[from..<i]
+                if i < tag.endIndex { i = tag.index(after: i) }
+            } else {
+                let from = i
+                skip { !$0.isWhitespace && $0 != ">" }
+                value = tag[from..<i]
+            }
+            if key == wanted { return String(value) }
         }
         return nil
+    }
+
+    /// Where a `<template>` ends: after its matching close, since templates nest, or the post's end.
+    private static func templateEnd(in html: String, from: String.Index) -> String.Index {
+        var depth = 1
+        var index = from
+        while depth > 0, let lt = html[index...].firstIndex(of: "<") {
+            let next = html.index(after: lt)
+            let (end, closed) = quoteAwareEnd(in: html, tagStart: lt)
+            guard closed else { return html.endIndex }
+            let tag = html[next..<end]
+            if exactTagName(tag) == "template" { depth += tag.hasPrefix("/") ? -1 : 1 }
+            index = html.index(after: end)
+        }
+        return depth > 0 ? html.endIndex : index
     }
 
     /// The tag's whole name, so `title-card` is not `title`; `tagName` stops at the first non-letter for the text.

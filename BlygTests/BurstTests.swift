@@ -313,7 +313,8 @@ struct BurstTests {
     // Review: the page shows a blockquote only where it is markup, so one inside a comment or a literal-text element
     // is no evidence the thread displays the post.
     @Test func aQuoteThatIsOnlyInsideACommentOrLiteralTextDoesNotFoldThePost() throws {
-        for wrap in [("<!-- ", " -->"), ("<textarea>", "</textarea>"), ("<script>", "</script>"), ("<template>", "</template>")] {
+        for wrap in [("<!-- ", " -->"), ("<textarea>", "</textarea>"), ("<script>", "</script>"), ("<template>", "</template>"),
+                     ("<template><template></template>", "</template>")] {
             var thread = try Self.thread(names: ["a"])
             let html = try #require(thread.document?.contentHTML)
             thread.document?.contentHTML = wrap.0 + html + wrap.1 + "<p>The thread.</p>"
@@ -328,6 +329,32 @@ struct BurstTests {
         thread.document?.contentHTML = html.replacingOccurrences(of: "<blockquote ", with: #"<blockquote title="a > b" "#)
         let feed = Self.library([try Self.fragment("a", created: 10), thread]).timeline(now: Self.now)
         #expect(feed.map(\.document.id) == ["thread"])
+        // The row reads the same quote: it counts it and leaves its words out of the excerpt.
+        #expect(feed[0].quoteCount == 1)
+        #expect(feed[0].burstCount == 1)
+        #expect(feed[0].excerpt == "The thread.")
+    }
+
+    // Words inside one attribute's quoted value are not attributes of the quote.
+    @Test func aQuoteWhoseTitleMentionsAnotherPostIdQuotesOnlyItsOwn() throws {
+        var thread = try Self.thread(names: ["a"])
+        let html = try #require(thread.document?.contentHTML)
+        thread.document?.contentHTML = html.replacingOccurrences(of: "<blockquote ", with: #"<blockquote title='x data-blyg-id="b" data-blyg-version="1"' "#)
+        let feed = Self.library([try Self.fragment("a", created: 10), try Self.fragment("b", created: 10), thread]).timeline(now: Self.now)
+        #expect(Set(feed.map(\.document.id)) == ["thread", "b"])
+    }
+
+    // The reported burst: the thread quotes 36 posts and 35 of them were published with it, so the row says both.
+    @Test func aThreadQuotingThirtySixPostsWithThirtyFiveFoldedShowsBothCounts() throws {
+        var items = try (0..<35).map { try Self.fragment("p\($0)", created: 10) }
+        items.append(try Self.fragment("p35", created: 10, updated: 2, version: 2)) // edited since the thread quoted it
+        items.append(try Self.thread(names: (0..<36).map { "p\($0)" }))
+        let feed = Self.library(items).timeline(now: Self.now)
+        #expect(Set(feed.map(\.document.id)) == ["thread", "p35"])
+        let row = try #require(feed.first { $0.document.id == "thread" })
+        #expect(row.quoteCount == 36)
+        #expect(row.burstCount == 35)
+        #expect(row.excerpt == "The thread.")
     }
 
     // Review: a TestFlight library saved before owners were kept folds its burst from the thread version it holds;
