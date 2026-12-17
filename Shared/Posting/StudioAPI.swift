@@ -8,6 +8,8 @@ import os
 nonisolated struct StudioCapabilities: Decodable, Sendable, Equatable {
     var contractVersion: String
     var endpoints: Endpoints
+    /// The operations this token may use (`PostingAccess`).
+    var operations: [String]?
 
     nonisolated struct Endpoints: Decodable, Sendable, Equatable {
         var api: String
@@ -253,6 +255,12 @@ nonisolated struct StudioClient: Sendable {
 
     func getCapabilities() async throws -> StudioCapabilities {
         try await send(Requests.getCapabilities(api: api, token: token))
+    }
+
+    /// Whether this token can post, or nil when the Studio couldn't be asked or doesn't say.
+    func postingAccess() async -> PostingAccess? {
+        guard let capabilities = try? await getCapabilities() else { return nil }
+        return PostingAccess(capabilities)
     }
 
     func createItem(contentMd: String, kind: String = "fragment", replyTo: ReplyTarget? = nil) async throws -> StudioItem {
