@@ -36,6 +36,8 @@ struct ComposerView: View {
     /// Each posting blyg's address book, as read since the composer opened.
     @State private var contacts: [URL: [StudioContact]] = [:]
     @FocusState private var textFocused: Bool
+    /// The token warning showed at an accessibility size before onAppear's focus took effect, so that focus is undone.
+    @State private var focusLandsAfterWarning = false
     /// The words quoted from the post being answered, if any.
     @State private var passage: String?
     @State private var choosingPassage = false
@@ -85,7 +87,7 @@ struct ComposerView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
                     if let replyTo { replyHeader(replyTo) }
-                    targetRow
+                    targetRow.id("targetRow")
                     if let replyTo, !passageText.isEmpty { quoteControls(replyTo) }
                     if let replyTo, let passage, !wordsAbove { quoteCard(passage, from: replyTo) }
                     TextEditor(text: $text, selection: $selection)
@@ -175,6 +177,20 @@ struct ComposerView: View {
             // At the accessibility sizes the header alone fills the space above the bar, hiding the word being typed.
             .onChange(of: mention != nil) { _, shown in
                 if shown, dynamicTypeSize.isAccessibilitySize { scroller.scrollTo("editor", anchor: .top) }
+            }
+            // There too, iOS keeps the focused editor above the keyboard, which pushes the warning's opening words off
+            // the top and wins over scrolling back. So before anything is typed, the keyboard waits for a tap on the text.
+            .onChange(of: tokenWarning != nil) { _, shown in
+                guard shown, dynamicTypeSize.isAccessibilitySize, text.isEmpty else { return }
+                focusLandsAfterWarning = !textFocused // onAppear's focus is applied later than it's asked for
+                textFocused = false
+                scroller.scrollTo("targetRow", anchor: .top)
+            }
+            .onChange(of: textFocused) { _, focused in
+                guard focused, focusLandsAfterWarning else { return }
+                focusLandsAfterWarning = false
+                textFocused = false
+                scroller.scrollTo("targetRow", anchor: .top)
             }
             #if DEBUG
             .task(id: photos.count) {
@@ -494,9 +510,8 @@ struct ComposerView: View {
                 Text("Publishes on \(target.host() ?? target.absoluteString), publicly.")
                     .font(theme.apparatus).foregroundStyle(theme.soft)
             }
-            if let target, let title = targetTitle,
-               let warning = access[target]?.warning(blygTitle: title, reconnect: "Then, in Your blygs, open \(title), tap ⓘ, tap Disconnect, and connect again with the new token.") {
-                Label(warning, systemImage: "exclamationmark.triangle")
+            if let tokenWarning {
+                Label(tokenWarning, systemImage: "exclamationmark.triangle")
                     .font(theme.apparatus).foregroundStyle(.orange)
                     .padding(.top, 6)
                     .accessibilityIdentifier("tokenWarning")
@@ -504,6 +519,12 @@ struct ComposerView: View {
         }
         .padding(.top, 12)
         .padding(.bottom, 8)
+    }
+
+    /// Said under the blyg being posted to when its token can't post.
+    private var tokenWarning: String? {
+        guard let target, let title = targetTitle else { return nil }
+        return access[target]?.warning(blygTitle: title, fix: "To fix it, open it in Your blygs and tap ⓘ.")
     }
 
     /// A Studio-style section: a hairline, a small label in the editorial blue, then the fields.

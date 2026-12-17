@@ -58,6 +58,7 @@ Things worth knowing:
 
 - **A post looks wrong.** Blyglet shows each post's HTML as its blyg published it. If it looks wrong on the blyg's own web page too, it's the post, not the app.
 - **"Didn't accept the token."** Manual tokens expire after 30 days. Make a new one in Studio and connect again.
+- **"The token for your blyg can't make drafts or publish."** It was made without those permissions, so a post would fail or stop at a draft. Make a new token with read, draft and publish ticked, then on your blyg's ⓘ page tap Disconnect and connect again with it.
 - **Unfollowing** removes a blyg and its saved posts from your phone, plus any token for it. Nothing changes on the blyg.
 - **The version** is in Settings → About. Please include it when you report a problem.
 

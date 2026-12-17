@@ -4,6 +4,12 @@
 
 ## Versions
 
+### Unreleased: warn before posting when a token can't make drafts (2026-12-17)
+- **Before you post,** the composer (under To or Reply from), the share sheet (under Post to) and a blyg's ⓘ page (in place of "This phone can post here.") say when the connected token can't make drafts or publish: without draft a post fails, without publish it stops at a draft in Studio. The ⓘ page says how to fix it (a new token with read, draft and publish ticked, Disconnect, connect again); the composer and share sheet point to it, because at the largest text sizes a longer warning above the text being typed scrolled out of view. At those sizes the composer also holds the keyboard back until you tap the text, when the warning shows before anything is typed: iOS keeps the focused text above the keyboard, which pushed the warning's opening words off the top. Before, the first sign was a failed post's 403. For build 17.
+- **How it knows:** `GET {api}/capabilities` lists only the operations the token's permissions allow (Studio's `operationAvailability`, read at 0.50.0, 0.55.0, 0.65.0 and 0.80.0). No `createItem` means no draft permission; no `publishItem`, no publish. It writes nothing. `operations` rather than the newer `scopes` list, so older Studios are covered too.
+- Connect already reads it, so the ⓘ page warns right after connecting. A token saved earlier is asked when the composer, share sheet or ⓘ page opens; the answer is kept in memory for that connection and dropped on Disconnect, a new token or Unfollow. A Studio that can't be reached, or lists no operations, shows no warning.
+- Checked with unit tests and three UI tests (one at the largest text size) on an iOS 27.2 simulator, using a DEBUG fixture (`-readOnlyToken <origin>`) whose Studio lists only read operations and answers 403 to writes. The share sheet uses the same check and wording but wasn't driven, since the extension can't use the app's fixtures; no real read-only token was made on the sandbox. Not tried on a phone.
+
 ### Unreleased: take a photo from the composer
 - **Take photo** (before the date stamp, below, joined it) sits beside Add photos, and is hidden where there's no camera. A shot joins the picked photos (description, Size, Remove, four at most). A full-size copy is saved to Photos as soon as it's kept, with add-only access; a refused or failed save says so under the photos and never holds up the post.
 - The share sheet is unchanged. A shot carries its date and no place.

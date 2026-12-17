@@ -32,10 +32,10 @@ nonisolated struct PostingAccess: Sendable, Equatable {
         }
     }
 
-    /// The whole warning, or nil when nothing goes wrong: the problem, how to make a token that can post, then
-    /// `reconnect`, the sentence saying where to connect again with it, which differs by screen.
-    func warning(blygTitle: String, reconnect: String) -> String? {
-        guard let problem = problem(blygTitle: blygTitle) else { return nil }
-        return "\(problem) Make a new token in Studio → More → Client access with read, draft and publish ticked. \(reconnect)"
+    /// The whole warning, or nil when nothing goes wrong: the problem, then `fix`, which differs by screen. The
+    /// composer and share sheet only point to the blyg's ⓘ page, where the steps are: at the largest text sizes a
+    /// longer warning above the text being typed is scrolled out of view.
+    func warning(blygTitle: String, fix: String) -> String? {
+        problem(blygTitle: blygTitle).map { "\($0) \(fix)" }
     }
 }
