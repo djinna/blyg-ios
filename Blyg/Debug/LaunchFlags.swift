@@ -53,6 +53,9 @@ nonisolated enum LaunchFlags {
     static let stubPhotoCopy = "-stubPhotoCopy"
     /// `-noPhotoWidth` (DEBUG, with `-useFixtures`): the fixture Studio prints `{width=N%}` as text, like 0.65.0.
     static let noPhotoWidth = "-noPhotoWidth"
+    /// `-readOnlyToken <origin>` (DEBUG, with `-useFixtures`): the fixture Studio at this origin answers as for a token
+    /// with only the read permission. Its capabilities list no drafting or publishing, and every write answers 403.
+    static let readOnlyToken = "-readOnlyToken"
     /// Open the composer at launch.
     static let openComposer = "-openComposer"
     /// Open the seeded blyg's list of all its posts at launch.

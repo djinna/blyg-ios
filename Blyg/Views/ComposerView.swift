@@ -25,6 +25,8 @@ struct ComposerView: View {
     /// blyg being posted to shows the Size control or writes a width.
     @State private var bakesWidth: [URL: Bool] = [:]
     private var canSizePhotos: Bool { target.flatMap { bakesWidth[$0] } ?? false }
+    /// Whether each blyg's token can post, as its Studio said. Only a confirmed no shows the warning.
+    @State private var access: [URL: PostingAccess] = [:]
     @State private var step: PostStep?
     @State private var error: String?
     /// The post is out but a stamped copy isn't in Photos: said before the composer closes.
@@ -245,6 +247,12 @@ struct ComposerView: View {
                 let answer = await model.bakesPhotoWidth(postingFrom: target)
                 guard !Task.isCancelled else { return }
                 bakesWidth[target] = answer
+            }
+            .task(id: target) {
+                guard let target, access[target] == nil else { return }
+                let answer = await model.postingAccess(postingFrom: target)
+                guard !Task.isCancelled else { return }
+                access[target] = answer
             }
             .task(id: target) {
                 guard let target else { return }
@@ -485,6 +493,13 @@ struct ComposerView: View {
             if let target {
                 Text("Publishes on \(target.host() ?? target.absoluteString), publicly.")
                     .font(theme.apparatus).foregroundStyle(theme.soft)
+            }
+            if let target, let title = targetTitle, let problem = access[target]?.problem(blygTitle: title) {
+                Label(problem + " " + PostingAccess.remedy(reconnect: "disconnect and connect again on \(title)'s ⓘ page in Your blygs"),
+                      systemImage: "exclamationmark.triangle")
+                    .font(theme.apparatus).foregroundStyle(.orange)
+                    .padding(.top, 6)
+                    .accessibilityIdentifier("tokenWarning")
             }
         }
         .padding(.top, 12)

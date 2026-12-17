@@ -56,8 +56,10 @@ final class LibraryModel {
     @ObservationIgnored private var unfollowedDuringBlogroll: Set<URL> = []
     /// Each posting blyg's Studio address book, kept while the app runs and never saved.
     @ObservationIgnored private var contactBooks: [URL: ContactBook] = [:]
+    /// Whether each posting blyg's token can post, as its Studio said, kept while the app runs and never saved.
+    @ObservationIgnored private var tokenAccess: [URL: PostingAccess] = [:]
     /// Counts each blyg's changes of connection, for reads started before one.
-    @ObservationIgnored private var contactConnections: [URL: Int] = [:]
+    @ObservationIgnored private var connectionChanges: [URL: Int] = [:]
     /// blygger.com's directory, as last fetched, for `directory()`; and the fetch under way, which callers share.
     @ObservationIgnored private var directoryCopy: (fetched: Date, listings: [Directory.Listing])?
     @ObservationIgnored private var directoryFetch: Task<[Directory.Listing], Error>?
@@ -229,7 +231,7 @@ final class LibraryModel {
 
     func remove(_ origin: URL) {
         tokens.remove(for: origin)
-        forgetContacts(origin)
+        forgetConnection(origin)
         tokenHolders.remove(origin)
         onConnectionsChanged?()
         library.blygs.removeAll { $0.origin == origin }
@@ -791,7 +793,8 @@ final class LibraryModel {
         } catch {
             throw .other("Couldn't save the token to the Keychain.")
         }
-        forgetContacts(origin) // the book was read with the token this one replaces
+        forgetConnection(origin) // read with the token this one replaces
+        tokenAccess[origin] = PostingAccess(capabilities)
         tokenHolders.insert(origin)
         onConnectionsChanged?()
         library.blygs[index].postingAPI = advertised
@@ -800,7 +803,7 @@ final class LibraryModel {
 
     func disconnect(_ origin: URL) {
         tokens.remove(for: origin)
-        forgetContacts(origin)
+        forgetConnection(origin)
         tokenHolders.remove(origin)
         onConnectionsChanged?()
         guard let index = library.blygs.firstIndex(where: { $0.origin == origin }) else { return }
@@ -1262,6 +1265,20 @@ final class LibraryModel {
         case unknown(String)
     }
 
+    /// Whether the token saved for `origin` can post (`PostingAccess`): what its Studio said when it was connected, else
+    /// asked now and kept for this connection. Nil when the Studio couldn't be asked or doesn't say, and then it's
+    /// asked again next time.
+    func postingAccess(postingFrom origin: URL) async -> PostingAccess? {
+        if let known = tokenAccess[origin] { return known }
+        guard let client = poster(for: origin)?.client else { return nil }
+        let connection = connectionChanges[origin]
+        let access = await client.postingAccess()
+        // Not an answer about a token that has since been replaced or removed.
+        guard connectionChanges[origin] == connection else { return nil }
+        tokenAccess[origin] = access
+        return access
+    }
+
     /// Whether posting from `origin` can size photos: its own Studio bakes `{width=N%}` (see `StudioClient.bakesPhotoWidth`).
     func bakesPhotoWidth(postingFrom origin: URL) async -> Bool {
         guard let client = poster(for: origin)?.client else { return false }
@@ -1274,11 +1291,11 @@ final class LibraryModel {
     func contacts(postingFrom origin: URL) async -> [StudioContact] {
         guard let client = poster(for: origin)?.client else { return [] }
         let kept = contactBooks[origin]
-        let connection = contactConnections[origin]
+        let connection = connectionChanges[origin]
         do {
             let book = try await Self.contactBook(of: client, since: kept?.etag) ?? kept
             // Not an answer to a connection that has ended, or been replaced, while it was on its way.
-            guard !Task.isCancelled, contactConnections[origin] == connection else { return [] }
+            guard !Task.isCancelled, connectionChanges[origin] == connection else { return [] }
             contactBooks[origin] = book
             return book?.contacts ?? []
         } catch {
@@ -1286,10 +1303,11 @@ final class LibraryModel {
         }
     }
 
-    /// The book is the owner's own, so it goes when the connection it was read over does.
-    private func forgetContacts(_ origin: URL) {
+    /// What was read over a connection goes when it does: the book is the owner's own, and the access was the old token's.
+    private func forgetConnection(_ origin: URL) {
         contactBooks[origin] = nil
-        contactConnections[origin, default: 0] += 1
+        tokenAccess[origin] = nil
+        connectionChanges[origin, default: 0] += 1
     }
 
     @concurrent nonisolated private static func contactBook(of client: StudioClient, since etag: String?) async throws -> ContactBook? {

@@ -18,6 +18,8 @@ struct BlygDetailView: View {
     @State private var confirmingUnfollow = false
     @State private var importing: (done: Int, total: Int)?
     @State private var importResult: AttributedString?
+    /// Whether the saved token can post, as its Studio said: nil until it answers, and when it doesn't say.
+    @State private var access: PostingAccess?
 
     var body: some View {
         if let blyg = model.blyg(origin) {
@@ -49,8 +51,15 @@ struct BlygDetailView: View {
                 // A plain feed has no Studio: nothing to connect, and nothing to post to.
                 if !blyg.isFeed { Section {
                     if model.isConnected(origin) {
-                        Label("This phone can post here.", systemImage: "checkmark.circle.fill")
-                            .foregroundStyle(.green)
+                        if let problem = access?.problem(blygTitle: blyg.title) {
+                            Label(problem + " " + PostingAccess.remedy(reconnect: "disconnect below and connect again with it"),
+                                  systemImage: "exclamationmark.triangle.fill")
+                                .foregroundStyle(.orange)
+                                .accessibilityIdentifier("tokenWarning")
+                        } else {
+                            Label("This phone can post here.", systemImage: "checkmark.circle.fill")
+                                .foregroundStyle(.green)
+                        }
                         Toggle(isOn: keepInStep) {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text("Follow what this Studio follows")
@@ -118,6 +127,10 @@ struct BlygDetailView: View {
             }
             .navigationTitle(blyg.title)
             .navigationBarTitleDisplayMode(.inline)
+            // Asked again once connected: right after Connect this is the answer the token was checked with.
+            .task(id: model.isConnected(origin)) {
+                access = model.isConnected(origin) ? await model.postingAccess(postingFrom: origin) : nil
+            }
             .confirmationDialog("Unfollow \(blyg.title)?", isPresented: $confirmingUnfollow, titleVisibility: .visible) {
                 Button("Unfollow", role: .destructive) {
                     model.remove(origin)
