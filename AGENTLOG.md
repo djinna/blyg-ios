@@ -1,5 +1,8 @@
 # AGENTLOG
 
+- 2026-12-16 · claude-code (in Infinitary) · anthropic/claude-opus-5-5
+  `PhotoUITests.testWithNoCameraThereIsNoTakePhotoButton` failed on one Mac, where the iOS 27.2 simulator reports a camera, and passed on another with the same runtime. It now launches with a new DEBUG flag, `-noCamera`, so it holds on both; what ships is unchanged (lesson in `BUILD.md`). With the composer's camera check made to answer yes, the old test failed as on the first Mac and the new one passes; with the flag ignored, the new one fails. It passed 10 times in a row on `Blyglet-agent`, and the full suite passes. With Xcode 27.3 and an iOS 27.3 runtime installed, the destination needs `OS=27.2` to find `Blyglet-agent`. Not run on the Mac whose simulator reports a camera. Build number unchanged, nothing uploaded, and `backup.sh` not run, since no local-only file changed.
+
 - 2026-12-16 · claude-code (in Infinitary) · anthropic/claude-sonnet-5-5
   Added Take photo beside Add photos in the composer (system camera, hidden without one). The shot keeps its date, has no place, and a full-size copy is saved to Photos with add-only access; privacy page, home page and `BUILD.md` say so. UI tests on a simulator stand in for both the camera and Photos; the real save to Photos is its own opt-in test (`LivePhotosUITests`). Not tried on a phone.
 

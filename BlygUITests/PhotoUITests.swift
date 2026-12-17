@@ -1,8 +1,9 @@
 import XCTest
 
 /// Photos in the composer, with generated pictures standing in for the system picker (`-seedPhotos`, DEBUG) and for
-/// the system camera (`-stubCamera`): this suite covers the composer without using either. It checks the composer's
-/// cap, descriptions and Remove against fixture answers, not the real picker, camera or a real publish.
+/// the system camera (`-stubCamera`): this suite covers the composer without using either. A test about the camera
+/// names its case (`-stubCamera` or `-noCamera`), since some simulators report a camera and some don't. It checks the
+/// composer's cap, descriptions and Remove against fixture answers, not the real picker, camera or a real publish.
 final class PhotoUITests: XCTestCase {
     override func setUpWithError() throws { continueAfterFailure = false }
 
@@ -42,10 +43,10 @@ final class PhotoUITests: XCTestCase {
     func testWithNoCameraThereIsNoTakePhotoButton() throws {
         let app = XCUIApplication()
         app.launchArguments = ["-useFixtures", "-inMemoryLibrary", "-seedBlyg", "sample.example", "-connectToken", "fixture-token",
-                               "-openComposer"]
+                               "-openComposer", "-noCamera"]
         app.launch()
         XCTAssertTrue(app.buttons["addPhotos"].waitForExistence(timeout: 15), app.debugDescription)
-        XCTAssertFalse(app.buttons["takePhoto"].exists, "the simulator has no camera")
+        XCTAssertFalse(app.buttons["takePhoto"].exists, "with no camera, only Add photos shows")
     }
 
     /// The composer with `-stubCamera` standing in for the system camera and `-stubPhotoCopy` for Photos, so a run
