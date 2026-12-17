@@ -75,7 +75,7 @@ final class MentionUITests: XCTestCase {
         editor.typeText("l") // the word goes on being typed, and still nothing is offered
         XCTAssertFalse(app.buttons["mentionSuggestion"].waitForExistence(timeout: 3))
         XCTAssertEqual(editor.value as? String, "@al")
-        XCTAssertFalse(app.alerts.firstMatch.exists, "nothing is said about it")
+        XCTAssertFalse(app.staticTexts["composerError"].exists, "nothing is said about it")
 
         post(to: "Sample Notes")
         XCTAssertTrue(app.buttons["Mention Alan Placeholder, @alan"].waitForExistence(timeout: 10), app.debugDescription)

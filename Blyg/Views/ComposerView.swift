@@ -162,6 +162,7 @@ struct ComposerView: View {
                             .foregroundStyle(.red)
                             .textSelection(.enabled)
                             .padding(.top, 14)
+                            .accessibilityIdentifier("composerError")
                     }
                 }
                 .padding(.horizontal, 24)

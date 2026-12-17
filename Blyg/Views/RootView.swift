@@ -94,10 +94,13 @@ struct RootView: View {
                 }
             }
         }
-        if let others = LaunchFlags.value(after: LaunchFlags.alsoConnect),
-           let token = LaunchFlags.value(after: LaunchFlags.connectToken) {
+        // Several hosts get a token here, so only the pretend ones, with nothing kept in the Keychain.
+        if LaunchFlags.has(LaunchFlags.useFixtures), LaunchFlags.has(LaunchFlags.inMemory),
+           let others = LaunchFlags.value(after: LaunchFlags.alsoConnect) {
             for other in others.split(separator: ",") {
-                if let origin = try? await model.add(String(other)) { try? await model.connect(origin, token: token) }
+                if let origin = try? await model.add(String(other)) {
+                    try? await model.connect(origin, token: Fixtures.fixtureToken)
+                }
             }
         }
         if let feed = LaunchFlags.value(after: LaunchFlags.seedFeed) { _ = try? await model.add(feed) }

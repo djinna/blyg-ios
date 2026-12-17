@@ -64,8 +64,8 @@ enum SandboxResponses {
     static let api = URL(string: "https://blyg-sandbox.exe.xyz/api")!
     static let origin = URL(string: "https://blyg-sandbox.exe.xyz/")!
 
-    /// `listContacts` (Studio 0.80.0, 2026-12-16), recorded with Studio's JS SDK, with its ETag. The sandbox's one
-    /// contact is a real blyg's owner, so their handle, name and address are swapped for fictional ones.
+    /// The shape of `listContacts` and its weak ETag, as Studio 0.80.0 answered Studio's JS SDK (2026-12-16). The
+    /// sandbox's one contact is a real blyg's owner, so every value here, the ETag too, is fictional.
     static let contacts = #"{"contacts":[{"id":"c1c1c1c1c1c1c1c1c1c1c1c1c1","handle":"ada","name":"Ada Example","url":"https://ada.example/","ids":[],"created":"2026-01-05T12:00:00Z","updated":"2026-01-05T12:00:00Z"}]}"#
     static let contactsETag = #"W/"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef""#
     static let id = "751gper24gax515bjszqjhjdd1"

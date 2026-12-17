@@ -157,8 +157,9 @@ struct ContactBookTests {
         let (model, transport) = try await connected()
         transport.tag(key, SandboxResponses.contactsETag)
         let gate = transport.delay(key)
+        defer { gate.release() }
         let read = Task { await model.contacts(postingFrom: Fixtures.origin) }
-        while !gate.wasReached { await Task.yield() }
+        await until { gate.wasReached }
         try await apply(change, to: model)
         gate.release()
         #expect(await read.value == [])
@@ -170,8 +171,9 @@ struct ContactBookTests {
     func anAnswerAfterTheConnectionEndsIsNotShown(_ unfollowed: Bool) async throws {
         let (model, transport) = try await connected()
         let gate = transport.delay(key)
+        defer { gate.release() }
         let read = Task { await model.contacts(postingFrom: Fixtures.origin) }
-        while !gate.wasReached { await Task.yield() }
+        await until { gate.wasReached }
         if unfollowed { model.remove(Fixtures.origin) } else { model.disconnect(Fixtures.origin) }
         gate.release()
         #expect(await read.value == [])
@@ -181,8 +183,9 @@ struct ContactBookTests {
         let (model, transport) = try await connected()
         transport.tag(key, SandboxResponses.contactsETag)
         let gate = transport.delay(key)
+        defer { gate.release() }
         let read = Task { await model.contacts(postingFrom: Fixtures.origin) }
-        while !gate.wasReached { await Task.yield() }
+        await until { gate.wasReached }
         read.cancel()
         gate.release()
         #expect(await read.value == [])
