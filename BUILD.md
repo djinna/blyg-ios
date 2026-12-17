@@ -17,7 +17,7 @@
 ### Unreleased: follow a blyg from the share sheet
 - Sharing a web page that belongs to a blyg shows "{title} is a blyg" with **Follow in Blyglet** at the top of the sheet, also with no blyg connected. The sheet can't open the app, so it says Blyglet will follow it when you next open the app. A blyg followed already says "You follow {title}". Plain RSS and Atom feeds aren't offered; they stay in Add a blyg.
 - The check asks only the shared page's own site, before any tap; the privacy page says so.
-- Checked by unit tests on the simulator. The share sheet itself hasn't been driven yet.
+- Checked by unit tests, and on the simulator by sharing pages from Safari to the sheet. Not yet tried on a phone, and the simulator doesn't enforce the extension's memory limit.
 
 ### Unreleased: several photos in one post
 - The composer and the share sheet take up to 4 photos, each with a preview, its own description and Remove, posted in the order picked. Progress reads "Uploading photo 2 of 3". A failure before publishing, after the draft exists, keeps the draft-saved message; a publish that timed out or got no answer is reported as unconfirmed, since the post may already be public.
