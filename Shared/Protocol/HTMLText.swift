@@ -21,17 +21,60 @@ nonisolated enum HTMLText {
         var range: Range<Int>
     }
 
+    /// What a row keeps of a post's markup besides its links.
+    nonisolated enum Style: Sendable, Hashable, CaseIterable {
+        case italic, bold, strikethrough, code, quote
+    }
+
+    /// A styled stretch of a row's text, in character offsets like `Link`.
+    nonisolated struct StyleSpan: Sendable, Hashable {
+        var style: Style
+        var range: Range<Int>
+    }
+
+    /// Exact element names: `<s>` is not `<section>`, and `<b>` is not `<br>`.
+    private static let styleTags: [String: Style] = [
+        "em": .italic, "i": .italic, "strong": .bold, "b": .bold,
+        "s": .strikethrough, "del": .strikethrough, "strike": .strikethrough,
+        "code": .code, "blockquote": .quote,
+    ]
+
+    /// Whether `html` may hold anything `spans(in:text:)` would find, so a plain post costs one look at its bytes
+    /// instead of a second reading.
+    private static func mayHaveSpans(_ html: String) -> Bool {
+        var html = html
+        return html.withUTF8 { bytes in
+            func lower(_ i: Int) -> UInt8 { i < bytes.count ? bytes[i] | 0x20 : 0 }
+            for i in bytes.indices where bytes[i] == UInt8(ascii: "<") {
+                let second = lower(i + 2)
+                let endsName = !(UInt8(ascii: "a")...UInt8(ascii: "z")).contains(second)
+                // By the first two letters, so `<br>`, `<img>`, `<div>` and `<p>` don't count.
+                switch lower(i + 1) {
+                case UInt8(ascii: "a"), UInt8(ascii: "i"): if endsName { return true }
+                case UInt8(ascii: "b"): if endsName || second == UInt8(ascii: "l") { return true }
+                case UInt8(ascii: "s"): if endsName || second == UInt8(ascii: "t") { return true }
+                case UInt8(ascii: "e"): if second == UInt8(ascii: "m") { return true }
+                case UInt8(ascii: "d"): if second == UInt8(ascii: "e") { return true }
+                case UInt8(ascii: "c"): if second == UInt8(ascii: "o") { return true }
+                default: break
+                }
+            }
+            return false
+        }
+    }
+
     /// The tag loop `plainText` always ran: the text of `html` before entities and whitespace are dealt with. Where a
     /// tag ends for the text is unchanged (its first `>`), so the words are the same either way. With a `tracker`,
     /// the text goes to it instead, to be decoded and normalized as it arrives, and the loop stops once the tracker
     /// has all the excerpt it needs; the tracker is told where each `<a href>` starts, at the real end of its opening
-    /// tag, and ends. Anchors inside comments aren't real, so they're left out.
+    /// tag, and ends, and where each styled element does. Tags inside comments aren't real, so they're left out.
     private static func scan(_ html: String, tracker: LinkTracker?) -> String {
         var out = ""
         var openAt: String.Index? // an opening tag whose real end the text hasn't reached yet
         var open = false
         var commentEnd: String.Index? // where a comment or literal-text element ends: no anchors count before it
         var realTagEnd = html.startIndex // where the latest tag really ends, quotes respected
+        var preDepth = 0 // inside `<pre>` a `<code>` is a fenced block, not inline code
         func append(_ char: Character) {
             if let tracker { tracker.feed(char) } else { out.append(char) }
         }
@@ -81,6 +124,14 @@ nonisolated enum HTMLText {
                     } else if closed, let anchor = anchorTag(in: html, tagStart: tagStart, textEnd: close, end: end) {
                         closeAnchor()
                         if anchor.hasHref { openAt = html.index(after: end) }
+                    } else if closed, !tag.hasSuffix("/") {
+                        let element = exactTagName(tag)
+                        let opens = !tag.hasPrefix("/")
+                        if element == "pre" {
+                            preDepth = max(preDepth + (opens ? 1 : -1), 0)
+                        } else if let style = styleTags[element], style != .code || preDepth == 0 {
+                            tracker?.mark(style, opens: opens)
+                        }
                     }
                 }
             }
@@ -100,19 +151,25 @@ nonisolated enum HTMLText {
     }
 
     /// `decodeEntities` and then `normalize`, done as the text arrives, so it can say where in the result each
-    /// link starts and ends, and stop once it has `limit` scalars and one more. Places are counted in unicode
+    /// link and styled element starts and ends, and stop once it has `limit` scalars and one more. Places are counted in unicode
     /// scalars, because a scalar that joins the letter before it (an accent from `&#769;`) only becomes part of a
-    /// character in the finished text; `links(in:text:)` maps them onto its characters. A place inside an entity
-    /// that hasn't resolved yet is unknown, and costs only its own link.
+    /// character in the finished text; `spans(in:text:)` maps them onto its characters. A place inside an entity
+    /// that hasn't resolved yet is unknown, and costs only the link or style that starts or ends there.
     private final class LinkTracker {
         let limit: Int
         private(set) var text = ""
         private(set) var count = 0
         private(set) var links: [Range<Int>] = []
         private var pending: [Character]? // what follows an "&" until it's known whether it's an entity
-        // Link edges that arrived while `pending` was open: how many of its characters came before, and whether it
-        // opens a link or closes one. They're placed once it's known whether it was an entity.
-        private var edges: [(after: Int, opens: Bool)] = []
+        // Link and style edges that arrived while `pending` was open, placed once it's known whether it was an
+        // entity: how many of its characters came before, which style (nil is a link), and what the tags there came
+        // to, some closes and then some opens. One entry for each place and style, so what's held stays small however
+        // many tags follow an "&".
+        private var edges: [(after: Int, style: Style?, closes: Int, opens: Int)] = []
+        private(set) var spans: [(style: Style, range: Range<Int>)] = []
+        // How deep each style is nested, and where its outermost element started.
+        private var depth: [Style: Int] = [:]
+        private var spanStart: [Style: Int] = [:]
         private var held = "" // the decoded scalars of the character being built, which later scalars may join
         private var committed = false // `held` is a character of two or more scalars, already in `text`
         // Tests' view of the work done, kept only when `measuring`, so the launch path doesn't pay for it.
@@ -145,30 +202,65 @@ nonisolated enum HTMLText {
         }
 
         func open() {
-            if let pending { edges.append((pending.count, true)); noteEdges(); return }
+            if let pending { hold(nil, closes: 0, opens: 1, after: pending.count); return }
             isOpen = true
             startedAt = place
         }
 
         func close() {
-            if let pending {
-                // An opening edge straight before this closing one is an empty link: drop both, so what's held
-                // stays small however many empty anchors follow an "&".
-                if let last = edges.last, last.opens, last.after == pending.count { edges.removeLast() } else { edges.append((pending.count, false)); noteEdges() }
-                return
-            }
+            if let pending { hold(nil, closes: 1, opens: 0, after: pending.count); return }
             defer { isOpen = false; startedAt = nil }
             // A link with no visible words is dropped here, so what's kept grows with the excerpt, not the post.
             if isOpen, let from = startedAt, let to = place, to > from { links.append(from..<to) }
         }
 
-        private func noteEdges() {
-            if measuring { peakEdges = max(peakEdges, edges.count) }
+        private func hold(_ style: Style?, closes: Int, opens: Int, after: Int) {
+            // Places only grow, so the entries for this one are the last ones.
+            let here = edges.indices.reversed().prefix(while: { edges[$0].after == after })
+            var index = edges.count
+            if let found = here.first(where: { edges[$0].style == style }) {
+                index = found
+            } else {
+                edges.append((after, style, 0, 0))
+                if measuring { peakEdges = max(peakEdges, edges.count) }
+            }
+            let empty = min(closes, edges[index].opens) // elements with nothing in them
+            edges[index].opens += opens - empty
+            edges[index].closes += closes - empty
+            if edges[index].opens == 0, edges[index].closes == 0 { edges.remove(at: index) }
+        }
+
+        func mark(_ style: Style, opens: Bool) {
+            mark(style, closes: opens ? 0 : 1, opens: opens ? 1 : 0)
+        }
+
+        /// `closes` closing tags and then `opens` opening ones, all at this place in the text.
+        private func mark(_ style: Style, closes: Int, opens: Int) {
+            if let pending { hold(style, closes: closes, opens: opens, after: pending.count); return }
+            var open = depth[style, default: 0]
+            if open > 0, closes > 0 {
+                open = max(open - closes, 0) // a stray close is ignored
+                if open == 0 { endSpan(style) }
+            }
+            if opens > 0 {
+                if open == 0 { spanStart[style] = place }
+                open += opens
+            }
+            depth[style] = open
+        }
+
+        private func endSpan(_ style: Style) {
+            if let from = spanStart.removeValue(forKey: style), let to = place, to > from { spans.append((style, from..<to)) }
         }
 
         func finish() {
             while pending != nil { resolve() }
             flush()
+            // An element the cut or the post's end leaves open is styled as far as the text goes.
+            for style in Style.allCases where depth[style, default: 0] > 0 {
+                depth[style] = 0
+                endSpan(style)
+            }
         }
 
         func feed(_ char: Character) {
@@ -194,14 +286,24 @@ nonisolated enum HTMLText {
             pending = nil
             let todo = edges
             edges = []
-            func place(_ edge: (after: Int, opens: Bool)) {
-                if edge.opens { open() } else { close() }
+            func place(_ edge: (after: Int, style: Style?, closes: Int, opens: Int)) {
+                if let style = edge.style {
+                    mark(style, closes: edge.closes, opens: edge.opens)
+                } else {
+                    // A link is open or not, so there is at most one of each.
+                    if edge.closes > 0 { close() }
+                    if edge.opens > 0 { open() }
+                }
             }
             if after.last == ";", let replacement = HTMLText.entityReplacement(String(after.dropLast())) {
                 replacement.unicodeScalars.forEach(emit)
                 for edge in todo {
-                    isOpen = edge.opens
-                    startedAt = nil
+                    if edge.style != nil {
+                        place(edge)
+                    } else {
+                        isOpen = edge.opens > 0
+                        startedAt = nil
+                    }
                 }
                 return
             }
@@ -279,7 +381,7 @@ nonisolated enum HTMLText {
         }
     }
 
-    /// How much work finding the links of `html` took, for tests that guard the launch cost: the most link edges held
+    /// How much work finding the links and styles of `html` took, for tests that guard its cost: the most edges held
     /// at once, and the scalars examined deciding which scalars join into one character.
     static func linkScanWork(in html: String, text: String) -> (peakEdges: Int, joinWork: Int, scalars: Int) {
         let tracker = LinkTracker(limit: text.unicodeScalars.count, measuring: true)
@@ -287,18 +389,51 @@ nonisolated enum HTMLText {
         return (tracker.peakEdges, tracker.joinWork, tracker.count)
     }
 
-    /// Where each `<a href>` of `html` sits in `text`, which is `plainText(from: html)` cut to some length. The
-    /// text is never touched, so what a row says and what a reply quotes stay what `plainText` gives. One pass,
-    /// which stops at the end of the displayed text, so what it keeps is bounded by the excerpt; the scan itself
-    /// still walks any markup before that text. A link the cut runs
-    /// through is shortened, one past it is left out, and one with no visible words isn't a link here.
+    /// Where each `<a href>` of `html` sits in `text`, which is `plainText(from: html)` cut to some length.
     static func links(in html: String, text: String) -> [Link] {
-        guard html.range(of: "<a", options: .caseInsensitive) != nil else { return [] }
+        spans(in: html, text: text).links
+    }
+
+    /// Where the links and styled elements of `html` sit in `text`, which is `plainText(from: html)` cut to some
+    /// length. The text is never touched, so what a row says and what a reply quotes stay what `plainText` gives.
+    /// One pass, which stops at the end of the displayed text, so what it keeps is bounded by the excerpt; the scan
+    /// itself still walks any markup before that text. A span the cut runs through is shortened, one past it is left
+    /// out, and one with no visible words isn't a span here.
+    static func spans(in html: String, text: String) -> (links: [Link], styles: [StyleSpan]) {
+        guard mayHaveSpans(html) else { return ([], []) }
         let tracker = LinkTracker(limit: text.unicodeScalars.count)
         _ = scan(html, tracker: tracker)
-        guard tracker.text.unicodeScalars.starts(with: text.unicodeScalars) else { return [] }
+        return spans(from: tracker, in: text)
+    }
+
+    /// The first `length` characters of `plainText(from: html)` and the `spans` in them. A post that may have any
+    /// is read once, and only up to where the excerpt ends, the tracker's text being the excerpt: so styling a row
+    /// costs the timeline build little or nothing over its words alone. When characters of several scalars stop
+    /// that read before 600 characters, the text is read again in full (`plainText`) and scanned a second time for
+    /// its spans.
+    static func excerpt(from html: String, length: Int) -> (text: String, links: [Link], styles: [StyleSpan]) {
+        if mayHaveSpans(html) {
+            let tracker = LinkTracker(limit: length)
+            _ = scan(html, tracker: tracker)
+            // The tracker stops by scalars. A character past the excerpt says the excerpt's last one is whole;
+            // characters of several scalars (emoji, accents) can stop it sooner, and then the post is read in full.
+            if !tracker.done || tracker.text.count > length {
+                let text = String(tracker.text.prefix(length))
+                let found = spans(from: tracker, in: text)
+                return (text, found.links, found.styles)
+            }
+        }
+        let text = String(plainText(from: html).prefix(length))
+        let found = spans(in: html, text: text)
+        return (text, found.links, found.styles)
+    }
+
+    private static func spans(from tracker: LinkTracker, in text: String) -> (links: [Link], styles: [StyleSpan]) {
+        guard !tracker.links.isEmpty || !tracker.spans.isEmpty,
+              tracker.text.unicodeScalars.starts(with: text.unicodeScalars)
+        else { return ([], []) }
         let shown = Array(text)
-        // Where each character of the text starts, in scalars; a link that starts or ends inside one is dropped.
+        // Where each character of the text starts, in scalars; a span that starts or ends inside one is dropped.
         var starts: [Int: Int] = [:]
         var scalars = 0
         for (i, char) in shown.enumerated() {
@@ -306,13 +441,15 @@ nonisolated enum HTMLText {
             scalars += char.unicodeScalars.count
         }
         starts[scalars] = shown.count
-        return tracker.links.compactMap { link in
-            guard var start = starts[link.lowerBound] else { return nil }
-            let end = link.upperBound >= scalars ? shown.count : starts[link.upperBound]
-            guard let end else { return nil }
+        func characters(_ span: Range<Int>) -> Range<Int>? {
+            guard var start = starts[span.lowerBound] else { return nil }
+            guard var end = span.upperBound >= scalars ? shown.count : starts[span.upperBound] else { return nil }
             while start < end, shown[start].isWhitespace { start += 1 }
-            return start < end ? Link(range: start..<end) : nil
+            while start < end, shown[end - 1].isWhitespace { end -= 1 }
+            return start < end ? start..<end : nil
         }
+        return (tracker.links.compactMap { characters($0).map { Link(range: $0) } },
+                tracker.spans.compactMap { span in characters(span.range).map { StyleSpan(style: span.style, range: $0) } })
     }
 
     /// For the tag starting at `tagStart` (whose text-wise end is `textEnd`): nil unless it opens or closes an `<a>`;

@@ -6,26 +6,69 @@ nonisolated enum FeedLinkAttribute: AttributedStringKey {
     static let name = "blyg.feedLink"
 }
 
+/// Marks the runs of a feed row's text that are a quoted passage, numbered so two quotes in a row keep their own bars.
+nonisolated enum FeedQuoteAttribute: AttributedStringKey {
+    typealias Value = Int
+    static let name = "blyg.feedQuote"
+}
+
 nonisolated extension HTMLText {
-    /// The row's text with each link underlined and marked. The color isn't set here: it comes from the theme,
-    /// which isn't known while the rows are built with `Library.timeline`.
-    static func styled(_ text: String, links: [Link]) -> AttributedString? {
-        guard !links.isEmpty else { return nil }
+    /// The row's text with each link underlined and marked, its inline styles set and its quotes marked; nil when
+    /// there's nothing to mark. The link
+    /// color isn't set here: it comes from the theme, which isn't known while the rows are built with `Library.timeline`.
+    static func styled(_ text: String, links: [Link], styles: [StyleSpan] = []) -> AttributedString? {
+        guard !links.isEmpty || !styles.isEmpty else { return nil }
         var result = AttributedString(text)
         let count = result.characters.count
+        // Offsets were measured on this text, but a bad one must cost a style, never a crash.
+        func stretch(_ range: Range<Int>) -> Range<AttributedString.Index>? {
+            guard range.lowerBound >= 0, range.lowerBound < range.upperBound, range.upperBound <= count else { return nil }
+            let start = result.characters.index(result.startIndex, offsetBy: range.lowerBound)
+            return start..<result.characters.index(start, offsetBy: range.count)
+        }
         for link in links {
-            // Offsets were measured on this text, but a bad one must cost a link, never a crash.
-            guard link.range.lowerBound >= 0, link.range.lowerBound < link.range.upperBound, link.range.upperBound <= count else { continue }
-            let start = result.characters.index(result.startIndex, offsetBy: link.range.lowerBound)
-            let end = result.characters.index(start, offsetBy: link.range.count)
-            result[start..<end].underlineStyle = .single
-            result[start..<end][FeedLinkAttribute.self] = true
+            guard let range = stretch(link.range) else { continue }
+            result[range].underlineStyle = .single
+            result[range][FeedLinkAttribute.self] = true
+        }
+        for (number, span) in styles.enumerated() {
+            guard let range = stretch(span.range) else { continue }
+            let intent: InlinePresentationIntent
+            switch span.style {
+            case .italic: intent = .emphasized
+            case .bold: intent = .stronglyEmphasized
+            case .strikethrough: intent = .strikethrough
+            case .code: intent = .code
+            case .quote:
+                result[range][FeedQuoteAttribute.self] = number
+                continue
+            }
+            // Run by run: styles overlap, and each run keeps what it already has.
+            for run in result[range].runs {
+                result[run.range].inlinePresentationIntent = (run.inlinePresentationIntent ?? []).union(intent)
+            }
         }
         return result
     }
 }
 
+/// A stretch of a row's text that is either the author's running words or one quoted passage.
+nonisolated struct FeedBlock {
+    var text: AttributedString
+    var isQuote: Bool
+}
+
 extension AttributedString {
+    /// The text split at its marked quotes, without the line breaks that separated the blocks.
+    nonisolated var feedBlocks: [FeedBlock] {
+        runs[FeedQuoteAttribute.self].compactMap { quote, range in
+            var text = AttributedString(self[range])
+            while text.characters.first?.isNewline == true { text.characters.removeFirst() }
+            while text.characters.last?.isNewline == true { text.characters.removeLast() }
+            return text.characters.isEmpty ? nil : FeedBlock(text: text, isQuote: quote != nil)
+        }
+    }
+
     /// The marked links in `color`.
     func coloringLinks(_ color: Color) -> AttributedString {
         var result = self

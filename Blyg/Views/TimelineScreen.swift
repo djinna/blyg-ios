@@ -263,13 +263,10 @@ struct TimelineRow: View {
                     .foregroundStyle(theme.soft)
             }
             if !entry.excerpt.isEmpty {
-                Group {
-                    if let styled = entry.styledExcerpt { Text(styled.coloringLinks(theme.pencil)) } else { Text(entry.excerpt) }
-                }
+                FeedExcerpt(entry: entry, lineLimit: typeSize.isAccessibilitySize ? 12 : 8)
                     .font(theme.prose())
                     .lineSpacing(theme.proseLineSpacing)
                     .foregroundStyle(theme.ink)
-                    .lineLimit(typeSize.isAccessibilitySize ? 12 : 8)
             }
             if entry.quoteCount > 0 {
                 Label(entry.quoteCount == 1 ? "Quotes a post" : "Quotes \(entry.quoteCount) posts", systemImage: "quote.opening")

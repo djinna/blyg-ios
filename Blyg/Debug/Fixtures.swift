@@ -22,11 +22,12 @@ nonisolated enum Fixtures {
     static let elsewhereOrigin = URL(string: "https://elsewhere.example/blyg/")!
     static let elsewherePost = "7e7e7e7e7e7e7e7e7e7e7e7e7e"
     static let elsewhereThread = "9t9t9t9t9t9t9t9t9t9t9t9t9t"
+    static let stylesOrigin = URL(string: "https://styles.example/")!
     static let plainFeedURL = URL(string: "https://feeds.example/feed.xml")!
     static let repliesOrigin = URL(string: "https://replies.example/")!
     static let reply = "8r8r8r8r8r8r8r8r8r8r8r8r8r"
     static let quoting = "6q6q6q6q6q6q6q6q6q6q6q6q6q"
-    static let hosts: Set<String> = ["sample.example", "elsewhere.example", "replies.example", "blygger.com", "feeds.example"]
+    static let hosts: Set<String> = ["sample.example", "elsewhere.example", "replies.example", "styles.example", "blygger.com", "feeds.example"]
 
     struct Response: Sendable {
         var status: Int
@@ -189,6 +190,59 @@ nonisolated enum Fixtures {
     "changelog":[{"version":1,"at":"2026-11-19T13:00:00Z","note":null}]}
     """
 
+    /// A blyg whose posts carry inline styling and markdown quotes, in the HTML Studio bakes for them: italics over a
+    /// line break, a struck word after a quoted post, a quoted passage with words around it, and nested bold, code
+    /// and italics. Its own blyg, so the other fixtures' feeds stay as they are.
+    static let stylesManifest = """
+    {"blyg":"0.4","title":"Margin Notes","author":{"name":"Mo Margin"},"items":"items/index.json"}
+    """
+
+    /// Id, kind, hour of 2026-11-19 it was posted, and its `content_html` as a JSON string body. Newest first.
+    static let styledPosts: [(id: String, kind: String, hour: Int, html: String)] = [
+        ("1a1a1a1a1a1a1a1a1a1a1a1a1a", "fragment", 18,
+         #"<p>Stormy, so more time inside.<br>\n<em>Cross-posted from the sandbox.</em></p>\n"#),
+        ("2b2b2b2b2b2b2b2b2b2b2b2b2b", "thread", 17,
+         #"<blockquote class=\"blyg-transclusion\" data-blyg-id=\"7e7e7e7e7e7e7e7e7e7e7e7e7e\">\n<p>Someone else's <em>words</em>.</p>\n</blockquote>\n<p>Specs are for <s>insects</s> agents.</p>\n"#),
+        ("3c3c3c3c3c3c3c3c3c3c3c3c3c", "fragment", 16,
+         #"<p>On harnesses:</p>\n<blockquote>\n<p>Get behind a simple open standard, and put the energy into the <em>models</em>.</p>\n</blockquote>\n<p>I agree.</p>\n"#),
+        ("4d4d4d4d4d4d4d4d4d4d4d4d4d", "fragment", 15,
+         #"<p><strong>Ship it</strong> with <code>make release</code>, <del>not</del> and <strong>read <em>every</em> line</strong> first.</p>\n"#),
+        ("7a7a7a7a7a7a7a7a7a7a7a7a7a", "fragment", 17,
+         #"<p>Read <em><a href=\"https://example.org/margins\">the margins essay</a></em> first.</p>\n"#),
+        ("8b8b8b8b8b8b8b8b8b8b8b8b8b", "fragment", 16,
+         #"<blockquote>\n<p>Nothing here but the quoted line.</p>\n</blockquote>\n"#),
+        // Two posts longer than a row shows, the same but for the quote: the rows should end up about as tall.
+        ("5e5e5e5e5e5e5e5e5e5e5e5e5e", "fragment", 14,
+         #"<p>A long quoted one.</p>\n<blockquote>\n<p>\#(longWords)</p>\n</blockquote>\n<p>\#(longWords)</p>\n"#),
+        ("6f6f6f6f6f6f6f6f6f6f6f6f6f", "fragment", 13,
+         #"<p>A long plain one.</p>\n<p>\#(longWords)</p>\n<p>\#(longWords)</p>\n"#),
+        // More one-line blocks than a row holds, so whole blocks are left out and the row needs its own ellipsis.
+        ("9c9c9c9c9c9c9c9c9c9c9c9c9c", "fragment", 12,
+         #"<p>Many short ones.</p>\n\#(shortBlocks)"#),
+    ]
+
+    private static let shortBlocks = String(repeating: #"<blockquote>\n<p>Quoted.</p>\n</blockquote>\n<p>Said.</p>\n"#, count: 10)
+
+    private static let longWords = String(repeating: "A feed you can finish is a feed you can trust. ", count: 6)
+
+    private static var styledResponses: [String: Response] {
+        func at(_ hour: Int) -> String { "2026-11-19T\(hour):00:00Z" }
+        let base = stylesOrigin.absoluteString
+        let entries = styledPosts.map {
+            #"{"id":"\#($0.id)","kind":"\#($0.kind)","created":"\#(at($0.hour))","updated":"\#(at($0.hour))","version":1}"#
+        }
+        var responses = [
+            base + "blyg.json": Response(status: 200, contentType: "application/json", body: stylesManifest),
+            base + "items/index.json": Response(status: 200, contentType: "application/json",
+                                                body: #"{"items":[\#(entries.joined(separator: ","))]}"#),
+        ]
+        for post in styledPosts {
+            let body = #"{"blyg":"0.4","id":"\#(post.id)","kind":"\#(post.kind)","origin":"\#(base)","created":"\#(at(post.hour))","updated":"\#(at(post.hour))","version":1,"content_md":"x","content_html":"\#(post.html)","media":[],"changelog":[]}"#
+            responses[base + "items/\(post.id).json"] = Response(status: 200, contentType: "application/json", body: body)
+        }
+        return responses
+    }
+
     /// blygger.com's directory (`Directory`), in its real shape: the two fixture blygs, and one whose author is null.
     static let directory = """
     {"version":1,"directory":"https://blygger.com/","generated":"2026-11-20T12:00:00.000Z","blygs":[\
@@ -280,7 +334,7 @@ nonisolated enum Fixtures {
             return apiResponses["\(method) \(url.absoluteString)"]
                 ?? Response(status: 404, contentType: "application/json", body: #"{"code":"not-found","message":"not found"}"#)
         }
-        return responses[url.absoluteString] ?? Response(status: 404, contentType: "text/plain", body: "Not Found")
+        return responses[url.absoluteString] ?? styledResponses[url.absoluteString] ?? Response(status: 404, contentType: "text/plain", body: "Not Found")
     }
 }
 

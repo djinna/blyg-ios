@@ -88,8 +88,9 @@ nonisolated struct TimelineEntry: Sendable, Identifiable, Hashable {
     var sortDate: Date
     /// Plain text for the row, worked out once rather than on every redraw.
     var excerpt: String
-    /// `excerpt` with its links underlined and marked, when it has any (not for a plain feed's entries, which stay as they are).
-    /// Kept apart from `excerpt`, which replies quote.
+    /// `excerpt` with its links, inline styles and quoted passages marked, when it has any (only in the main feed,
+    /// and not for a plain feed's entries). Kept apart from `excerpt`, which replies quote. Worked out here, with the
+    /// row, and not as a row is drawn: a large post takes long enough to read to be felt while scrolling.
     var styledExcerpt: AttributedString?
     var imageURL: URL?
     /// How many other posts a thread quotes (baked transclusions, §10). They're kept out of `excerpt`.
@@ -107,14 +108,22 @@ nonisolated struct TimelineEntry: Sendable, Identifiable, Hashable {
 nonisolated extension TimelineEntry {
     /// The row for one post. This is the costly part of building a timeline: the post's HTML is read through
     /// for its text and first picture. So it's done only for posts that will be shown.
-    /// `styled`: also underline the links in the text, which only the main feed shows.
+    /// `styled`: the row also shows the links, inline styles and quotes in the text, which only the main feed does.
     init(blyg: SavedBlyg, document: ItemDocument, sortDate: Date, styled: Bool = false) {
         // Only the author's own words and pictures: quoted posts are someone else's.
         let own = HTMLText.withoutTransclusions(document.contentHTML)
-        let excerpt = String(HTMLText.plainText(from: own.html).prefix(600))
+        let excerpt: String
+        var marked: AttributedString?
+        if styled && !blyg.isFeed {
+            let found = HTMLText.excerpt(from: own.html, length: 600)
+            excerpt = found.text
+            marked = HTMLText.styled(found.text, links: found.links, styles: found.styles)
+        } else {
+            excerpt = String(HTMLText.plainText(from: own.html).prefix(600))
+        }
         self.init(origin: blyg.origin, blygTitle: blyg.title, document: document, sortDate: sortDate,
                   excerpt: excerpt,
-                  styledExcerpt: styled && !blyg.isFeed ? HTMLText.styled(excerpt, links: HTMLText.links(in: own.html, text: excerpt)) : nil,
+                  styledExcerpt: marked,
                   imageURL: HTMLText.firstImageURL(in: own.html, origin: blyg.origin),
                   quoteCount: own.quotes, isFeed: blyg.isFeed)
     }
