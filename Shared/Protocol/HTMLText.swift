@@ -151,10 +151,10 @@ nonisolated enum HTMLText {
     }
 
     /// `decodeEntities` and then `normalize`, done as the text arrives, so it can say where in the result each
-    /// link starts and ends, and stop once it has `limit` scalars and one more. Places are counted in unicode
+    /// link and styled element starts and ends, and stop once it has `limit` scalars and one more. Places are counted in unicode
     /// scalars, because a scalar that joins the letter before it (an accent from `&#769;`) only becomes part of a
-    /// character in the finished text; `links(in:text:)` maps them onto its characters. A place inside an entity
-    /// that hasn't resolved yet is unknown, and costs only its own link.
+    /// character in the finished text; `spans(in:text:)` maps them onto its characters. A place inside an entity
+    /// that hasn't resolved yet is unknown, and costs only the link or style that starts or ends there.
     private final class LinkTracker {
         let limit: Int
         private(set) var text = ""
@@ -202,19 +202,19 @@ nonisolated enum HTMLText {
         }
 
         func open() {
-            if let pending { hold(nil, opens: true, after: pending.count); return }
+            if let pending { hold(nil, closes: 0, opens: 1, after: pending.count); return }
             isOpen = true
             startedAt = place
         }
 
         func close() {
-            if let pending { hold(nil, opens: false, after: pending.count); return }
+            if let pending { hold(nil, closes: 1, opens: 0, after: pending.count); return }
             defer { isOpen = false; startedAt = nil }
             // A link with no visible words is dropped here, so what's kept grows with the excerpt, not the post.
             if isOpen, let from = startedAt, let to = place, to > from { links.append(from..<to) }
         }
 
-        private func hold(_ style: Style?, opens: Bool, after: Int) {
+        private func hold(_ style: Style?, closes: Int, opens: Int, after: Int) {
             // Places only grow, so the entries for this one are the last ones.
             let here = edges.indices.reversed().prefix(while: { edges[$0].after == after })
             var index = edges.count
@@ -224,26 +224,29 @@ nonisolated enum HTMLText {
                 edges.append((after, style, 0, 0))
                 if measuring { peakEdges = max(peakEdges, edges.count) }
             }
-            if opens {
-                edges[index].opens += 1
-            } else if edges[index].opens > 0 {
-                edges[index].opens -= 1 // an element with nothing in it
-                if edges[index].opens == 0, edges[index].closes == 0 { edges.remove(at: index) }
-            } else {
-                edges[index].closes += 1
-            }
+            let empty = min(closes, edges[index].opens) // elements with nothing in them
+            edges[index].opens += opens - empty
+            edges[index].closes += closes - empty
+            if edges[index].opens == 0, edges[index].closes == 0 { edges.remove(at: index) }
         }
 
         func mark(_ style: Style, opens: Bool) {
-            if let pending { hold(style, opens: opens, after: pending.count); return }
-            let open = depth[style, default: 0]
-            if opens {
-                if open == 0 { spanStart[style] = place }
-                depth[style] = open + 1
-            } else if open > 0 {
-                depth[style] = open - 1
-                if open == 1 { endSpan(style) }
+            mark(style, closes: opens ? 0 : 1, opens: opens ? 1 : 0)
+        }
+
+        /// `closes` closing tags and then `opens` opening ones, all at this place in the text.
+        private func mark(_ style: Style, closes: Int, opens: Int) {
+            if let pending { hold(style, closes: closes, opens: opens, after: pending.count); return }
+            var open = depth[style, default: 0]
+            if open > 0, closes > 0 {
+                open = max(open - closes, 0) // a stray close is ignored
+                if open == 0 { endSpan(style) }
             }
+            if opens > 0 {
+                if open == 0 { spanStart[style] = place }
+                open += opens
+            }
+            depth[style] = open
         }
 
         private func endSpan(_ style: Style) {
@@ -284,9 +287,12 @@ nonisolated enum HTMLText {
             let todo = edges
             edges = []
             func place(_ edge: (after: Int, style: Style?, closes: Int, opens: Int)) {
-                for i in 0..<(edge.closes + edge.opens) {
-                    let opens = i >= edge.closes
-                    if let style = edge.style { mark(style, opens: opens) } else if opens { open() } else { close() }
+                if let style = edge.style {
+                    mark(style, closes: edge.closes, opens: edge.opens)
+                } else {
+                    // A link is open or not, so there is at most one of each.
+                    if edge.closes > 0 { close() }
+                    if edge.opens > 0 { open() }
                 }
             }
             if after.last == ";", let replacement = HTMLText.entityReplacement(String(after.dropLast())) {

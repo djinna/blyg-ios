@@ -60,6 +60,9 @@ struct FeedStyleTests {
         }
         #expect(styled("a &<em><b></em></b><s>x</s>") == ["strikethrough: x"])
         #expect(styled("<p>a <b>b &</b><i></i> c</p>") == ["bold: b &"])
+        // Tags held together still end one stretch before they start the next, however deep the first one was.
+        #expect(styled("<p><em><em>a &</em></em><em>b</em> c</p>") == ["italic: a &", "italic: b"])
+        #expect(styled("<p><em><em>a &</em><em>b</em></em> c</p>") == ["italic: a &b"])
     }
 
     @Test func aStyleTheCutRunsThroughIsShortenedAndOnePastItIsDropped() {

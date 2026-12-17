@@ -55,6 +55,16 @@ final class FeedStyleUITests: XCTestCase {
         return found.frame.height
     }
 
+    /// Swipes on until the end of the row with `words` is on screen, and keeps a picture of how it ends.
+    @MainActor
+    private func keepEnd(_ app: XCUIApplication, ofRow words: String, as name: String) {
+        _ = height(app, ofRow: words)
+        let found = row(app, containing: words)
+        for _ in 1...8 where found.frame.maxY > app.frame.maxY { app.swipeUp(velocity: .slow) }
+        XCTAssertLessThanOrEqual(found.frame.maxY, app.frame.maxY, app.debugDescription)
+        keep(app, as: name)
+    }
+
     /// The blocks of a quoted row, and the ellipsis that closes it, share the row's one line limit: a long quoted
     /// post's row is no taller than a long plain one's, whether its last block is cut short or blocks are left out.
     @MainActor
@@ -63,10 +73,12 @@ final class FeedStyleUITests: XCTestCase {
         XCTAssertTrue(row(app, containing: "Cross-posted").waitForExistence(timeout: 30), app.debugDescription)
         let quoted = height(app, ofRow: "A long quoted one")
         keep(app, as: "\(name)-quoted")
+        keepEnd(app, ofRow: "A long quoted one", as: "\(name)-quoted-end")
         let plain = height(app, ofRow: "A long plain one")
         keep(app, as: "\(name)-plain")
         let short = height(app, ofRow: "Many short ones")
         keep(app, as: "\(name)-short-blocks")
+        keepEnd(app, ofRow: "Many short ones", as: "\(name)-short-blocks-end")
         XCTAssertLessThanOrEqual(quoted, plain + 1)
         XCTAssertLessThanOrEqual(short, plain + 1)
     }
@@ -87,6 +99,8 @@ final class FeedStyleUITests: XCTestCase {
             let app = launch(["-appearance", look, "-colorTheme", palette])
             XCTAssertTrue(row(app, containing: "simple open standard").waitForExistence(timeout: 30), app.debugDescription)
             keep(app, as: "styled-feed-\(look)-\(palette)")
+            keepEnd(app, ofRow: "A long quoted one", as: "long-end-\(look)-\(palette)")
+            keepEnd(app, ofRow: "Many short ones", as: "short-blocks-end-\(look)-\(palette)")
             app.terminate()
         }
     }
