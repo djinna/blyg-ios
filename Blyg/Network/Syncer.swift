@@ -50,6 +50,9 @@ nonisolated struct Syncer: Sendable {
         let batch = Array(wanted.prefix(maxDocumentsPerRefresh))
 
         let fetched = try await fetchDocuments(batch, origin: blyg.origin, manifest: manifest)
+        // A library saved before owners were kept folds its bursts from the thread version it holds; record who owns
+        // what before a changed version replaces it, so an edit of the thread can't release the posts it was folded with.
+        if !fetched.isEmpty { blyg.confirmBursts() }
         var saved = false
         for (entry, document) in fetched {
             saved = apply(document, entry: entry, to: &blyg, now: now) || saved
@@ -103,7 +106,8 @@ nonisolated struct Syncer: Sendable {
         case .withdrawn:
             // Roll up to null: drop the content, keep the watermark (§13.4).
             blyg.items[document.id] = SavedItem(id: document.id, kind: kind.rawValue, version: document.version,
-                                                versionSeenAt: seenAt, document: nil)
+                                                versionSeenAt: seenAt, document: nil,
+                                                burstOwner: saved?.burstOwner, burstVersion: saved?.burstVersion)
         case .fragment, .thread:
             // The owner stays with the item: it was confirmed for the version folded, and a later one matches neither
             // that owner nor a fresh claim, so it shows as the update it is (§13.7).

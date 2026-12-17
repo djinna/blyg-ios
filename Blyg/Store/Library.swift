@@ -150,15 +150,21 @@ nonisolated enum Burst {
     /// bake's `data-blyg-version` stands in, so nothing is fetched again. Not the thread itself, each once.
     static func quoted(by document: ItemDocument, in blyg: SavedBlyg) -> [(id: String, part: ItemDocument)] {
         guard document.kind == ItemKind.thread.rawValue, !document.transclusions.isEmpty else { return [] }
+        let shown = QuoteSources.baked(in: document.contentHTML, ownOrigin: blyg.origin)
+        guard !shown.isEmpty else { return [] }
+        // What the thread lists as a whole, own-blyg quote, by id: the versions it names (nil: an entry saved before
+        // versions were kept, which the bake's version stands in for).
+        var listed: [String: Set<Int?>] = [:]
+        for entry in document.transclusions where !entry.isPartial {
+            guard (entry.origin.flatMap { BlygURL.resolve($0, against: blyg.origin) } ?? blyg.origin) == blyg.origin else { continue }
+            listed[entry.id, default: []].insert(entry.version)
+        }
         var seen: Set<String> = []
         var found: [(id: String, part: ItemDocument)] = []
-        for quote in QuoteSources.baked(in: document.contentHTML, ownOrigin: blyg.origin)
+        for quote in shown
         where quote.id != document.id && !quote.partial && !quote.nested && quote.origin == blyg.origin && !seen.contains(quote.id) {
             guard let item = blyg.items[quote.id], item.isShowable, let part = item.document, quote.version == part.version,
-                  document.transclusions.contains(where: { entry in
-                      entry.id == quote.id && !entry.isPartial && (entry.version ?? part.version) == part.version
-                          && (entry.origin.flatMap { BlygURL.resolve($0, against: blyg.origin) } ?? blyg.origin) == blyg.origin
-                  }) else { continue }
+                  let versions = listed[quote.id], versions.contains(part.version) || versions.contains(nil) else { continue }
             seen.insert(quote.id)
             found.append((quote.id, part))
         }

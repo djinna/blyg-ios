@@ -588,6 +588,46 @@ nonisolated enum HTMLText {
         return (out, quotes)
     }
 
+    /// One `<blockquote>` opening or closing tag as the post page reads it.
+    struct BlockquoteTag {
+        var range: Range<String.Index>
+        var closing: Bool
+        /// What follows the tag's name, up to its real end.
+        var attributes: Substring
+    }
+
+    /// The `<blockquote>` tags a page shows as elements, in order: not those inside a comment, a script or style, or
+    /// a literal-text element, and each tag ends at its first `>` outside quotes, as `scan` reckons the text.
+    static func blockquoteTags(in html: String) -> [BlockquoteTag] {
+        var found: [BlockquoteTag] = []
+        var index = html.startIndex
+        while let open = html[index...].firstIndex(of: "<") {
+            let next = html.index(after: open)
+            guard let first = html[next...].first else { break }
+            if html[open...].hasPrefix("<!--") {
+                let from = html.index(open, offsetBy: 4)
+                index = html.range(of: "-->", range: from..<html.endIndex)?.upperBound ?? html.endIndex
+                continue
+            }
+            guard first.isLetter || first == "/" else { index = next; continue }
+            let (end, closed) = quoteAwareEnd(in: html, tagStart: open)
+            guard closed else { break }
+            let tag = html[next..<end]
+            let after = html.index(after: end)
+            let name = exactTagName(tag)
+            let closing = tag.hasPrefix("/")
+            if !closing, skippedTags.contains(name) || literalTextTags.contains(name) {
+                index = literalTextEnd(of: name, in: html, from: after)
+                continue
+            }
+            if name == "blockquote" {
+                found.append(BlockquoteTag(range: open..<after, closing: closing, attributes: tag.drop(while: { $0 == "/" }).dropFirst(name.count)))
+            }
+            index = after
+        }
+        return found
+    }
+
     /// The first `<img src>` as an absolute URL, if any.
     static func firstImageURL(in html: String, origin: URL) -> URL? {
         guard let img = html.range(of: "<img", options: .caseInsensitive),

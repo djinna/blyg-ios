@@ -309,4 +309,75 @@ struct BurstTests {
         let again = try await Syncer(fetcher: fetcher).refresh(first, now: BlygDate.parse("2026-12-17T18:40:00Z")!)
         #expect(again.items[part.id]?.burstOwner == nil)
     }
+
+    // Review: the page shows a blockquote only where it is markup, so one inside a comment or a literal-text element
+    // is no evidence the thread displays the post.
+    @Test func aQuoteThatIsOnlyInsideACommentOrLiteralTextDoesNotFoldThePost() throws {
+        for wrap in [("<!-- ", " -->"), ("<textarea>", "</textarea>"), ("<script>", "</script>"), ("<template>", "</template>")] {
+            var thread = try Self.thread(names: ["a"])
+            let html = try #require(thread.document?.contentHTML)
+            thread.document?.contentHTML = wrap.0 + html + wrap.1 + "<p>The thread.</p>"
+            let feed = Self.library([try Self.fragment("a", created: 10), thread]).timeline(now: Self.now)
+            #expect(Set(feed.map(\.document.id)) == ["thread", "a"], "\(wrap.0)")
+        }
+    }
+
+    @Test func aQuotesAttributeHoldingAnAngleBracketStillCountsAsTheQuote() throws {
+        var thread = try Self.thread(names: ["a"])
+        let html = try #require(thread.document?.contentHTML)
+        thread.document?.contentHTML = html.replacingOccurrences(of: "<blockquote ", with: #"<blockquote title="a > b" "#)
+        let feed = Self.library([try Self.fragment("a", created: 10), thread]).timeline(now: Self.now)
+        #expect(feed.map(\.document.id) == ["thread"])
+    }
+
+    // Review: a TestFlight library saved before owners were kept folds its burst from the thread version it holds;
+    // the refresh that brings a text-only edit of the thread must not lose that.
+    @Test func aLibrarySavedBeforeOwnersWereKeptStaysFoldedAfterTheThreadIsEdited() async throws {
+        let fetcher = FakeFetcher(BurstFixtures.responses.mapValues { FakeFetcher.Answer(status: $0.status, body: $0.body) })
+        let blyg = SavedBlyg(origin: BurstFixtures.origin, manifest: Manifest(blyg: "0.4", title: "Burst Notes"), addedAt: Self.now)
+        var legacy = try await Syncer(fetcher: fetcher).refresh(blyg, now: BlygDate.parse("2026-12-17T18:30:00Z")!)
+        for id in Array(legacy.items.keys) { legacy.items[id]?.burstOwner = nil; legacy.items[id]?.burstVersion = nil }
+        let url = "https://burst.example/items/\(BurstFixtures.thread).json"
+        let original = try #require(BurstFixtures.responses[url])
+        var document = try #require(JSONSerialization.jsonObject(with: Data(original.body.utf8)) as? [String: Any])
+        document["version"] = 2
+        document["updated"] = "2026-12-17T18:50:00Z"
+        fetcher.set(url, .init(body: String(decoding: try JSONSerialization.data(withJSONObject: document), as: UTF8.self)))
+        let indexURL = "https://burst.example/items/index.json"
+        let index = try #require(BurstFixtures.responses[indexURL])
+        fetcher.set(indexURL, .init(body: index.body
+            .replacingOccurrences(of: #""id":"\#(BurstFixtures.thread)","kind":"thread","created":"2026-12-17T18:22:03Z","updated":"2026-12-17T18:22:32Z","version":1"#,
+                                  with: #""id":"\#(BurstFixtures.thread)","kind":"thread","created":"2026-12-17T18:22:03Z","updated":"2026-12-17T18:50:00Z","version":2"#)))
+        let edited = try await Syncer(fetcher: fetcher).refresh(legacy, now: BlygDate.parse("2026-12-17T18:55:00Z")!)
+        #expect(edited.items[BurstFixtures.thread]?.version == 2)
+        let feed = Library(blygs: [edited]).timeline(now: BlygDate.parse(BurstFixtures.now)!)
+        #expect(feed.map(\.document.id) == [BurstFixtures.thread])
+    }
+
+    // Review: a post withdrawn and brought back at a later version is an update, not part of the old burst.
+    @Test func aFoldedPostRestoredAfterWithdrawalStaysVisibleEvenIfTheThreadQuotesItAgain() throws {
+        var library = Self.library(try [Self.fragment("a", created: 10), Self.thread(updated: 6, names: ["a"])])
+        library.blygs[0].confirmBursts()
+        let syncer = Syncer(fetcher: FakeFetcher())
+        let withdrawn = try decode(ItemDocument.self, #"{"id":"a","kind":"withdrawn","version":2,"created":"\#(Self.stamp(10))","updated":"\#(Self.stamp(5))"}"#)
+        syncer.apply(withdrawn, entry: .init(id: "a", kind: "withdrawn", updated: Self.stamp(5), version: 2), to: &library.blygs[0], now: Self.now)
+        #expect(library.blygs[0].items["a"]?.isShowable == false)
+        let restored = try Self.fragment("a", created: 10, updated: 4, version: 3).document!
+        syncer.apply(restored, entry: .init(id: "a", kind: "fragment", updated: Self.stamp(4), version: 3), to: &library.blygs[0], now: Self.now)
+        library.blygs[0].items["thread"] = try Self.thread(updated: 4, names: ["a@3"])
+        library.blygs[0].confirmBursts()
+        #expect(Set(library.timeline(now: Self.now).map(\.document.id)) == ["thread", "a"])
+    }
+
+    // The list and the bake must agree: a baked whole quote that the list gives only as a passage, or at another version, isn't folded.
+    @Test func aBakedQuoteTheListGivesOnlyAsAPassageOrAtAnotherVersionStaysInTheFeed() throws {
+        let part = try Self.fragment("a", created: 10, updated: 6, version: 2)
+        var passage = try Self.thread(names: ["a@2"])
+        passage.document?.transclusions = try Self.thread(names: ["~a@2"]).document!.transclusions
+        var older = try Self.thread(names: ["a@2"])
+        older.document?.transclusions = try Self.thread(names: ["a"]).document!.transclusions
+        for thread in [passage, older] {
+            #expect(Set(Self.library([part, thread]).timeline(now: Self.now).map(\.document.id)) == ["thread", "a"])
+        }
+    }
 }

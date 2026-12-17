@@ -50,8 +50,10 @@ final class BurstUITests: XCTestCase {
     /// Folding hides nothing: the thread's own page still reads all five posts it quotes.
     @MainActor func testTheFoldedPostsAreReadableInsideTheThread() {
         let app = launch(["-openPost", "7t1h6x2y4xeqtsnyqz90cv4de6"])
+        let page = app.descendants(matching: .any).matching(identifier: "postWebView").firstMatch
+        XCTAssertTrue(page.waitForExistence(timeout: 30), "the thread's page opened:\n\(app.debugDescription)")
         for span in Self.spans {
-            let words = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", span)).firstMatch
+            let words = page.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", span)).firstMatch
             XCTAssertTrue(words.waitForExistence(timeout: 30), "\(span) is on the thread's page:\n\(app.debugDescription)")
         }
         keep(app, as: "burst-thread-page")
@@ -60,11 +62,14 @@ final class BurstUITests: XCTestCase {
     /// ...and the blyg's own page still lists every post, the thread and all five folded ones.
     @MainActor func testTheFoldedPostsHaveTheirOwnRowsOnTheBlygPage() {
         let app = launch(["-openBlygPosts"])
+        let rows = app.buttons.matching(identifier: "blygPostRow")
+        XCTAssertTrue(rows.firstMatch.waitForExistence(timeout: 30), "the blyg's posts opened:\n\(app.debugDescription)")
+        XCTAssertEqual(app.buttons.matching(identifier: "timelineRow").count, 0, "this is the blyg's page, not the feed")
         for span in Self.spans {
-            let row = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", span)).firstMatch
+            let row = rows.matching(NSPredicate(format: "label CONTAINS %@", span)).firstMatch
             XCTAssertTrue(row.waitForExistence(timeout: 30), "\(span) has a row on the blyg's page:\n\(app.debugDescription)")
         }
-        XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Burst fixture thread")).firstMatch.exists)
+        XCTAssertTrue(rows.matching(NSPredicate(format: "label CONTAINS %@", "Burst fixture thread")).firstMatch.exists)
         keep(app, as: "burst-blyg-page")
     }
 }

@@ -24,37 +24,37 @@ nonisolated enum QuoteSources {
 
     /// `describe` names a quoted item, given its origin (already scoped: the document's own when absent, §10.3) and id.
     static func annotate(_ html: String, ownOrigin: URL, describe: (URL, String) -> Source) -> String {
-        scan(html, ownOrigin: ownOrigin) { describe($0.origin, $0.id) }
+        scan(html, ownOrigin: ownOrigin, render: true) { describe($0.origin, $0.id) }
     }
 
-    /// Every baked quote in the HTML, in order, nested ones marked as such.
+    /// Every baked quote in the HTML the page shows as a quote, in order, nested ones marked as such. Reads only what
+    /// the quotes say about themselves, so no attribution line is built.
     static func baked(in html: String, ownOrigin: URL) -> [Baked] {
         var found: [Baked] = []
-        _ = scan(html, ownOrigin: ownOrigin) { found.append($0); return Source(title: "") }
+        _ = scan(html, ownOrigin: ownOrigin, render: false) { found.append($0); return Source(title: "") }
         return found
     }
 
-    private static func scan(_ html: String, ownOrigin: URL, describe: (Baked) -> Source) -> String {
-        guard html.range(of: "blyg-transclusion") != nil,
-              let regex = try? NSRegularExpression(pattern: "<blockquote\\b[^>]*>|</blockquote\\s*>", options: [.caseInsensitive])
-        else { return html }
+    /// The one reading of a thread's baked quotes, for `annotate` (which renders each one's source line) and `baked`
+    /// (which only collects them). Blockquotes inside a comment, script or literal-text element aren't there.
+    private static func scan(_ html: String, ownOrigin: URL, render: Bool, visit: (Baked) -> Source) -> String {
+        guard html.range(of: "blyg-transclusion") != nil else { return html }
         struct Layer { var quote: Bool; var id: String?; var origin: URL; var partial: Bool; var version: Int?; var nested: Bool }
-        let text = html as NSString
         var out = ""
-        var copied = 0
+        var copied = html.startIndex
         var stack: [Layer] = []
-        for match in regex.matches(in: html, range: NSRange(location: 0, length: text.length)) {
-            let tag = text.substring(with: match.range)
-            if tag.hasPrefix("</") {
+        for tag in HTMLText.blockquoteTags(in: html) {
+            if tag.closing {
                 guard let layer = stack.popLast() else { continue }
                 guard layer.quote, let id = layer.id, !id.isEmpty else { continue }
-                let end = match.range.location + match.range.length
-                out += text.substring(with: NSRange(location: copied, length: end - copied))
-                copied = end
-                out += line(for: describe(Baked(origin: layer.origin, id: id, version: layer.version, partial: layer.partial, nested: layer.nested)),
-                            partial: layer.partial)
+                let source = visit(Baked(origin: layer.origin, id: id, version: layer.version, partial: layer.partial, nested: layer.nested))
+                if render {
+                    out += html[copied..<tag.range.upperBound]
+                    copied = tag.range.upperBound
+                    out += line(for: source, partial: layer.partial)
+                }
             } else {
-                let attributes = Substring(tag.dropFirst("<blockquote".count))
+                let attributes = tag.attributes
                 let classes = HTMLText.attribute("class", in: attributes)?.split(separator: " ") ?? []
                 let enclosing = stack.last(where: \.quote)?.origin ?? ownOrigin
                 let origin = HTMLText.attribute("data-blyg-origin", in: attributes)
@@ -66,8 +66,8 @@ nonisolated enum QuoteSources {
                                    nested: stack.contains(where: \.quote)))
             }
         }
-        out += text.substring(from: copied)
-        return out
+        guard render else { return html }
+        return out + html[copied...]
     }
 
     /// Every post quoted, nested quotes included, once each, in order: the posts `annotate` names.
