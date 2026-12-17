@@ -278,10 +278,15 @@ nonisolated enum Fixtures {
     /// A pretend Studio owner API for sample.example, answering the calls the composer makes.
     /// Bodies follow the shapes the real API returned on the sandbox blyg (Studio 0.65.0).
     static let fixtureToken = "fixture-token"
+    /// What `GET /capabilities` lists for a token with the read, draft and publish permissions, cut to the operations
+    /// Blyglet calls (each route's required permission in Studio 0.80.0's `routes.ts`).
+    static let postingOperations = #"["createItem","getCapabilities","listContacts","listSubscriptions","preview","publishItem","updateItem","uploadMedia"]"#
+    /// The same for a token with only the read permission (`-readOnlyToken`).
+    static let readOperations = #"["getCapabilities","listContacts","listSubscriptions"]"#
     static let draftId = "6d6d6d6d6d6d6d6d6d6d6d6d6d"
     static let apiResponses: [String: Response] = [
         "GET https://sample.example/api/capabilities": Response(status: 200, contentType: "application/json", body: """
-            {"contractVersion":"5.14.0","endpoints":{"publicBase":"https://sample.example","studio":"https://sample.example/studio","api":"https://sample.example/api"},"operations":["createItem"]}
+            {"contractVersion":"5.14.0","endpoints":{"publicBase":"https://sample.example","studio":"https://sample.example/studio","api":"https://sample.example/api"},"operations":\(postingOperations)}
             """),
         // The Studio follows the second fixture blyg, for the launch retry's UI test.
         "GET https://sample.example/api/subscriptions": Response(status: 200, contentType: "application/json", body: """
@@ -297,13 +302,13 @@ nonisolated enum Fixtures {
         // Two more blygs to post from (`-alsoConnect`): one with a book of its own, and one whose Studio has no
         // contacts route, like those before 0.55.0.
         "GET https://replies.example/api/capabilities": Response(status: 200, contentType: "application/json", body: """
-            {"contractVersion":"7.7.0","endpoints":{"publicBase":"https://replies.example","studio":"https://replies.example/studio","api":"https://replies.example/api"},"operations":["createItem"]}
+            {"contractVersion":"7.7.0","endpoints":{"publicBase":"https://replies.example","studio":"https://replies.example/studio","api":"https://replies.example/api"},"operations":\(postingOperations)}
             """),
         "GET https://replies.example/api/contacts": Response(status: 200, contentType: "application/json", body: """
             {"contacts":[{"id":"c4c4c4c4c4c4c4c4c4c4c4c4c4","handle":"abe","name":"Abe Replies","url":"https://abe.example/","ids":[],"created":"2026-11-19T10:00:00Z","updated":"2026-11-19T10:00:00Z"}]}
             """),
         "GET https://elsewhere.example/blyg/api/capabilities": Response(status: 200, contentType: "application/json", body: """
-            {"contractVersion":"5.14.0","endpoints":{"publicBase":"https://elsewhere.example/blyg","studio":"https://elsewhere.example/blyg/studio","api":"https://elsewhere.example/blyg/api"},"operations":["createItem"]}
+            {"contractVersion":"5.14.0","endpoints":{"publicBase":"https://elsewhere.example/blyg","studio":"https://elsewhere.example/blyg/studio","api":"https://elsewhere.example/blyg/api"},"operations":\(postingOperations)}
             """),
         "POST https://sample.example/api/items": Response(status: 201, contentType: "application/json", body: """
             {"id":"\(draftId)","revision":1,"kind":"fragment","status":"draft","created":"2026-11-20T21:37:10Z","updated":"2026-11-20T21:37:10Z","version":0,"contentMd":"Hello","dirty":true,"stubOf":null,"forkedFrom":null,"forkCite":null,"provenance":[],"responses":"default","highlight":"default"}
@@ -323,6 +328,15 @@ nonisolated enum Fixtures {
         if url.path().contains("/api/") { // a path-mounted blyg's API sits under its mount
             guard authorization == "Bearer \(fixtureToken)" else {
                 return Response(status: 401, contentType: "application/json", body: #"{"code":"unauthorized","message":"unauthorized"}"#)
+            }
+            if let origin = LaunchFlags.value(after: LaunchFlags.readOnlyToken), url.absoluteString.hasPrefix(origin + "api/") {
+                if method != "GET" {
+                    return Response(status: 403, contentType: "application/json", body: #"{"code":"forbidden","message":"forbidden"}"#)
+                }
+                if url.lastPathComponent == "capabilities", let granted = apiResponses["GET \(url.absoluteString)"] {
+                    return Response(status: 200, contentType: granted.contentType,
+                                    body: granted.body.replacingOccurrences(of: postingOperations, with: readOperations))
+                }
             }
             if method == "POST", url.absoluteString == "https://sample.example/api/preview" {
                 // Studio 0.78.1 bakes the width; 0.65.0 prints the braces. `-noPhotoWidth` plays the older one.

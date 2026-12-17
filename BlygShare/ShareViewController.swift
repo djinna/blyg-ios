@@ -46,6 +46,8 @@ final class ShareModel {
     /// being posted to shows the Size control or writes a width.
     var bakesWidth: [URL: Bool] = [:]
     var canSizePhotos: Bool { target.flatMap { bakesWidth[$0] } ?? false }
+    /// Whether each blyg's token can post, as its Studio said. Only a confirmed no shows the warning.
+    var access: [URL: PostingAccess] = [:]
 
     private let context: NSExtensionContext?
     private let tokens = KeychainTokenStore()
@@ -145,13 +147,28 @@ final class ShareModel {
     }
 
     func checkPhotoSizing() async {
-        guard let target, !photos.isEmpty, bakesWidth[target] == nil,
-              let connection = connections.first(where: { $0.origin == target }),
-              let token = tokens.token(for: target) else { return }
-        let client = StudioClient(api: connection.api, token: token, transport: URLSessionTransport())
+        guard let target, !photos.isEmpty, bakesWidth[target] == nil, let client = client(for: target) else { return }
         let answer = await client.bakesPhotoWidth()
         guard !Task.isCancelled else { return }
         bakesWidth[target] = answer
+    }
+
+    func checkAccess() async {
+        guard let target, access[target] == nil, let client = client(for: target) else { return }
+        let answer = await client.postingAccess()
+        guard !Task.isCancelled else { return }
+        access[target] = answer
+    }
+
+    /// Said under Post to when the chosen blyg's token can't post.
+    var accessWarning: String? {
+        guard let target, let connection = connections.first(where: { $0.origin == target }) else { return nil }
+        return access[target]?.warning(blygTitle: connection.title, fix: "To fix it, open it in Blyglet's Your blygs and tap ⓘ.")
+    }
+
+    private func client(for origin: URL) -> StudioClient? {
+        guard let connection = connections.first(where: { $0.origin == origin }), let token = tokens.token(for: origin) else { return nil }
+        return StudioClient(api: connection.api, token: token, transport: URLSessionTransport())
     }
 
     func post() {
@@ -215,6 +232,7 @@ struct ShareView: View {
             .navigationTitle(title)
             .navigationBarTitleDisplayMode(.inline)
             .task(id: SizeProbe(target: model.target, hasPhotos: !model.photos.isEmpty)) { await model.checkPhotoSizing() }
+            .task(id: model.target) { await model.checkAccess() }
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     // With nothing to post, leaving after Follow isn't giving anything up.
@@ -280,7 +298,12 @@ struct ShareView: View {
                     LabeledContent("Post to", value: only.title)
                 }
             } footer: {
-                if let target = model.target { Text(target.absoluteString) }
+                VStack(alignment: .leading, spacing: 6) {
+                    if let target = model.target { Text(target.absoluteString) }
+                    if let warning = model.accessWarning {
+                        Label(warning, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
+                    }
+                }
             }
             Section {
                 TextEditor(text: $model.text)

@@ -25,6 +25,8 @@ struct ComposerView: View {
     /// blyg being posted to shows the Size control or writes a width.
     @State private var bakesWidth: [URL: Bool] = [:]
     private var canSizePhotos: Bool { target.flatMap { bakesWidth[$0] } ?? false }
+    /// Whether each blyg's token can post, as its Studio said. Only a confirmed no shows the warning.
+    @State private var access: [URL: PostingAccess] = [:]
     @State private var step: PostStep?
     @State private var error: String?
     /// The post is out but a stamped copy isn't in Photos: said before the composer closes.
@@ -34,6 +36,8 @@ struct ComposerView: View {
     /// Each posting blyg's address book, as read since the composer opened.
     @State private var contacts: [URL: [StudioContact]] = [:]
     @FocusState private var textFocused: Bool
+    /// The token warning showed at an accessibility size before onAppear's focus took effect, so that focus is undone.
+    @State private var focusLandsAfterWarning = false
     /// The words quoted from the post being answered, if any.
     @State private var passage: String?
     @State private var choosingPassage = false
@@ -83,7 +87,7 @@ struct ComposerView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
                     if let replyTo { replyHeader(replyTo) }
-                    targetRow
+                    targetRow.id("targetRow")
                     if let replyTo, !passageText.isEmpty { quoteControls(replyTo) }
                     if let replyTo, let passage, !wordsAbove { quoteCard(passage, from: replyTo) }
                     TextEditor(text: $text, selection: $selection)
@@ -174,14 +178,24 @@ struct ComposerView: View {
             .onChange(of: mention != nil) { _, shown in
                 if shown, dynamicTypeSize.isAccessibilitySize { scroller.scrollTo("editor", anchor: .top) }
             }
+            // There too, iOS keeps the focused editor above the keyboard, which pushes the warning's opening words off
+            // the top and wins over scrolling back. So before anything is typed, the keyboard waits for a tap on the text.
+            .onChange(of: tokenWarning != nil) { _, shown in
+                guard shown, dynamicTypeSize.isAccessibilitySize, text.isEmpty else { return }
+                focusLandsAfterWarning = !textFocused // onAppear's focus is applied later than it's asked for
+                textFocused = false
+                scroller.scrollTo("targetRow", anchor: .top)
+            }
+            .onChange(of: textFocused) { _, focused in
+                guard focused, focusLandsAfterWarning else { return }
+                focusLandsAfterWarning = false
+                textFocused = false
+                scroller.scrollTo("targetRow", anchor: .top)
+            }
             #if DEBUG
+            // At once, not after a wait: a later scroll can move the screen between a UI test finding a button and tapping it.
             .task(id: photos.count) {
-                if photos.count > 0, LaunchFlags.has(LaunchFlags.seedPhotos) {
-                    try? await Task.sleep(for: .seconds(1.5)) // after onAppear's own focus
-                    textFocused = false
-                    try? await Task.sleep(for: .seconds(0.8))
-                    scroller.scrollTo("photos", anchor: .top)
-                }
+                if photos.count > 0, LaunchFlags.has(LaunchFlags.seedPhotos) { scroller.scrollTo("photos", anchor: .top) }
             }
             #endif
             }
@@ -226,14 +240,16 @@ struct ComposerView: View {
                     target = PostTarget.choose(replyingTo: replyTo?.origin, connected: blygs.map(\.origin),
                                                lastUsed: PostTarget.lastUsed)
                 }
-                textFocused = true
                 #if DEBUG
+                textFocused = !LaunchFlags.has(LaunchFlags.seedPhotos)
                 if LaunchFlags.has(LaunchFlags.forgetStamp) { PhotoStamp.forget() }
                 if photos.isEmpty, let count = LaunchFlags.value(after: LaunchFlags.seedPhotos).flatMap(Int.init) { photos = Self.seededPhotos(count) }
                 if photos.isEmpty, LaunchFlags.has(LaunchFlags.seedTakenPhoto) {
                     let (image, metadata) = SeededPhoto.taken()
                     take(image, metadata: metadata)
                 }
+                #else
+                textFocused = true
                 #endif
             }
             .fullScreenCover(isPresented: $showingCamera) {
@@ -245,6 +261,12 @@ struct ComposerView: View {
                 let answer = await model.bakesPhotoWidth(postingFrom: target)
                 guard !Task.isCancelled else { return }
                 bakesWidth[target] = answer
+            }
+            .task(id: target) {
+                guard let target, access[target] == nil else { return }
+                let answer = await model.postingAccess(postingFrom: target)
+                guard !Task.isCancelled else { return }
+                access[target] = answer
             }
             .task(id: target) {
                 guard let target else { return }
@@ -486,9 +508,21 @@ struct ComposerView: View {
                 Text("Publishes on \(target.host() ?? target.absoluteString), publicly.")
                     .font(theme.apparatus).foregroundStyle(theme.soft)
             }
+            if let tokenWarning {
+                Label(tokenWarning, systemImage: "exclamationmark.triangle")
+                    .font(theme.apparatus).foregroundStyle(.orange)
+                    .padding(.top, 6)
+                    .accessibilityIdentifier("tokenWarning")
+            }
         }
         .padding(.top, 12)
         .padding(.bottom, 8)
+    }
+
+    /// Said under the blyg being posted to when its token can't post.
+    private var tokenWarning: String? {
+        guard let target, let title = targetTitle else { return nil }
+        return access[target]?.warning(blygTitle: title, fix: "To fix it, open it in Your blygs and tap ⓘ.")
     }
 
     /// A Studio-style section: a hairline, a small label in the editorial blue, then the fields.

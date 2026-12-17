@@ -31,7 +31,8 @@ nonisolated enum LaunchFlags {
     static let openReply = "-openReply"
     /// `-quotePassage <words>`, with -openReply: the reply quotes these words from the post.
     static let quotePassage = "-quotePassage"
-    /// `-seedPhotos <n>` (DEBUG), with the composer open: it starts with n generated photos, since simctl can't use the picker.
+    /// `-seedPhotos <n>` (DEBUG), with the composer open: it starts with n generated photos, since simctl can't use the picker,
+    /// scrolled to them with the keyboard down.
     static let seedPhotos = "-seedPhotos"
     /// `-datedPhotos`, with -seedPhotos: the first two photos carry a date and a public spot's location,
     /// and any others nothing.
@@ -53,6 +54,9 @@ nonisolated enum LaunchFlags {
     static let stubPhotoCopy = "-stubPhotoCopy"
     /// `-noPhotoWidth` (DEBUG, with `-useFixtures`): the fixture Studio prints `{width=N%}` as text, like 0.65.0.
     static let noPhotoWidth = "-noPhotoWidth"
+    /// `-readOnlyToken <origin>` (DEBUG, with `-useFixtures`): the fixture Studio at this origin answers as for a token
+    /// with only the read permission. Its capabilities list no drafting or publishing, and every write answers 403.
+    static let readOnlyToken = "-readOnlyToken"
     /// Open the composer at launch.
     static let openComposer = "-openComposer"
     /// Open the seeded blyg's list of all its posts at launch.
