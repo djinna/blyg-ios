@@ -1,4 +1,5 @@
 import AVFoundation
+import CoreLocation
 import PhotosUI
 import SwiftUI
 
@@ -20,14 +21,14 @@ struct ComposerView: View {
     @State private var importing = false
     @State private var photos: [PickedPhoto] = []
     @State private var showingCamera = false
-    /// Why a taken photo has no copy in Photos, by photo. It never holds up the post.
-    @State private var copyNotes: [PickedPhoto.ID: String] = [:]
     /// What each blyg's Studio said when asked whether it bakes photo widths, by blyg. Only a confirmed answer for the
     /// blyg being posted to shows the Size control or writes a width.
     @State private var bakesWidth: [URL: Bool] = [:]
     private var canSizePhotos: Bool { target.flatMap { bakesWidth[$0] } ?? false }
     @State private var step: PostStep?
     @State private var error: String?
+    /// The post is out but a stamped copy isn't in Photos: said before the composer closes.
+    @State private var copyNote: String?
     /// Where the cursor is in the post text, to find the `@` word being typed.
     @State private var selection: TextSelection?
     /// Each posting blyg's address book, as read since the composer opened.
@@ -203,7 +204,7 @@ struct ComposerView: View {
                             Text(label(for: step)).font(.footnote)
                         }
                     } else {
-                        let canPost = !(importing || draft.isEmpty || linkIsInvalid || target == nil || (passage != nil && quoteSubscription == nil))
+                        let canPost = !(importing || photos.contains(where: \.blocksPosting) || draft.isEmpty || linkIsInvalid || target == nil || (passage != nil && quoteSubscription == nil))
                         // Text on blue only when enabled; disabled, the system's own gray reads properly.
                         Button(action: post) { Text("Post").foregroundStyle(canPost ? AnyShapeStyle(theme.onPencil) : AnyShapeStyle(.secondary)) }
                             .buttonStyle(.borderedProminent)
@@ -214,6 +215,12 @@ struct ComposerView: View {
                 }
             }
             .interactiveDismissDisabled(step != nil || !draft.isEmpty || passage != nil)
+            .alert("Posted", isPresented: Binding(get: { copyNote != nil }, set: { if !$0 { copyNote = nil } })) {
+                Button("OK") { dismiss() }
+            } message: {
+                Text(copyNote ?? "")
+            }
+            .onDisappear { for index in photos.indices { photos[index].withdrawLookup() } }
             .onAppear {
                 if target == nil {
                     target = PostTarget.choose(replyingTo: replyTo?.origin, connected: blygs.map(\.origin),
@@ -221,7 +228,12 @@ struct ComposerView: View {
                 }
                 textFocused = true
                 #if DEBUG
+                if LaunchFlags.has(LaunchFlags.forgetStamp) { PhotoStamp.forget() }
                 if photos.isEmpty, let count = LaunchFlags.value(after: LaunchFlags.seedPhotos).flatMap(Int.init) { photos = Self.seededPhotos(count) }
+                if photos.isEmpty, LaunchFlags.has(LaunchFlags.seedTakenPhoto) {
+                    let (image, metadata) = SeededPhoto.taken()
+                    take(image, metadata: metadata)
+                }
                 #endif
             }
             .fullScreenCover(isPresented: $showingCamera) {
@@ -305,25 +317,23 @@ struct ComposerView: View {
         }
     }
 
-    /// A taken photo joins the picked ones, and the full file is saved to Photos at once, posted or not.
+    /// A taken photo joins the picked ones, and its file goes to Photos as taken straight away, posted or not,
+    /// so cancelling the post doesn't lose it. A stamped copy follows at Post.
     private func take(_ image: UIImage, metadata: [String: Any]) {
         guard photos.count < PostLimits.maxPhotos else { return }
         importing = true // Add and Post wait, as for picked photos
         nonisolated(unsafe) let metadata = metadata // the camera's own values, which nothing changes once handed over
         Task {
             defer { importing = false }
-            guard let shot = await CameraPhoto.prepare(image, metadata: metadata),
-                  let photo = try? PickedPhoto(upload: shot.upload) else {
+            guard let file = await CameraPhoto.prepare(image, metadata: metadata),
+                  let photo = try? await PickedPhoto.made(fromTakenFile: file, stamp: .remembered) else {
                 error = "Couldn't use that photo."
                 return
             }
             photos.append(photo)
             Task { // apart from the import, so Post doesn't wait on the Photos permission
-                switch await PhotoCopy.save(shot.file) {
-                case .saved: break
-                case .refused: copyNotes[photo.id] = "Not saved to Photos, but still in this post. To keep copies, allow Blyglet to add photos in Settings."
-                case .failed: copyNotes[photo.id] = "Couldn't save a copy to Photos. The photo is still in this post."
-                }
+                let saved = await PhotoLibrary.add(file, takenAt: photo.metadata.date, location: nil)
+                updatePhoto(photo.id) { $0.taken?.originalSaved = saved }
             }
         }
     }
@@ -515,7 +525,9 @@ struct ComposerView: View {
                 UIColor(hue: CGFloat(index) / 5 + 0.05, saturation: 0.55, brightness: 0.85, alpha: 1).setFill()
                 context.fill(CGRect(origin: .zero, size: size))
             }
-            return image.jpegData(compressionQuality: 0.8).flatMap { try? PickedPhoto(data: $0, alt: "Sample photo \(index + 1)") }
+            let data = LaunchFlags.has(LaunchFlags.datedPhotos) ? SeededPhoto.dated(image, index: index)
+                : image.jpegData(compressionQuality: 0.8)
+            return data.flatMap { try? PickedPhoto(data: $0, alt: "Sample photo \(index + 1)", stamp: .remembered) }
         }
     }
     #endif
@@ -524,7 +536,7 @@ struct ComposerView: View {
     /// which measure them, expose one to accessibility.
     private var measuresPreviews: Bool {
         #if DEBUG
-        LaunchFlags.has(LaunchFlags.seedPhotos)
+        LaunchFlags.has(LaunchFlags.seedPhotos) || LaunchFlags.has(LaunchFlags.seedTakenPhoto)
         #else
         false
         #endif
@@ -534,7 +546,7 @@ struct ComposerView: View {
     @ViewBuilder private func photoRow(_ photo: Binding<PickedPhoto>) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             photo.wrappedValue.preview.resizable().scaledToFit()
-                .photoPreviewSize(canSizePhotos ? photo.wrappedValue.upload.size : .full, maxHeight: 220)
+                .photoPreviewSize(canSizePhotos ? photo.wrappedValue.size : .full, maxHeight: 220)
                 .clipShape(.rect(cornerRadius: 2))
                 .accessibilityHidden(!measuresPreviews)
                 .accessibilityIdentifier("photoPreview")
@@ -542,21 +554,89 @@ struct ComposerView: View {
                 // The fixture UI tests read each preview's frame, and wait for the size check's answer before asserting.
                 .accessibilityValue(target.flatMap { bakesWidth[$0] } == nil ? "checking" : "checked")
                 #endif
-            TextField("Describe the photo for people who can't see it", text: photo.upload.alt, axis: .vertical)
+            if let note = savedNote(photo.wrappedValue) {
+                Text(note.words)
+                    .font(theme.apparatus).foregroundStyle(theme.soft)
+                    .accessibilityIdentifier(note.id)
+            }
+            TextField("Describe the photo for people who can't see it", text: photo.alt, axis: .vertical)
                 .font(theme.prose().italic())
                 .frame(minHeight: 44)
-            if canSizePhotos { PhotoSizePicker(size: photo.upload.size).frame(minHeight: 44) }
-            let id = photo.wrappedValue.id // read before the list changes, not from the row's binding while it does
-            if let note = copyNotes[id] {
-                Text(note).font(theme.apparatus).foregroundStyle(theme.soft)
-                    .accessibilityIdentifier("photoCopyNote")
+            if let sentence = photo.wrappedValue.stampSentence {
+                Text("The description ends: \(sentence)")
+                    .font(theme.apparatus).foregroundStyle(theme.soft)
+                    .accessibilityIdentifier("stampSentence")
             }
-            Button("Remove photo", role: .destructive) { photos.removeAll { $0.id == id } }
+            if canSizePhotos { PhotoSizePicker(size: photo.size).frame(minHeight: 44) }
+            StampControls(photo: photo.wrappedValue, editor: stampEditor, soft: theme.soft)
+            let id = photo.wrappedValue.id // read before the list changes, not from the row's binding while it does
+            Button("Remove photo", role: .destructive) {
+                photos.first { $0.id == id }?.lookup?.cancel()
+                photos.removeAll { $0.id == id }
+            }
                 .font(theme.apparatus)
                 .frame(minHeight: 44)
         }
         .padding(.bottom, 8)
         .accessibilityElement(children: .contain)
+    }
+
+    private var stampEditor: StampEditor {
+        var editor = StampEditor(update: updatePhoto)
+        editor.findPlace = { photo in
+            var photo = photo
+            var location: CLLocation?
+            if photo.taken != nil {
+                do { location = try await CurrentLocation.once() }
+                catch CurrentLocation.Failure.refused { return (.failed("Location access is off. Allow it in Settings."), nil) }
+                catch { return (.failed("Couldn't get your location"), nil) }
+            } else if let coordinate = photo.metadata.coordinate {
+                location = CLLocation(latitude: coordinate.latitude, longitude: coordinate.longitude)
+            }
+            guard let location else { return (.failed(PlaceLookup.noName), nil) }
+            #if DEBUG
+            // UI tests answer for themselves; `-realPlaces` asks Apple even with fixtures.
+            if LaunchFlags.has(LaunchFlags.useFixtures), !LaunchFlags.has(LaunchFlags.realPlaces) {
+                return (.found("Santa Monica, CA"), location)
+            }
+            #endif
+            guard let name = await PlaceLookup.name(for: location) else { return (.failed(PlaceLookup.noName), nil) }
+            return (.found(name), location)
+        }
+        return editor
+    }
+
+    private func updatePhoto(_ id: UUID, _ change: (inout PickedPhoto) -> Void) {
+        guard let index = photos.firstIndex(where: { $0.id == id }) else { return }
+        change(&photos[index])
+    }
+
+    /// What to say under a taken photo, and the identifier the note is found by. A refusal or failed write is a warning;
+    /// a saved original is a confirmation, which also says when a stamped copy is still to come.
+    private func savedNote(_ photo: PickedPhoto) -> (id: String, words: String)? {
+        switch photo.taken?.originalSaved {
+        case nil: nil
+        case .refused?: ("photoCopyNote", PhotoLibrary.originalRefusedNote)
+        case .failed?: ("photoCopyNote", PhotoLibrary.originalFailedNote)
+        case .saved?: ("photoSavedNote", photo.stamp.isOn ? "Saved to Photos. The stamped copy goes beside it when you post." : "Saved to Photos.")
+        }
+    }
+
+    /// Saved once the post is out, so a send that failed and is tried again saves one copy.
+    /// What to say when a copy didn't reach Photos.
+    private static func saveStampedCopies(_ photos: [PickedPhoto]) async -> String? {
+        var note: String?
+        for photo in photos {
+            guard let taken = photo.taken, photo.stamp.isOn else { continue }
+            switch await PhotoLibrary.addStampedCopy(of: taken.original, lines: photo.stampLines, corner: photo.stamp.corner,
+                                                     takenAt: photo.metadata.date,
+                                                     location: photo.placeName == nil ? nil : taken.location) {
+            case .saved: break
+            case .refused: note = PhotoLibrary.refusedNote
+            case .failed: note = PhotoLibrary.copyFailedNote
+            }
+        }
+        return note
     }
 
     /// Reads the picks in the order picked, adds them after the photos already here, and clears the picker.
@@ -571,7 +651,7 @@ struct ComposerView: View {
             for item in items {
                 do {
                     guard let data = try await item.loadTransferable(type: Data.self) else { throw PhotoPrep.Failure.unreadable }
-                    added.append(try PickedPhoto(data: data))
+                    added.append(try PickedPhoto(data: data, stamp: .remembered))
                 } catch {
                     failed = true
                 }
@@ -593,12 +673,15 @@ struct ComposerView: View {
     }
 
     private func post() {
+        // A tap already queued can arrive after the button was disabled.
+        guard !photos.contains(where: \.blocksPosting) else { return }
         guard let target, let poster = model.poster(for: target) else {
             error = "This phone isn't connected to that blyg any more. Connect it again in Your blygs."
             return
         }
         let title = model.blyg(target)?.title ?? "the blyg"
         let draft = draft
+        let sent = photos
         let quote = passage.flatMap { words in quoteSubscription.map { ReplyQuote(subscriptionId: $0, passage: words, wordsAbove: wordsAbove) } }
         error = nil
         step = .creating
@@ -607,9 +690,15 @@ struct ComposerView: View {
                 _ = try await poster.post(draft, replyTo: replyTo, quote: quote) { newStep in
                     await MainActor.run { step = newStep }
                 }
-                step = nil
+                let note = await Self.saveStampedCopies(sent)
                 PostTarget.lastUsed = target
-                dismiss()
+                // While the note is up, `step` stays set so Post can't send the same post twice.
+                if let note {
+                    copyNote = note
+                } else {
+                    step = nil
+                    dismiss()
+                }
                 await model.refresh(target)
             } catch {
                 step = nil

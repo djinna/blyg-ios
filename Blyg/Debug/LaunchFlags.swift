@@ -33,6 +33,15 @@ nonisolated enum LaunchFlags {
     static let quotePassage = "-quotePassage"
     /// `-seedPhotos <n>` (DEBUG), with the composer open: it starts with n generated photos, since simctl can't use the picker.
     static let seedPhotos = "-seedPhotos"
+    /// `-datedPhotos`, with -seedPhotos: the first two photos carry a date and a public spot's location,
+    /// and any others nothing.
+    static let datedPhotos = "-datedPhotos"
+    /// `-seedTakenPhoto` (DEBUG), with the composer open: one generated photo as if from the camera.
+    static let seedTakenPhoto = "-seedTakenPhoto"
+    /// `-forgetStamp`: the composer starts with no remembered stamp corner or switch.
+    static let forgetStamp = "-forgetStamp"
+    /// `-realPlaces`, with -useFixtures: look place names up with Apple instead of answering with a sample one.
+    static let realPlaces = "-realPlaces"
     /// `-stubCamera` (DEBUG), with the composer open: Take photo shows and hands over a generated shot, since a UI
     /// test can't use the system camera. The copy to Photos is the real one unless `-stubPhotoCopy` answers for it.
     static let stubCamera = "-stubCamera"

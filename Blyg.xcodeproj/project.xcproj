@@ -14,7 +14,7 @@
     { "kind": "folder", "path": "Blyg", "target-membership": [ "Blyg" ] },
     { "kind": "folder", "path": "BlygTests", "target-membership": [ "BlygTests" ] },
     { "kind": "folder", "path": "BlygUITests", "target-membership": [ "BlygUITests" ] },
-    { "kind": "folder", "path": "Shared", "target-membership": [ "Blyg", "BlygShare", "BlygWatch" ], "membership-exceptions": [ { "target": "BlygWatch", "exclusions": [ "Follow/Follow.swift", "Network/Fetcher.swift", "Network/Resolver.swift", "Posting/PhotoPrep.swift", "Posting/PickedPhoto.swift", "Protocol/BlygURL.swift", "Protocol/FeedParser.swift", "Protocol/HTMLText.swift", "Protocol/Manifest.swift" ] } ] },
+    { "kind": "folder", "path": "Shared", "target-membership": [ "Blyg", "BlygShare", "BlygWatch" ], "membership-exceptions": [ { "target": "BlygWatch", "exclusions": [ "Follow/Follow.swift", "Network/Fetcher.swift", "Network/Resolver.swift", "Posting/PhotoPrep.swift", "Posting/PickedPhoto.swift", "Posting/PhotoMetadata.swift", "Posting/PhotoStamp.swift", "Posting/PlaceLookup.swift", "Posting/StampControls.swift", "Protocol/BlygURL.swift", "Protocol/FeedParser.swift", "Protocol/HTMLText.swift", "Protocol/Manifest.swift" ] } ] },
     { "kind": "folder", "path": "BlygWatch", "target-membership": [ "BlygWatch" ], "membership-exceptions": [ { "target": "BlygWatch", "exclusions": [ "PrivacyInfo.xcprivacy" ] } ] },
     { "kind": "folder", "path": "BlygWatchWidget", "target-membership": [ "BlygWatchWidget" ], "membership-exceptions": [ { "target": "BlygWatchWidget", "exclusions": [ "Info.plist" ] } ] },
     {
@@ -83,7 +83,8 @@
         "INFOPLIST_KEY_CFBundleDisplayName": "Blyglet",
         "INFOPLIST_KEY_ITSAppUsesNonExemptEncryption": "NO",
         "INFOPLIST_KEY_NSCameraUsageDescription": "Blyglet uses the camera to take a photo for your post.",
-        "INFOPLIST_KEY_NSPhotoLibraryAddUsageDescription": "Blyglet saves a copy of each photo you take with it to your photo library.",
+        "INFOPLIST_KEY_NSLocationWhenInUseUsageDescription": "Stamp a photo you take here with where you are, when you turn on Place.",
+        "INFOPLIST_KEY_NSPhotoLibraryAddUsageDescription": "Save photos you take here, and their stamped copies, to your library.",
         "INFOPLIST_KEY_UIApplicationSceneManifest_Generation": "YES",
         "INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents": "YES",
         "INFOPLIST_KEY_UILaunchScreen_Generation": "YES",

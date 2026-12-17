@@ -3,8 +3,8 @@ import Testing
 import UIKit
 @testable import Blyg
 
-/// A photo taken in Blyglet keeps its date and carries no place (the approved camera plan; the photo stamp
-/// will read the date from this file).
+/// A photo taken in Blyglet keeps its date and carries no place (the approved camera plan); the photo stamp
+/// reads the date from this file.
 @MainActor
 struct CameraPhotoTests {
     /// The camera held upright: the sensor's landscape pixels, turned by the image's orientation.
@@ -34,13 +34,13 @@ struct CameraPhotoTests {
             "{TIFF}": ["DateTime": "2026:12:01 10:30:00", "Make": "Apple"],
             "{GPS}": ["Latitude": 51.5, "LatitudeRef": "N", "Longitude": 0.1, "LongitudeRef": "W"],
         ]
-        let taken = try #require(await CameraPhoto.prepare(shot(), metadata: metadata))
-        let kept = try properties(taken.file)
+        let file = try #require(await CameraPhoto.prepare(shot(), metadata: metadata))
+        let kept = try properties(file)
         #expect(dateTaken(kept) == "2026:12:01 10:30:00")
         #expect(kept["{GPS}"] == nil)
-        #expect(UIImage(data: taken.file)?.size == CGSize(width: 300, height: 400), "upright, at full size")
+        #expect(UIImage(data: file)?.size == CGSize(width: 300, height: 400), "upright, at full size")
 
-        let upload = taken.upload
+        let upload = try PickedPhoto(takenFile: file).upload
         #expect(UIImage(data: upload.data)?.size == CGSize(width: 300, height: 400))
         #expect(try properties(upload.data)["{GPS}"] == nil)
     }

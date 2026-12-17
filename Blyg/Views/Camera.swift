@@ -1,5 +1,4 @@
 import ImageIO
-import Photos
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -38,12 +37,10 @@ struct CameraPicker: UIViewControllerRepresentable {
 
 /// A camera shot as a photo file, so it goes where a picked one does.
 nonisolated enum CameraPhoto {
-    /// The file to keep and the upload made from it. Off the main thread: a full-size shot is slow to encode and resize,
-    /// and the camera can't close while the main thread does it.
-    @concurrent static func prepare(_ image: UIImage, metadata: [String: Any]) async -> (file: Data, upload: MediaUpload)? {
-        guard let file = data(from: image, metadata: metadata),
-              let upload = try? PhotoPrep.upload(from: file, alt: "") else { return nil }
-        return (file, upload)
+    /// The shot's file, which is what Photos keeps and what the post's picture is made from. Off the main thread: a
+    /// full-size shot is slow to encode, and the camera can't close while the main thread does it.
+    @concurrent static func prepare(_ image: UIImage, metadata: [String: Any]) async -> Data? {
+        data(from: image, metadata: metadata)
     }
 
     /// A full-size JPEG that keeps what the camera recorded, the date taken above all, and carries no location.
@@ -54,7 +51,12 @@ nonisolated enum CameraPhoto {
         properties[kCGImagePropertyGPSDictionary as String] = nil
 
         var exif = properties[kCGImagePropertyExifDictionary as String] as? [String: Any] ?? [:]
-        if exif[kCGImagePropertyExifDateTimeOriginal as String] == nil {
+        let tiff = properties[kCGImagePropertyTIFFDictionary as String] as? [String: Any]
+        // The moment of capture stands in only when the camera recorded no date at all, so a recorded
+        // digitized or TIFF date still wins, in the order PhotoMetadata reads them.
+        if exif[kCGImagePropertyExifDateTimeOriginal as String] == nil,
+           exif[kCGImagePropertyExifDateTimeDigitized as String] == nil,
+           tiff?[kCGImagePropertyTIFFDateTime as String] == nil {
             let format = DateFormatter()
             format.locale = Locale(identifier: "en_US_POSIX")
             format.dateFormat = "yyyy:MM:dd HH:mm:ss" // EXIF's own form, in local time
@@ -88,28 +90,6 @@ nonisolated enum CameraPhoto {
         case .leftMirrored: .leftMirrored
         case .rightMirrored: .rightMirrored
         @unknown default: .up
-        }
-    }
-}
-
-/// The copy of a taken photo kept in Photos. Nonisolated because Photos runs its change block off the main thread.
-nonisolated enum PhotoCopy {
-    enum Outcome: String { case saved, refused, failed }
-
-    /// Asks only to add, never to read the library.
-    static func save(_ data: Data) async -> Outcome {
-        #if DEBUG
-        if let stubbed = LaunchFlags.value(after: LaunchFlags.stubPhotoCopy).flatMap(Outcome.init) { return stubbed }
-        #endif
-        let status = await PHPhotoLibrary.requestAuthorization(for: .addOnly)
-        guard status == .authorized || status == .limited else { return .refused }
-        do {
-            try await PHPhotoLibrary.shared().performChanges {
-                PHAssetCreationRequest.forAsset().addResource(with: .photo, data: data, options: nil)
-            }
-            return .saved
-        } catch {
-            return .failed
         }
     }
 }

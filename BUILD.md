@@ -5,10 +5,17 @@
 ## Versions
 
 ### Unreleased: take a photo from the composer
-- **Take photo** sits beside Add photos, and is hidden where there's no camera. A shot joins the picked photos (description, Size, Remove, four at most). A full-size copy is saved to Photos as soon as it's kept, with add-only access; a refused or failed save says so under the photos and never holds up the post.
+- **Take photo** (before the date stamp, below, joined it) sits beside Add photos, and is hidden where there's no camera. A shot joins the picked photos (description, Size, Remove, four at most). A full-size copy is saved to Photos as soon as it's kept, with add-only access; a refused or failed save says so under the photos and never holds up the post.
 - The share sheet is unchanged. A shot carries its date and no place.
 - Checked on an iOS 27.2 simulator with a generated shot in the camera's place (`-stubCamera`); the real save to Photos is `LivePhotosUITests`, run with `TEST_RUNNER_BLYG_LIVE_PHOTOS=1`. The real camera has not been tried on a phone.
 - The test that Take photo is hidden without a camera launches with `-noCamera` (DEBUG), so it no longer depends on the simulator having none: the same iOS 27.2 simulator reported a camera on one Mac and none on another (lesson below).
+
+### Unreleased: date stamp on photos (2026-12-16)
+- Under Size, each photo in the composer and the share sheet has **Date stamp**, whose subtitle is the line it draws; when on, **Corner** (four corners) and **Place**. A tester asked for it.
+- One or two white lines, date and time then the place, at 4.5% of the short side with a soft shadow, inset 5% of the width and height. Medium and Small shrink it with the photo; at Small it is hard to read.
+- A photo that doesn't record when it was taken can't be stamped. The corner and switch are remembered, Place starts off, and the description ends with the stamp's words.
+- A photo taken with Take photo is stamped like any other: the date comes from the shot's file, and a stamped full-size copy joins the original in Photos when the post goes out. The original is saved once, at the shot, by `PhotoLibrary.add`; its refused and failed notes keep Take photo's words, and a successful save says "Saved to Photos." (with the stamp on, that the stamped copy follows).
+- Verified on simulators only. To check on a phone: that the picker keeps date and location, sharing from Photos with Location on and off, and the two copies.
 
 ### Uploaded in build 15: Apple Watch app (2026-12-09)
 - **Post from your wrist:** New post (speak, scribble or type), check the words and blyg, Post. Text only, no reading. A complication opens New post, and "Post to Blyglet" works in Siri, Shortcuts and the Action button.
@@ -143,6 +150,15 @@
 
 ## Decisions
 
+- **The date stamp (2026-12-16).** Jenna approved the plan, which had a playable preview.
+  - Per photo, not per post. The corner and switch are remembered in each target's own defaults; Place never is, so no place shows unasked. First corner bottom right.
+  - One Core Graphics function draws the preview and the upload, on the resized photo before the one JPEG encode. The photo's date and location are read first, because `PhotoPrep` drops them.
+  - 5% margins are TV's graphics-safe area (EBU R 95, SMPTE ST 2046-1); Apple publishes none for photos.
+  - One date format ("Dec 6, 2026" in the phone's language) and the phone's 12- or 24-hour clock.
+  - No date, no stamp: the time of sharing is never used.
+  - Place comes from Apple's geocoder only when Place is turned on. A taken photo has no GPS, so Blyglet then asks for When In Use location.
+  - Only taken photos get a stamped copy in Photos; picked ones are already there.
+  - The feed still shows a photo's top 180 points, which hides a bottom-corner stamp; the stamp shows when the post opens. Weather is left out.
 - **Follow from the share sheet is a note in the Keychain (2026-12-16).** The extension can't open the app or write its library, and there's no App Group (below). So Follow saves `{address, title}` in the access group the tokens use, and the app follows it at launch or on coming to the foreground, through `add`, as Add a blyg does.
   - **One Keychain item per request, one for the followed list,** so the extension adding a request and the app clearing another can't overwrite each other.
   - **A request is cleared once its blyg is in the saved library,** by whatever route it got there. One that fails waits for the next launch, three tries in all, like a Studio's list, and shares that launch's lookup with them. Unfollowing clears it, so it can't bring back a blyg you unfollowed.
@@ -150,7 +166,7 @@
   - **Before any tap, only the shared page's own site is asked:** same host and port, redirects included. A page whose blyg is on another host isn't offered; Add a blyg still finds it.
   - **One resolver for both targets** (`Shared/Network/Resolver.swift`); the extension asks it for blygs only, which skips parsing plain feeds. Every download now stops at 8 MB as it arrives, not after.
   - *Beat:* an App Group holding the library; resolving again in the extension by its own code (a rule built twice drifts).
-- **A taken photo is put together as a file, and its original saved to Photos at once (2026-12-16).** Jenna's choice: keep the full photo too. The system camera hands over pixels and metadata apart, so `CameraPhoto` writes them into one JPEG (date taken kept, no GPS) that both the post path and Photos get; the planned photo stamp reads its date from there, and its stamped copy goes beside this original. Add-only access, asked at the first shot. *Beat:* saving at Post (a cancelled post would lose the shot); saving the upload (2048 px, no date); `UIImageWriteToSavedPhotosAlbum` (drops the metadata).
+- **A taken photo is put together as a file, and its original saved to Photos at once (2026-12-16).** Jenna's choice: keep the full photo too. The system camera hands over pixels and metadata apart, so `CameraPhoto` writes them into one JPEG (date taken kept, no GPS) that both the post path and Photos get; the photo stamp reads its date from there, and its stamped copy goes beside this original. Add-only access, asked at the first shot. *Beat:* saving at Post (a cancelled post would lose the shot); saving the upload (2048 px, no date); `UIImageWriteToSavedPhotosAlbum` (drops the metadata).
 
 - **The Apple Watch app only posts (2026-12-09).** Jenna's ask: "No reading, just quick posts". Plan agreed on a card:
   - Route A: the watch holds no token. It sends `{draft id, origin, text}` to the iPhone over WatchConnectivity and the iPhone posts with its Keychain token, so the privacy page's "tied to this phone" still holds. The iPhone sends the watch origins and titles as application context. Cost: the phone must be nearby.
