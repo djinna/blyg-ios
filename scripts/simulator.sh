@@ -30,6 +30,6 @@ if ! zsystem flock -t 0 -e $LOCK 2>/dev/null; then
   zsystem flock -e $LOCK
   print -u2 "$NAME is free now."
 fi
-print -r -- "$PWD (pid $$, since $(date '+%Y-%m-%d %H:%M:%S')): $*" >$LOCK.holder
+print -r -- "$PWD (pid $$, since $(date '+%Y-%m-%d %H:%M:%S'))" >$LOCK.holder
 export SIMULATOR_NAME=$NAME SIMULATOR_UDID=$UDIDS[1]
 exec "$@"
