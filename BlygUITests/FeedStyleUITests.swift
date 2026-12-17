@@ -56,7 +56,7 @@ final class FeedStyleUITests: XCTestCase {
     }
 
     /// The blocks of a quoted row, and the ellipsis that closes it, share the row's one line limit: a long quoted
-    /// post's row is no taller than a long plain one's.
+    /// post's row is no taller than a long plain one's, whether its last block is cut short or blocks are left out.
     @MainActor
     private func checkTheLineLimit(_ extra: [String], keepingAs name: String) {
         let app = launch(extra)
@@ -65,7 +65,10 @@ final class FeedStyleUITests: XCTestCase {
         keep(app, as: "\(name)-quoted")
         let plain = height(app, ofRow: "A long plain one")
         keep(app, as: "\(name)-plain")
+        let short = height(app, ofRow: "Many short ones")
+        keep(app, as: "\(name)-short-blocks")
         XCTAssertLessThanOrEqual(quoted, plain + 1)
+        XCTAssertLessThanOrEqual(short, plain + 1)
     }
 
     @MainActor

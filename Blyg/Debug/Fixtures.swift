@@ -216,7 +216,12 @@ nonisolated enum Fixtures {
          #"<p>A long quoted one.</p>\n<blockquote>\n<p>\#(longWords)</p>\n</blockquote>\n<p>\#(longWords)</p>\n"#),
         ("6f6f6f6f6f6f6f6f6f6f6f6f6f", "fragment", 13,
          #"<p>A long plain one.</p>\n<p>\#(longWords)</p>\n<p>\#(longWords)</p>\n"#),
+        // More one-line blocks than a row holds, so whole blocks are left out and the row needs its own ellipsis.
+        ("9c9c9c9c9c9c9c9c9c9c9c9c9c", "fragment", 12,
+         #"<p>Many short ones.</p>\n\#(shortBlocks)"#),
     ]
+
+    private static let shortBlocks = String(repeating: #"<blockquote>\n<p>Quoted.</p>\n</blockquote>\n<p>Said.</p>\n"#, count: 10)
 
     private static let longWords = String(repeating: "A feed you can finish is a feed you can trust. ", count: 6)
 
