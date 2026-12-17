@@ -13,10 +13,10 @@ print "Building for testing (log: $TEST_LOG)"
 xcodebuild -scheme Blyg -destination "platform=iOS Simulator,id=$UDID" \
   -derivedDataPath $OUT build-for-testing >>$TEST_LOG 2>&1 || {
   grep -E 'error:' $TEST_LOG | sort -u | head -20 || true; print -u2 "Build failed. Log: $TEST_LOG"; exit 1; }
-status=0
+result=0
 scripts/simulator.sh zsh -c 'print "Testing on $SIMULATOR_NAME"
   exec xcodebuild -scheme Blyg -destination "platform=iOS Simulator,id=$SIMULATOR_UDID" \
-    -derivedDataPath DerivedData.noindex test-without-building "$@" >>$TEST_LOG 2>&1' test "$@" || status=$?
+    -derivedDataPath DerivedData.noindex test-without-building "$@" >>$TEST_LOG 2>&1' test "$@" || result=$?
 sed -n '/^Failing tests:/,/^$/p' $TEST_LOG
 grep -E '^\*\* TEST' $TEST_LOG | tail -1 || print -u2 "No test result. Log: $TEST_LOG"
-exit $status
+exit $result
