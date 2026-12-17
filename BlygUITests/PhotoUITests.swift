@@ -1,9 +1,8 @@
 import XCTest
 
 /// Photos in the composer, with generated pictures standing in for the system picker (`-seedPhotos`, DEBUG) and for
-/// the system camera (`-stubCamera`): the simulator has no camera, and its photo library can't be filled by script.
-/// This checks the composer's cap, descriptions and Remove against fixture answers; it does not exercise the real
-/// picker or a real publish.
+/// the system camera (`-stubCamera`): this suite covers the composer without using either. It checks the composer's
+/// cap, descriptions and Remove against fixture answers, not the real picker, camera or a real publish.
 final class PhotoUITests: XCTestCase {
     override func setUpWithError() throws { continueAfterFailure = false }
 
