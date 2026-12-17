@@ -314,7 +314,9 @@ struct BurstTests {
     // is no evidence the thread displays the post.
     @Test func aQuoteThatIsOnlyInsideACommentOrLiteralTextDoesNotFoldThePost() throws {
         for wrap in [("<!-- ", " -->"), ("<textarea>", "</textarea>"), ("<script>", "</script>"), ("<template>", "</template>"),
-                     ("<template><template></template>", "</template>")] {
+                     ("<template><template></template>", "</template>"),
+                     // Template-like text inside a comment or a textarea doesn't close or open the real template.
+                     ("<template><!-- </template> --><textarea></template></textarea>", "</template>")] {
             var thread = try Self.thread(names: ["a"])
             let html = try #require(thread.document?.contentHTML)
             thread.document?.contentHTML = wrap.0 + html + wrap.1 + "<p>The thread.</p>"
@@ -354,6 +356,7 @@ struct BurstTests {
         let row = try #require(feed.first { $0.document.id == "thread" })
         #expect(row.quoteCount == 36)
         #expect(row.burstCount == 35)
+        #expect(row.quotesLine == "Quotes 36 posts · 35 published with it")
         #expect(row.excerpt == "The thread.")
     }
 
@@ -406,5 +409,27 @@ struct BurstTests {
         for thread in [passage, older] {
             #expect(Set(Self.library([part, thread]).timeline(now: Self.now).map(\.document.id)) == ["thread", "a"])
         }
+    }
+
+    // Review: a higher-version document that `apply` rejects replaces nothing, so it records no owners either.
+    @Test func aRejectedDocumentOfUnknownKindRecordsNoBurstOwners() async throws {
+        let fetcher = FakeFetcher(BurstFixtures.responses.mapValues { FakeFetcher.Answer(status: $0.status, body: $0.body) })
+        let blyg = SavedBlyg(origin: BurstFixtures.origin, manifest: Manifest(blyg: "0.4", title: "Burst Notes"), addedAt: Self.now)
+        var legacy = try await Syncer(fetcher: fetcher).refresh(blyg, now: BlygDate.parse("2026-12-17T18:30:00Z")!)
+        for id in Array(legacy.items.keys) { legacy.items[id]?.burstOwner = nil; legacy.items[id]?.burstVersion = nil }
+        let url = "https://burst.example/items/\(BurstFixtures.thread).json"
+        let original = try #require(BurstFixtures.responses[url])
+        var document = try #require(JSONSerialization.jsonObject(with: Data(original.body.utf8)) as? [String: Any])
+        document["version"] = 2
+        document["kind"] = "unheard-of"
+        fetcher.set(url, .init(body: String(decoding: try JSONSerialization.data(withJSONObject: document), as: UTF8.self)))
+        let indexURL = "https://burst.example/items/index.json"
+        let index = try #require(BurstFixtures.responses[indexURL])
+        fetcher.set(indexURL, .init(body: index.body.replacingOccurrences(
+            of: #""id":"\#(BurstFixtures.thread)","kind":"thread","created":"2026-12-17T18:22:03Z","updated":"2026-12-17T18:22:32Z","version":1"#,
+            with: #""id":"\#(BurstFixtures.thread)","kind":"thread","created":"2026-12-17T18:22:03Z","updated":"2026-12-17T18:50:00Z","version":2"#)))
+        let after = try await Syncer(fetcher: fetcher).refresh(legacy, now: BlygDate.parse("2026-12-17T18:55:00Z")!)
+        #expect(after.items[BurstFixtures.thread]?.version == 1) // rejected: the saved version stands
+        #expect(after.items.values.allSatisfy { $0.burstOwner == nil })
     }
 }

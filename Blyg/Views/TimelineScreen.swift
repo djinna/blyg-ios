@@ -268,7 +268,7 @@ struct TimelineRow: View {
                     .lineSpacing(theme.proseLineSpacing)
                     .foregroundStyle(theme.ink)
             }
-            if let quotesLine {
+            if let quotesLine = entry.quotesLine {
                 Label(quotesLine, systemImage: "quote.opening")
                     .font(theme.apparatus)
                     .foregroundStyle(theme.pencil)
@@ -294,14 +294,6 @@ struct TimelineRow: View {
             }
         }
         .padding(.vertical, 18)
-    }
-
-    /// "Quotes 36 posts · 35 published with it": what a thread quotes, and how many of those came with it (§13.7).
-    private var quotesLine: String? {
-        var parts: [String] = []
-        if entry.quoteCount > 0 { parts.append(entry.quoteCount == 1 ? "Quotes a post" : "Quotes \(entry.quoteCount) posts") }
-        if entry.burstCount > 0 { parts.append("\(entry.burstCount) published with it") }
-        return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
 
     /// The blyg and the date, in the apparatus voice; a thread is marked in the editorial blue. An entry of a plain

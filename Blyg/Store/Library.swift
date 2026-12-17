@@ -116,6 +116,16 @@ nonisolated struct TimelineEntry: Sendable, Identifiable, Hashable {
 }
 
 nonisolated extension TimelineEntry {
+    /// "Quotes 36 posts · 35 published with it": what a thread quotes, and how many of those came with it (§13.7).
+    var quotesLine: String? {
+        var parts: [String] = []
+        if quoteCount > 0 { parts.append(quoteCount == 1 ? "Quotes a post" : "Quotes \(quoteCount) posts") }
+        if burstCount > 0 { parts.append("\(burstCount) published with it") }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
+}
+
+nonisolated extension TimelineEntry {
     /// The row for one post. This is the costly part of building a timeline: the post's HTML is read through
     /// for its text and first picture. So it's done only for posts that will be shown.
     /// `styled`: the row also shows the links, inline styles and quotes in the text, which only the main feed does.

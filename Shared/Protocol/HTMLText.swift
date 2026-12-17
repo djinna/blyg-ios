@@ -596,6 +596,7 @@ nonisolated enum HTMLText {
     static func blockquoteTags(in html: String) -> [BlockquoteTag] {
         var found: [BlockquoteTag] = []
         var index = html.startIndex
+        var templates = 0
         while let open = html[index...].firstIndex(of: "<") {
             let next = html.index(after: open)
             guard let first = html[next...].first else { break }
@@ -611,10 +612,18 @@ nonisolated enum HTMLText {
             let after = html.index(after: end)
             let name = exactTagName(tag)
             let closing = tag.hasPrefix("/")
-            if !closing, skippedTags.contains(name) || literalTextTags.contains(name) {
-                index = name == "template" ? templateEnd(in: html, from: after) : literalTextEnd(of: name, in: html, from: after)
+            if !closing, name != "template", skippedTags.contains(name) || literalTextTags.contains(name) {
+                index = literalTextEnd(of: name, in: html, from: after)
                 continue
             }
+            // Templates nest, and what is inside one is inert; its depth is counted here, after the comment and
+            // literal-text skips above, so template-like text inside those never moves it.
+            if name == "template", !tag.hasSuffix("/") {
+                templates = max(templates + (closing ? -1 : 1), 0)
+                index = after
+                continue
+            }
+            if templates > 0 { index = after; continue }
             if name == "blockquote" {
                 found.append(BlockquoteTag(range: open..<after, closing: closing, attributes: tag.drop(while: { $0 == "/" }).dropFirst(name.count)))
             }
@@ -667,21 +676,6 @@ nonisolated enum HTMLText {
             if key == wanted { return String(value) }
         }
         return nil
-    }
-
-    /// Where a `<template>` ends: after its matching close, since templates nest, or the post's end.
-    private static func templateEnd(in html: String, from: String.Index) -> String.Index {
-        var depth = 1
-        var index = from
-        while depth > 0, let lt = html[index...].firstIndex(of: "<") {
-            let next = html.index(after: lt)
-            let (end, closed) = quoteAwareEnd(in: html, tagStart: lt)
-            guard closed else { return html.endIndex }
-            let tag = html[next..<end]
-            if exactTagName(tag) == "template" { depth += tag.hasPrefix("/") ? -1 : 1 }
-            index = html.index(after: end)
-        }
-        return depth > 0 ? html.endIndex : index
     }
 
     /// The tag's whole name, so `title-card` is not `title`; `tagName` stops at the first non-letter for the text.
