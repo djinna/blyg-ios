@@ -79,13 +79,6 @@ nonisolated enum BlygURL {
     static func studioEditor(id: String, origin: URL) -> URL {
         origin.appending(path: "studio/edit/\(id)")
     }
-
-    /// The item's permalink (§5.8): its `page`, else the reference client's convention.
-    static func page(for document: ItemDocument, origin: URL) -> URL? {
-        if let page = document.page, let url = resolve(page, against: origin) { return url }
-        let prefix = document.kind == ItemKind.thread.rawValue ? "t" : "f"
-        return resolve("\(prefix)/\(document.id)/", against: origin)
-    }
 }
 
 /// Protocol timestamps are ISO 8601 UTC (§4), with or without fractional seconds.

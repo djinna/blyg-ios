@@ -14,6 +14,11 @@
 - **A card for a withdrawn post,** named by `[[id]]` on a blyg you follow, linked `f/{id}/` too. It now reads the withdrawn post's data for its page, so a withdrawn thread's card opens `t/{id}/`.
 - Found while fixing build 14's "Replying to". Verified on Xcode 27.2 with an iOS 27.2 simulator; not yet tried on a phone.
 
+### Unreleased: follow a blyg from the share sheet
+- Sharing a web page that belongs to a blyg shows "{title} is a blyg" with **Follow in Blyglet** at the top of the sheet, also with no blyg connected. The sheet can't open the app, so it says Blyglet will follow it when you next open the app. A blyg followed already says "You follow {title}". Plain RSS and Atom feeds aren't offered; they stay in Add a blyg.
+- The check asks only the shared page's own site, before any tap; the privacy page says so.
+- Checked by unit tests, and on the simulator by sharing pages from Safari to the sheet. Not yet tried on a phone, and the simulator doesn't enforce the extension's memory limit.
+
 ### Unreleased: several photos in one post
 - The composer and the share sheet take up to 4 photos, each with a preview, its own description and Remove, posted in the order picked. Progress reads "Uploading photo 2 of 3". A failure before publishing, after the draft exists, keeps the draft-saved message; a publish that timed out or got no answer is reported as unconfirmed, since the post may already be public.
 - **Photo size** (a tester's request: photos optionally not full width). Under each photo a Size control (Full, Medium 66%, Small 33%; starts at Full) writes spec 0.4 §16.10's `{width=N%}` straight after the image line, no space before the brace. It shows only when the blyg's own Studio bakes the width, found by a `POST {api}/preview` of one sized image line, asked only when there are photos and kept for each blyg while the composer or share sheet is open (writes nothing; needs the draft permission; the answer's `html` must carry the width on the probe image itself): a feature test, never a generator or version check. Studio 0.78.0+ bakes it; 0.65.0 prints the braces as text, so there the control stays hidden and photos post at full width. Each preview scales to its own size from the same left edge. The request body is `contentMd` (as Studio 0.78.1's OpenAPI has it); it was proved against a real local Studio 0.78.1 (a Small and a Full photo wrote `{width=33%}` on the first image only). The shared sandbox was not upgraded and no sized post was made there, by choice: the sandbox stays on 0.65.0, where the control stays hidden. At the largest text sizes the control is a menu that still marks the chosen size.
@@ -125,6 +130,14 @@
 - v0.2: OAuth sign-in, edits with revision conflicts, threads and reply stubs, transclusion previews.
 
 ## Decisions
+
+- **Follow from the share sheet is a note in the Keychain (2026-12-16).** The extension can't open the app or write its library, and there's no App Group (below). So Follow saves `{address, title}` in the access group the tokens use, and the app follows it at launch or on coming to the foreground, through `add`, as Add a blyg does.
+  - **One Keychain item per request, one for the followed list,** so the extension adding a request and the app clearing another can't overwrite each other.
+  - **A request is cleared once its blyg is in the saved library,** by whatever route it got there. One that fails waits for the next launch, three tries in all, like a Studio's list, and shares that launch's lookup with them. Unfollowing clears it, so it can't bring back a blyg you unfollowed.
+  - **Only the blyg the sheet named is followed.** If its address now leads to another blyg or a plain feed, nothing is added.
+  - **Before any tap, only the shared page's own site is asked:** same host and port, redirects included. A page whose blyg is on another host isn't offered; Add a blyg still finds it.
+  - **One resolver for both targets** (`Shared/Network/Resolver.swift`); the extension asks it for blygs only, which skips parsing plain feeds. Every download now stops at 8 MB as it arrives, not after.
+  - *Beat:* an App Group holding the library; resolving again in the extension by its own code (a rule built twice drifts).
 
 - **The Apple Watch app only posts (2026-12-09).** Jenna's ask: "No reading, just quick posts". Plan agreed on a card:
   - Route A: the watch holds no token. It sends `{draft id, origin, text}` to the iPhone over WatchConnectivity and the iPhone posts with its Keychain token, so the privacy page's "tied to this phone" still holds. The iPhone sends the watch origins and titles as application context. Cost: the phone must be nearby.
