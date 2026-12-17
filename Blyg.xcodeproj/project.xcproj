@@ -76,7 +76,7 @@
         "ASSETCATALOG_COMPILER_INCLUDE_ALL_APPICON_ASSETS": "YES",
         "CODE_SIGN_ENTITLEMENTS": "Blyg.entitlements",
         "CODE_SIGN_STYLE": "Automatic",
-        "CURRENT_PROJECT_VERSION": "15",
+        "CURRENT_PROJECT_VERSION": "16",
         "DEVELOPMENT_TEAM": "K24RHPX75P",
         "ENABLE_PREVIEWS": "YES",
         "GENERATE_INFOPLIST_FILE": "YES",
@@ -121,7 +121,7 @@
       "build-settings": {
         "BUNDLE_LOADER": "$(TEST_HOST)",
         "CODE_SIGN_STYLE": "Automatic",
-        "CURRENT_PROJECT_VERSION": "15",
+        "CURRENT_PROJECT_VERSION": "16",
         "DEVELOPMENT_TEAM": "K24RHPX75P",
         "GENERATE_INFOPLIST_FILE": "YES",
         "MARKETING_VERSION": "0.1",
@@ -151,7 +151,7 @@
       ],
       "build-settings": {
         "CODE_SIGN_STYLE": "Automatic",
-        "CURRENT_PROJECT_VERSION": "15",
+        "CURRENT_PROJECT_VERSION": "16",
         "DEVELOPMENT_TEAM": "K24RHPX75P",
         "GENERATE_INFOPLIST_FILE": "YES",
         "MARKETING_VERSION": "0.1",
@@ -178,7 +178,7 @@
       "build-settings": {
         "CODE_SIGN_ENTITLEMENTS": "BlygShare.entitlements",
         "CODE_SIGN_STYLE": "Automatic",
-        "CURRENT_PROJECT_VERSION": "15",
+        "CURRENT_PROJECT_VERSION": "16",
         "DEVELOPMENT_TEAM": "K24RHPX75P",
         "GENERATE_INFOPLIST_FILE": "YES",
         "INFOPLIST_FILE": "BlygShare/Info.plist",
@@ -224,7 +224,7 @@
         "ASSETCATALOG_COMPILER_APPICON_NAME": "AppIcon",
         "ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME": "AccentColor",
         "CODE_SIGN_STYLE": "Automatic",
-        "CURRENT_PROJECT_VERSION": "15",
+        "CURRENT_PROJECT_VERSION": "16",
         "DEVELOPMENT_TEAM": "K24RHPX75P",
         "GENERATE_INFOPLIST_FILE": "YES",
         "INFOPLIST_KEY_CFBundleDisplayName": "Blyglet",
@@ -259,7 +259,7 @@
       ],
       "build-settings": {
         "CODE_SIGN_STYLE": "Automatic",
-        "CURRENT_PROJECT_VERSION": "15",
+        "CURRENT_PROJECT_VERSION": "16",
         "DEVELOPMENT_TEAM": "K24RHPX75P",
         "GENERATE_INFOPLIST_FILE": "YES",
         "INFOPLIST_FILE": "BlygWatchWidget/Info.plist",
