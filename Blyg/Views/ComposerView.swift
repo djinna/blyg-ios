@@ -193,13 +193,9 @@ struct ComposerView: View {
                 scroller.scrollTo("targetRow", anchor: .top)
             }
             #if DEBUG
+            // At once, not after a wait: a later scroll can move the screen between a UI test finding a button and tapping it.
             .task(id: photos.count) {
-                if photos.count > 0, LaunchFlags.has(LaunchFlags.seedPhotos) {
-                    try? await Task.sleep(for: .seconds(1.5)) // after onAppear's own focus
-                    textFocused = false
-                    try? await Task.sleep(for: .seconds(0.8))
-                    scroller.scrollTo("photos", anchor: .top)
-                }
+                if photos.count > 0, LaunchFlags.has(LaunchFlags.seedPhotos) { scroller.scrollTo("photos", anchor: .top) }
             }
             #endif
             }
@@ -244,14 +240,16 @@ struct ComposerView: View {
                     target = PostTarget.choose(replyingTo: replyTo?.origin, connected: blygs.map(\.origin),
                                                lastUsed: PostTarget.lastUsed)
                 }
-                textFocused = true
                 #if DEBUG
+                textFocused = !LaunchFlags.has(LaunchFlags.seedPhotos)
                 if LaunchFlags.has(LaunchFlags.forgetStamp) { PhotoStamp.forget() }
                 if photos.isEmpty, let count = LaunchFlags.value(after: LaunchFlags.seedPhotos).flatMap(Int.init) { photos = Self.seededPhotos(count) }
                 if photos.isEmpty, LaunchFlags.has(LaunchFlags.seedTakenPhoto) {
                     let (image, metadata) = SeededPhoto.taken()
                     take(image, metadata: metadata)
                 }
+                #else
+                textFocused = true
                 #endif
             }
             .fullScreenCover(isPresented: $showingCamera) {
