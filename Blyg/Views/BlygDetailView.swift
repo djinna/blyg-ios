@@ -51,9 +51,8 @@ struct BlygDetailView: View {
                 // A plain feed has no Studio: nothing to connect, and nothing to post to.
                 if !blyg.isFeed { Section {
                     if model.isConnected(origin) {
-                        if let problem = access?.problem(blygTitle: blyg.title) {
-                            Label(problem + " " + PostingAccess.remedy(reconnect: "disconnect below and connect again with it"),
-                                  systemImage: "exclamationmark.triangle.fill")
+                        if let warning = access?.warning(blygTitle: blyg.title, reconnect: "Then tap Disconnect below and connect again with the new token.") {
+                            Label(warning, systemImage: "exclamationmark.triangle.fill")
                                 .foregroundStyle(.orange)
                                 .accessibilityIdentifier("tokenWarning")
                         } else {

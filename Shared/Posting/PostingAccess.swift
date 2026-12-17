@@ -22,8 +22,6 @@ nonisolated struct PostingAccess: Sendable, Equatable {
         self.canPublish = canPublish
     }
 
-    var canPost: Bool { canDraft && canPublish }
-
     /// What goes wrong when posting with this token, or nil when nothing does.
     func problem(blygTitle: String) -> String? {
         switch (canDraft, canPublish) {
@@ -34,8 +32,10 @@ nonisolated struct PostingAccess: Sendable, Equatable {
         }
     }
 
-    /// How to put it right, ending with `reconnect`: where the person connects again, which differs by screen.
-    static func remedy(reconnect: String) -> String {
-        "Make a new token in Studio → More → Client access with read, draft and publish ticked, then \(reconnect)."
+    /// The whole warning, or nil when nothing goes wrong: the problem, how to make a token that can post, then
+    /// `reconnect`, the sentence saying where to connect again with it, which differs by screen.
+    func warning(blygTitle: String, reconnect: String) -> String? {
+        guard let problem = problem(blygTitle: blygTitle) else { return nil }
+        return "\(problem) Make a new token in Studio → More → Client access with read, draft and publish ticked. \(reconnect)"
     }
 }

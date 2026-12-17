@@ -494,9 +494,9 @@ struct ComposerView: View {
                 Text("Publishes on \(target.host() ?? target.absoluteString), publicly.")
                     .font(theme.apparatus).foregroundStyle(theme.soft)
             }
-            if let target, let title = targetTitle, let problem = access[target]?.problem(blygTitle: title) {
-                Label(problem + " " + PostingAccess.remedy(reconnect: "disconnect and connect again on \(title)'s ⓘ page in Your blygs"),
-                      systemImage: "exclamationmark.triangle")
+            if let target, let title = targetTitle,
+               let warning = access[target]?.warning(blygTitle: title, reconnect: "Then, in Your blygs, open \(title), tap ⓘ, tap Disconnect, and connect again with the new token.") {
+                Label(warning, systemImage: "exclamationmark.triangle")
                     .font(theme.apparatus).foregroundStyle(.orange)
                     .padding(.top, 6)
                     .accessibilityIdentifier("tokenWarning")

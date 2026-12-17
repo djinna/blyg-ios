@@ -162,9 +162,9 @@ final class ShareModel {
 
     /// Said under Post to when the chosen blyg's token can't post.
     var accessWarning: String? {
-        guard let target, let connection = connections.first(where: { $0.origin == target }),
-              let problem = access[target]?.problem(blygTitle: connection.title) else { return nil }
-        return problem + " " + PostingAccess.remedy(reconnect: "disconnect and connect again on \(connection.title)'s ⓘ page in Blyglet")
+        guard let target, let connection = connections.first(where: { $0.origin == target }) else { return nil }
+        return access[target]?.warning(blygTitle: connection.title,
+                                       reconnect: "Then, in Blyglet's Your blygs, open \(connection.title), tap ⓘ, tap Disconnect, and connect again with the new token.")
     }
 
     private func client(for origin: URL) -> StudioClient? {
