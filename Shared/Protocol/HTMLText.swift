@@ -403,7 +403,33 @@ nonisolated enum HTMLText {
         guard mayHaveSpans(html) else { return ([], []) }
         let tracker = LinkTracker(limit: text.unicodeScalars.count)
         _ = scan(html, tracker: tracker)
-        guard tracker.text.unicodeScalars.starts(with: text.unicodeScalars) else { return ([], []) }
+        return spans(from: tracker, in: text)
+    }
+
+    /// The first `length` characters of `plainText(from: html)` and the `spans` in them. A post that may have any
+    /// is read once, and only up to where the excerpt ends, the tracker's text being the excerpt: so styling a row
+    /// costs the timeline build little or nothing over its words alone.
+    static func excerpt(from html: String, length: Int) -> (text: String, links: [Link], styles: [StyleSpan]) {
+        if mayHaveSpans(html) {
+            let tracker = LinkTracker(limit: length)
+            _ = scan(html, tracker: tracker)
+            // The tracker stops by scalars. A character past the excerpt says the excerpt's last one is whole;
+            // characters of several scalars (emoji, accents) can stop it sooner, and then the post is read in full.
+            if !tracker.done || tracker.text.count > length {
+                let text = String(tracker.text.prefix(length))
+                let found = spans(from: tracker, in: text)
+                return (text, found.links, found.styles)
+            }
+        }
+        let text = String(plainText(from: html).prefix(length))
+        let found = spans(in: html, text: text)
+        return (text, found.links, found.styles)
+    }
+
+    private static func spans(from tracker: LinkTracker, in text: String) -> (links: [Link], styles: [StyleSpan]) {
+        guard !tracker.links.isEmpty || !tracker.spans.isEmpty,
+              tracker.text.unicodeScalars.starts(with: text.unicodeScalars)
+        else { return ([], []) }
         let shown = Array(text)
         // Where each character of the text starts, in scalars; a span that starts or ends inside one is dropped.
         var starts: [Int: Int] = [:]

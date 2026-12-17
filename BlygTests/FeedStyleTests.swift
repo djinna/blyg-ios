@@ -44,7 +44,8 @@ struct FeedStyleTests {
 
     @Test func aStyledLinkIsOneRunThatKeepsBoth() throws {
         let html = "<p><s><a href=\"/x\">old name</a></s> new</p>"
-        let text = try #require(HTMLText.styled("old name new", from: html))
+        let spans = HTMLText.spans(in: html, text: "old name new")
+        let text = try #require(HTMLText.styled("old name new", links: spans.links, styles: spans.styles))
         let first = try #require(text.runs.first)
         #expect(String(text[first.range].characters) == "old name")
         #expect(first.underlineStyle == .single)
@@ -81,6 +82,18 @@ struct FeedStyleTests {
         #expect(styled("<p>e&#769; <em>&ldquo;so&rdquo;</em></p>") == ["italic: “so”"])
         #expect(styled("<p>Tom &amp; <s>Jerry</s></p>") == ["strikethrough: Jerry"])
         #expect(styled("<p>AT&<em>T</em> and Fish &<b>chips</b></p>") == ["italic: T", "bold: chips"])
+    }
+
+    // Intent: replies quote a row's words, so reading a post once for its words and styles gives the words the post
+    // has, at the cut too: where characters of several scalars put it far past 600 of them, and around entities.
+    @Test func aStyledRowsWordsAreThoseOfItsPost() {
+        let accents = "<p>" + String(repeating: "e\u{0301} <em>x</em> ", count: 300) + "</p>"
+        let long = HTMLText.excerpt(from: accents, length: 600)
+        #expect(long.text == String(repeating: "é x ", count: 150))
+        #expect(long.styles.count == 150)
+        let entities = HTMLText.excerpt(from: "<p>  Tom &amp;<em> Jerry</em>\r\n</p><p>AT&<b>T</b></p>", length: 600)
+        #expect(entities.text == "Tom & Jerry\nAT&T")
+        #expect(entities.styles.map { String(Array(entities.text)[$0.range]) } == ["Jerry", "T"])
     }
 
     /// A blyg of one fragment with this `content_html`, and its row in the main feed.

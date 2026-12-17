@@ -13,13 +13,8 @@ nonisolated enum FeedQuoteAttribute: AttributedStringKey {
 }
 
 nonisolated extension HTMLText {
-    /// The row's text as its HTML styles it; nil when nothing in it is styled.
-    static func styled(_ text: String, from html: String) -> AttributedString? {
-        let spans = spans(in: html, text: text)
-        return styled(text, links: spans.links, styles: spans.styles)
-    }
-
-    /// The row's text with each link underlined and marked, its inline styles set and its quotes marked. The link
+    /// The row's text with each link underlined and marked, its inline styles set and its quotes marked; nil when
+    /// there's nothing to mark. The link
     /// color isn't set here: it comes from the theme, which isn't known while the rows are built with `Library.timeline`.
     static func styled(_ text: String, links: [Link], styles: [StyleSpan] = []) -> AttributedString? {
         guard !links.isEmpty || !styles.isEmpty else { return nil }
