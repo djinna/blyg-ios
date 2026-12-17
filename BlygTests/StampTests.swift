@@ -103,7 +103,9 @@ struct StampTests {
         #expect(photo.canShowPlace, "the phone's own location stands in for the missing GPS")
         #expect(photo.stamp.isOn)
         #expect(photo.upload.data != plain.upload.data, "the stamp is drawn into the bytes that post")
-        #expect(photo.upload.alt.contains("Dec 6, 2026"), "and its words end the description")
+        let instant = try #require(ISO8601DateFormatter().date(from: "2026-12-07T00:31:00Z"))
+        let words = PhotoStamp.dateAndTime(instant, timeZone: TimeZone(secondsFromGMT: -8 * 3600))
+        #expect(photo.upload.alt.contains(words.date), "and its words, in the phone's language, end the description")
         #expect(photo.taken?.original == file, "the original goes to Photos untouched")
     }
 
