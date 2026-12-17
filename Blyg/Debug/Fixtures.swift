@@ -27,7 +27,7 @@ nonisolated enum Fixtures {
     static let repliesOrigin = URL(string: "https://replies.example/")!
     static let reply = "8r8r8r8r8r8r8r8r8r8r8r8r8r"
     static let quoting = "6q6q6q6q6q6q6q6q6q6q6q6q6q"
-    static let hosts: Set<String> = ["sample.example", "elsewhere.example", "replies.example", "styles.example", "blygger.com", "feeds.example"]
+    static let hosts: Set<String> = ["sample.example", "elsewhere.example", "replies.example", "styles.example", "burst.example", "blygger.com", "feeds.example"]
 
     struct Response: Sendable {
         var status: Int
@@ -334,7 +334,7 @@ nonisolated enum Fixtures {
             return apiResponses["\(method) \(url.absoluteString)"]
                 ?? Response(status: 404, contentType: "application/json", body: #"{"code":"not-found","message":"not found"}"#)
         }
-        return responses[url.absoluteString] ?? styledResponses[url.absoluteString] ?? Response(status: 404, contentType: "text/plain", body: "Not Found")
+        return responses[url.absoluteString] ?? styledResponses[url.absoluteString] ?? BurstFixtures.responses[url.absoluteString] ?? Response(status: 404, contentType: "text/plain", body: "Not Found")
     }
 }
 

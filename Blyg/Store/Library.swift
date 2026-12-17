@@ -95,6 +95,9 @@ nonisolated struct TimelineEntry: Sendable, Identifiable, Hashable {
     var imageURL: URL?
     /// How many other posts a thread quotes (baked transclusions, §10). They're kept out of `excerpt`.
     var quoteCount = 0
+    /// For a thread: how many of the posts it names were published with it and are folded into this row (§13.7).
+    /// They're left out of the main feed, and stay on their blyg's page and inside the thread.
+    var burstCount = 0
     /// An entry of a plain feed (§13.6): a summary and a link, which opens in Safari rather than in the app.
     var isFeed = false
 
@@ -126,6 +129,30 @@ nonisolated extension TimelineEntry {
                   styledExcerpt: marked,
                   imageURL: HTMLText.firstImageURL(in: own.html, origin: blyg.origin),
                   quoteCount: own.quotes, isFeed: blyg.isFeed)
+    }
+}
+
+/// Spec 0.4 §13.7: a thread version and the posts of its own blyg it names, first published within this long
+/// before it, are one publication. Studio's `BURST_WINDOW_MS` is the same 15 minutes.
+nonisolated enum Burst {
+    static let window: TimeInterval = 15 * 60
+
+    /// The ids of `blyg`'s showable posts (of either kind: Studio makes a thread's inline spans threads too) that the thread `document` folds: named by it (this blyg's own, never
+    /// another's), first published inside the window up to this version, and not changed since (a later version
+    /// of a part is an update in its own right).
+    static func parts(of document: ItemDocument, in blyg: SavedBlyg) -> Set<String> {
+        guard document.kind == ItemKind.thread.rawValue, !document.transclusions.isEmpty,
+              let published = BlygDate.parse(document.updated) else { return [] }
+        let earliest = published.addingTimeInterval(-window)
+        var folded: Set<String> = []
+        for quote in document.transclusions where quote.id != document.id && !folded.contains(quote.id) {
+            if let origin = quote.origin, BlygURL.resolve(origin, against: blyg.origin) != blyg.origin { continue }
+            guard let item = blyg.items[quote.id], item.isShowable, let part = item.document,
+                  let created = BlygDate.parse(part.created), created >= earliest, created <= published,
+                  let updated = BlygDate.parse(part.updated), updated <= published else { continue }
+            folded.insert(quote.id)
+        }
+        return folded
     }
 }
 
@@ -197,16 +224,41 @@ nonisolated extension Library {
         }
         let cutoff = FeedWindow.cutoff(from: now)
         var candidates: [Candidate] = []
+        var found: [Candidate] = []
         for (index, blyg) in blygs.enumerated() {
             for item in blyg.items.values where item.versionSeenAt >= cutoff {
                 guard item.isShowable, let document = item.document else { continue }
                 let sortDate = item.sortDate(of: document)
-                if sortDate >= cutoff { candidates.append(Candidate(blyg: index, document: document, sortDate: sortDate)) }
+                if sortDate >= cutoff { found.append(Candidate(blyg: index, document: document, sortDate: sortDate)) }
             }
         }
+        // Fold a thread's burst (§13.7) before the cut, so 36 parts don't use up the window. Only threads in the
+        // window are read for what they name; the parts are looked up by id, wherever they sit in time.
+        var parts: [(thread: Candidate, ids: Set<String>)] = []
+        for thread in found where thread.document.kind == ItemKind.thread.rawValue {
+            let ids = Burst.parts(of: thread.document, in: blygs[thread.blyg])
+            if !ids.isEmpty { parts.append((thread, ids)) }
+        }
+        // A post that heads a burst of its own is never folded under another, so each burst keeps a row to sit under
+        // (and two threads naming each other can't hide both).
+        let heads = Set(parts.map { blygs[$0.thread.blyg].origin.absoluteString + "#" + $0.thread.document.id })
+        var folded: [Set<String>] = Array(repeating: [], count: blygs.count)
+        var burstCounts: [String: Int] = [:]
+        for (thread, ids) in parts {
+            let origin = blygs[thread.blyg].origin.absoluteString
+            let kept = ids.filter { !heads.contains(origin + "#" + $0) }
+            if kept.isEmpty { continue }
+            folded[thread.blyg].formUnion(kept)
+            burstCounts[origin + "#" + thread.document.id] = kept.count
+        }
+        candidates = found.filter { !folded[$0.blyg].contains($0.document.id) }
         // The same order as the rows' own ids give (origin, then item id); the strings are only made for a tie.
         func id(_ candidate: Candidate) -> String { blygs[candidate.blyg].origin.absoluteString + "#" + candidate.document.id }
         candidates.sort { $0.sortDate != $1.sortDate ? $0.sortDate > $1.sortDate : id($0) < id($1) }
-        return candidates.prefix(FeedWindow.maxPosts).map { row(blygs[$0.blyg], $0.document, $0.sortDate) }
+        return candidates.prefix(FeedWindow.maxPosts).map { candidate in
+            var entry = row(blygs[candidate.blyg], candidate.document, candidate.sortDate)
+            entry.burstCount = burstCounts[id(candidate)] ?? 0
+            return entry
+        }
     }
 }

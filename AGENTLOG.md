@@ -1,5 +1,8 @@
 # AGENTLOG
 
+- 2026-12-17 · claude-code (in Infinitary) · anthropic/claude-sonnet-5-5
+  A thread and the posts it names, published together, are now one row in the main feed (`BUILD.md` version entry; thread-parts scope). Publishing a real burst on the sandbox blyg showed Studio 0.80.0 makes inline spans threads, not fragments, which the first version of the fold missed; the fold now takes either kind. The burst's documents are the new `burst.example` fixture. Unit and UI tests pass on `Blyglet-agent` (the new ones ten times in a row, and failing with the fold removed), as does the full suite. Not tried on a phone, build number unchanged, nothing uploaded, `backup.sh` not run (no local-only file changed). The sandbox now holds the published burst thread and its five spans, plus a draft left by a first publish attempt that needed `tangle: true`.
+
 - 2026-12-16 · claude-code (in Infinitary) · anthropic/claude-opus-5-5
   `PhotoUITests.testWithNoCameraThereIsNoTakePhotoButton` failed on one Mac, where the iOS 27.2 simulator reports a camera, and passed on another with the same runtime. It now launches with a new DEBUG flag, `-noCamera`, so it holds on both; what ships is unchanged (lesson in `BUILD.md`). With the composer's camera check made to answer yes, the old test failed as on the first Mac and the new one passes; with the flag ignored, the new one fails. It passed 10 times in a row on `Blyglet-agent`, and the full suite passes. With Xcode 27.3 and an iOS 27.3 runtime installed, the destination needs `OS=27.2` to find `Blyglet-agent`. Not run on the Mac whose simulator reports a camera. Build number unchanged, nothing uploaded, and `backup.sh` not run, since no local-only file changed.
 

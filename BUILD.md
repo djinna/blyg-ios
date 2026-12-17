@@ -4,6 +4,10 @@
 
 ## Versions
 
+### Unreleased: a thread's burst is one feed row
+
+Spec 0.4 §13.7: the main feed folds a thread and the posts of its own blyg that it names (`transclusions[]`), first published within 15 minutes before that version and not changed since, into the thread's row, which reads "Quotes N posts · M published with it". Studio's own cut is `src/burst.ts`, `BURST_WINDOW_MS`. The fold happens in `Library.timeline` before the 200-post cut, so a burst doesn't use up the window; folded posts still import and stay on the blyg's page and inside the thread, and a later version of one shows as an ordinary update. If the thread isn't showable its parts show as before. Only the thread-parts scope was built (the plan's default); folding runs of posts with no thread (`any-run`) was not chosen. A post that heads a burst of its own is never folded under another, so threads naming each other can't hide both. Lesson: Studio 0.80.0 makes each `![[+ text]]` span a thread (kind `thread`), not a fragment, so the fold takes parts of either kind; the fixture `BurstFixtures` is a burst published on the sandbox blyg on 2026-12-17.
+
 ### Unreleased: take a photo from the composer
 - **Take photo** (before the date stamp, below, joined it) sits beside Add photos, and is hidden where there's no camera. A shot joins the picked photos (description, Size, Remove, four at most). A full-size copy is saved to Photos as soon as it's kept, with add-only access; a refused or failed save says so under the photos and never holds up the post.
 - The share sheet is unchanged. A shot carries its date and no place.
