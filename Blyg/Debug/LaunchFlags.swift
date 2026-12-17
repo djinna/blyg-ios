@@ -18,6 +18,9 @@ nonisolated enum LaunchFlags {
     static let openBlygs = "-openBlygs"
     /// `-connectToken <token>`: connect the seeded blyg with this token (fixtures only; never a real token).
     static let connectToken = "-connectToken"
+    /// `-alsoConnect <url,url>`, with -useFixtures and -inMemoryLibrary: add and connect these fixture blygs too, for a
+    /// choice of where to post.
+    static let alsoConnect = "-alsoConnect"
     /// Open the seeded blyg's own page at launch.
     static let openBlyg = "-openBlyg"
     /// Open Settings at launch, from the feed's gear.
