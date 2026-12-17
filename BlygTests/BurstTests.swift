@@ -20,19 +20,27 @@ struct BurstTests {
     }
 
     /// `names`: ids (the quoted version is 1), `id@2` for a later version, `~id` for a quoted passage only, or
-    /// `origin|id` for another blyg's.
-    static func thread(_ id: String = "thread", created: Double = 10, updated: Double = 6, names: [String], showable: Bool = true) throws -> SavedItem {
-        let quotes = names.map { name -> String in
+    /// `origin|id` for another blyg's. Each is listed in `transclusions[]` and baked into the HTML as Studio bakes it
+    /// (§10.2); `baked: false` lists them without the blockquote, `entryVersions: false` is a save file written before
+    /// the entry's version was kept.
+    static func thread(_ id: String = "thread", created: Double = 10, updated: Double = 6, names: [String], showable: Bool = true,
+                       baked: Bool = true, entryVersions: Bool = true) throws -> SavedItem {
+        var quotes: [String] = [], html = ""
+        for name in names {
             let pair = name.split(separator: "|").map(String.init)
-            if pair.count == 2 { return #"{"id":"\#(pair[1])","version":1,"origin":"\#(pair[0])"}"# }
             let partial = name.hasPrefix("~")
             let named = name.drop { $0 == "~" }.split(separator: "@").map(String.init)
+            let (quoted, version) = pair.count == 2 ? (pair[1], 1) : (named[0], named.count == 2 ? Int(named[1])! : 1)
+            let origin = pair.count == 2 ? pair[0] : nil
+            let version_ = entryVersions ? #","version":\#(version)"# : ""
             let selector = partial ? #","selector":{"exact":"a passage"}"# : ""
-            return #"{"id":"\#(named[0])","version":\#(named.count == 2 ? named[1] : "1")\#(selector)}"#
-        }.joined(separator: ",")
+            quotes.append(#"{"id":"\#(quoted)"\#(version_)\#(origin.map { #","origin":"\#($0)""# } ?? "")\#(selector)}"#)
+            html += #"<blockquote class="blyg-transclusion\#(partial ? " blyg-partial" : "")" data-blyg-id="\#(quoted)" data-blyg-version="\#(version)"\#(origin.map { #" data-blyg-origin="\#($0)""# } ?? "")><p>Quoted.</p></blockquote>"#
+        }
+        let content = baked ? html + "<p>The thread.</p>" : "<p>The thread.</p>"
         let document = try decode(ItemDocument.self, """
             {"id":"\(id)","kind":"thread","version":2,"page":"t/\(id)/","created":"\(stamp(created))","updated":"\(stamp(updated))",\
-            "content_html":"<p>The thread.</p>","transclusions":[\(quotes)]}
+            "content_html":"\(content.replacingOccurrences(of: "\"", with: "\\\""))","transclusions":[\(quotes.joined(separator: ","))]}
             """)
         return SavedItem(id: id, kind: "thread", version: showable ? 2 : 3, versionSeenAt: now.addingTimeInterval(-60), document: document)
     }
@@ -53,7 +61,6 @@ struct BurstTests {
         #expect(Set(feed.map(\.document.id)) == ["thread", "p35"])
         let row = try #require(feed.first { $0.document.id == "thread" })
         #expect(row.burstCount == 35)
-        #expect(row.quoteCount == 0) // no baked quotes in this fixture's html: the count comes from transclusions[]
         // Folded, not omitted: the blyg's own page still has all 37.
         #expect(library.blygs[0].posts().count == 37)
         #expect(library.blygs[0].items.count == 37)
@@ -249,5 +256,57 @@ struct BurstTests {
         // Seen first only at that edit, the same posts can't be told from unrelated ones and are left in the feed.
         let late = try await Syncer(fetcher: fetcher).refresh(blyg, now: BlygDate.parse("2026-12-17T18:55:00Z")!)
         #expect(Library(blygs: [late]).timeline(now: BlygDate.parse(BurstFixtures.now)!).count == 6)
+    }
+
+    // Review: the HTML is what readers see, so a thread that only lists a post in transclusions[] hasn't shown it.
+    @Test func aPostListedButNotBakedIntoTheThreadStaysInTheFeed() throws {
+        let items = try [Self.fragment("a", created: 10), Self.thread(names: ["a"], baked: false)]
+        #expect(Set(Self.library(items).timeline(now: Self.now).map(\.document.id)) == ["thread", "a"])
+    }
+
+    // Review: a save file from before the entry kept its version still holds the baked quote's, so it needs no re-download.
+    @Test func aSavedThreadWithoutEntryVersionsFoldsOnItsBakedQuotes() throws {
+        let items = try [Self.fragment("a", created: 10), Self.fragment("b", created: 10, updated: 6, version: 2),
+                         Self.thread(names: ["a", "b@1"], entryVersions: false)]
+        // "b" is baked at version 1 but is at version 2 now: an update, so it stays.
+        let feed = Self.library(items).timeline(now: Self.now)
+        #expect(Set(feed.map(\.document.id)) == ["thread", "b"])
+        #expect(feed.first { $0.document.id == "thread" }?.burstCount == 1)
+    }
+
+    // Review: an older version's or a passage's quote of a post, listed first, must not hide a later full quote of it.
+    @Test func aPostIsFoldedWhicheverOrderItsQuotesComeIn() throws {
+        let part = try Self.fragment("a", created: 10, updated: 6, version: 2)
+        for names in [["a", "~a", "a@2"], ["~a", "a", "a@2"], ["a@2", "~a", "a"]] {
+            let feed = Self.library([part, try Self.thread(names: names)]).timeline(now: Self.now)
+            #expect(feed.map(\.document.id) == ["thread"], "\(names)")
+        }
+    }
+
+    // Review: a confirmed part that is later edited is an update; the thread quoting it again within the window of
+    // its first version must not take it back.
+    @Test func aConfirmedPartsLaterVersionStaysVisibleEvenIfTheThreadQuotesItAgain() throws {
+        var library = Self.library(try [Self.fragment("a", created: 10), Self.thread(updated: 6, names: ["a"])])
+        library.blygs[0].confirmBursts()
+        #expect(library.blygs[0].items["a"]?.burstVersion == 1)
+        let entry = ItemIndex.Entry(id: "a", kind: "fragment", updated: Self.stamp(5), version: 2)
+        let edited = try Self.fragment("a", created: 10, updated: 5, version: 2).document!
+        Syncer(fetcher: FakeFetcher()).apply(edited, entry: entry, to: &library.blygs[0], now: Self.now)
+        #expect(library.blygs[0].items["a"]?.burstOwner == "thread") // kept, bound to version 1
+        library.blygs[0].items["thread"] = try Self.thread(updated: 5, names: ["a@2"])
+        library.blygs[0].confirmBursts()
+        #expect(library.blygs[0].items["a"]?.burstVersion == 1)
+        #expect(Set(library.timeline(now: Self.now).map(\.document.id)) == ["thread", "a"])
+    }
+
+    // Review: a refresh that saved nothing leaves the owners as they were.
+    @Test func aRefreshThatSavesNothingChangesNoBurstOwner() async throws {
+        let fetcher = FakeFetcher(BurstFixtures.responses.mapValues { FakeFetcher.Answer(status: $0.status, body: $0.body) })
+        let blyg = SavedBlyg(origin: BurstFixtures.origin, manifest: Manifest(blyg: "0.4", title: "Burst Notes"), addedAt: Self.now)
+        var first = try await Syncer(fetcher: fetcher).refresh(blyg, now: BlygDate.parse("2026-12-17T18:30:00Z")!)
+        let part = try #require(first.items.values.first { $0.burstOwner != nil })
+        first.items[part.id]?.burstOwner = nil // would be re-claimed by any confirmation pass
+        let again = try await Syncer(fetcher: fetcher).refresh(first, now: BlygDate.parse("2026-12-17T18:40:00Z")!)
+        #expect(again.items[part.id]?.burstOwner == nil)
     }
 }

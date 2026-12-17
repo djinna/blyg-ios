@@ -50,10 +50,11 @@ nonisolated struct Syncer: Sendable {
         let batch = Array(wanted.prefix(maxDocumentsPerRefresh))
 
         let fetched = try await fetchDocuments(batch, origin: blyg.origin, manifest: manifest)
+        var saved = false
         for (entry, document) in fetched {
-            apply(document, entry: entry, to: &blyg, now: now)
+            saved = apply(document, entry: entry, to: &blyg, now: now) || saved
         }
-        blyg.confirmBursts()
+        if saved { blyg.confirmBursts() }
 
         blyg.manifest = manifest
         blyg.lastRefresh = now
@@ -90,11 +91,13 @@ nonisolated struct Syncer: Sendable {
     }
 
     /// Item documents are ground truth (§13.1 rule 1). Highest version wins; a lower one is a replay and is dropped.
-    func apply(_ document: ItemDocument, entry: ItemIndex.Entry, to blyg: inout SavedBlyg, now: Date) {
+    /// Whether it saved anything.
+    @discardableResult
+    func apply(_ document: ItemDocument, entry: ItemIndex.Entry, to blyg: inout SavedBlyg, now: Date) -> Bool {
         let saved = blyg.items[document.id]
-        if let saved, document.version < saved.version { return }
-        if let saved, document.version == saved.version, saved.document != nil { return }
-        guard let kind = ItemKind(rawValue: document.kind) else { return }
+        if let saved, document.version < saved.version { return false }
+        if let saved, document.version == saved.version, saved.document != nil { return false }
+        guard let kind = ItemKind(rawValue: document.kind) else { return false }
         let seenAt = (saved?.version == document.version ? saved?.versionSeenAt : nil) ?? now
         switch kind {
         case .withdrawn:
@@ -102,8 +105,12 @@ nonisolated struct Syncer: Sendable {
             blyg.items[document.id] = SavedItem(id: document.id, kind: kind.rawValue, version: document.version,
                                                 versionSeenAt: seenAt, document: nil)
         case .fragment, .thread:
+            // The owner stays with the item: it was confirmed for the version folded, and a later one matches neither
+            // that owner nor a fresh claim, so it shows as the update it is (§13.7).
             blyg.items[document.id] = SavedItem(id: document.id, kind: kind.rawValue, version: document.version,
-                                                versionSeenAt: seenAt, document: document)
+                                                versionSeenAt: seenAt, document: document,
+                                                burstOwner: saved?.burstOwner, burstVersion: saved?.burstVersion)
         }
+        return true
     }
 }

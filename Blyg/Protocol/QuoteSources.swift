@@ -10,12 +10,35 @@ nonisolated enum QuoteSources {
         var page: URL?
     }
 
+    /// One baked quote as the thread's HTML carries it (§10.2): what it says it quotes, as the bake wrote it.
+    struct Baked: Sendable, Equatable {
+        var origin: URL
+        var id: String
+        /// `data-blyg-version`: the version the quoter baked. Nil when the bake has none.
+        var version: Int?
+        /// `blyg-partial`: one passage of the post, not the post.
+        var partial: Bool
+        /// Inside another baked quote, so quoted by that quote and not by the thread itself.
+        var nested: Bool
+    }
+
     /// `describe` names a quoted item, given its origin (already scoped: the document's own when absent, §10.3) and id.
     static func annotate(_ html: String, ownOrigin: URL, describe: (URL, String) -> Source) -> String {
+        scan(html, ownOrigin: ownOrigin) { describe($0.origin, $0.id) }
+    }
+
+    /// Every baked quote in the HTML, in order, nested ones marked as such.
+    static func baked(in html: String, ownOrigin: URL) -> [Baked] {
+        var found: [Baked] = []
+        _ = scan(html, ownOrigin: ownOrigin) { found.append($0); return Source(title: "") }
+        return found
+    }
+
+    private static func scan(_ html: String, ownOrigin: URL, describe: (Baked) -> Source) -> String {
         guard html.range(of: "blyg-transclusion") != nil,
               let regex = try? NSRegularExpression(pattern: "<blockquote\\b[^>]*>|</blockquote\\s*>", options: [.caseInsensitive])
         else { return html }
-        struct Layer { var quote: Bool; var id: String?; var origin: URL; var partial: Bool }
+        struct Layer { var quote: Bool; var id: String?; var origin: URL; var partial: Bool; var version: Int?; var nested: Bool }
         let text = html as NSString
         var out = ""
         var copied = 0
@@ -28,7 +51,8 @@ nonisolated enum QuoteSources {
                 let end = match.range.location + match.range.length
                 out += text.substring(with: NSRange(location: copied, length: end - copied))
                 copied = end
-                out += line(for: describe(layer.origin, id), partial: layer.partial)
+                out += line(for: describe(Baked(origin: layer.origin, id: id, version: layer.version, partial: layer.partial, nested: layer.nested)),
+                            partial: layer.partial)
             } else {
                 let attributes = Substring(tag.dropFirst("<blockquote".count))
                 let classes = HTMLText.attribute("class", in: attributes)?.split(separator: " ") ?? []
@@ -37,7 +61,9 @@ nonisolated enum QuoteSources {
                     .flatMap { BlygURL.resolve(HTMLText.decodeEntities($0), against: ownOrigin) } ?? enclosing
                 stack.append(Layer(quote: classes.contains("blyg-transclusion"),
                                    id: HTMLText.attribute("data-blyg-id", in: attributes).map(HTMLText.decodeEntities),
-                                   origin: origin, partial: classes.contains("blyg-partial")))
+                                   origin: origin, partial: classes.contains("blyg-partial"),
+                                   version: HTMLText.attribute("data-blyg-version", in: attributes).flatMap { Int(HTMLText.decodeEntities($0)) },
+                                   nested: stack.contains(where: \.quote)))
             }
         }
         out += text.substring(from: copied)

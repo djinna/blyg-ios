@@ -77,6 +77,9 @@ nonisolated struct SavedItem: Codable, Sendable, Equatable {
     /// the thread doesn't release it: a refresh sets it the first time exactly one thread's burst covers the post.
     /// Nil when none was confirmed, and in a file saved before this existed.
     var burstOwner: String?
+    /// The version of this post that was confirmed with `burstOwner`. A later version is an update in its own right:
+    /// it keeps the owner but never matches this, so neither the owner nor another claim folds it again.
+    var burstVersion: Int?
 
     var isShowable: Bool {
         guard let document, document.version == version else { return false }
@@ -141,51 +144,66 @@ nonisolated extension TimelineEntry {
 nonisolated enum Burst {
     static let window: TimeInterval = 15 * 60
 
-    /// The posts of `blyg` that the thread `document` shows whole, as a fold needs: this blyg's own, showable, quoted
-    /// at their current version and in full (never a passage), and not the thread itself. Ids only.
+    /// The posts of `blyg` that the thread `document` shows whole, as a fold needs: this blyg's own, showable, and
+    /// quoted at their current version in full (never a passage), the quote being both in `transclusions[]` and baked
+    /// into the thread's HTML, since the HTML is what readers see. Older save files dropped the entry's version; the
+    /// bake's `data-blyg-version` stands in, so nothing is fetched again. Not the thread itself, each once.
     static func quoted(by document: ItemDocument, in blyg: SavedBlyg) -> [(id: String, part: ItemDocument)] {
-        guard document.kind == ItemKind.thread.rawValue else { return [] }
+        guard document.kind == ItemKind.thread.rawValue, !document.transclusions.isEmpty else { return [] }
         var seen: Set<String> = []
         var found: [(id: String, part: ItemDocument)] = []
-        for quote in document.transclusions where quote.id != document.id && !quote.isPartial && seen.insert(quote.id).inserted {
-            if let origin = quote.origin, BlygURL.resolve(origin, against: blyg.origin) != blyg.origin { continue }
-            guard let item = blyg.items[quote.id], item.isShowable, let part = item.document, quote.version == part.version else { continue }
+        for quote in QuoteSources.baked(in: document.contentHTML, ownOrigin: blyg.origin)
+        where quote.id != document.id && !quote.partial && !quote.nested && quote.origin == blyg.origin && !seen.contains(quote.id) {
+            guard let item = blyg.items[quote.id], item.isShowable, let part = item.document, quote.version == part.version,
+                  document.transclusions.contains(where: { entry in
+                      entry.id == quote.id && !entry.isPartial && (entry.version ?? part.version) == part.version
+                          && (entry.origin.flatMap { BlygURL.resolve($0, against: blyg.origin) } ?? blyg.origin) == blyg.origin
+                  }) else { continue }
+            seen.insert(quote.id)
             found.append((quote.id, part))
         }
         return found
     }
 
-    /// Of those, the ones first published inside the window up to the thread's version and not changed since (a
-    /// later version of a part is an update in its own right). This is the heuristic for a thread version whose earlier
-    /// quote lists this phone never saw, so it can only claim a post that no thread has been confirmed to own.
-    static func publishedWith(_ document: ItemDocument, in blyg: SavedBlyg) -> [String] {
-        guard let published = BlygDate.parse(document.updated) else { return [] }
-        let earliest = published.addingTimeInterval(-window)
-        return quoted(by: document, in: blyg).compactMap { id, part in
-            guard blyg.items[id]?.burstOwner == nil,
-                  let created = BlygDate.parse(part.created), created >= earliest, created <= published,
-                  let updated = BlygDate.parse(part.updated), updated <= published else { return nil }
-            return id
+    /// What the thread `document` folds, in one pass over what it shows whole. `confirmed`: posts confirmed as its own
+    /// at this version, which an edit of the thread past the window keeps together. `fresh`: posts no thread owns yet
+    /// that it was published with: first published inside the window up to its version, and not changed since. That
+    /// is the heuristic for a thread version whose earlier quote lists this phone never saw.
+    static func evaluate(_ document: ItemDocument, in blyg: SavedBlyg) -> (confirmed: [String], fresh: [String]) {
+        let shown = quoted(by: document, in: blyg)
+        guard !shown.isEmpty else { return ([], []) }
+        let published = BlygDate.parse(document.updated)
+        var confirmed: [String] = [], fresh: [String] = []
+        for (id, part) in shown {
+            let item = blyg.items[id]
+            if let owner = item?.burstOwner {
+                if owner == document.id, item?.burstVersion == part.version { confirmed.append(id) }
+                continue
+            }
+            guard let published, let created = BlygDate.parse(part.created), let updated = BlygDate.parse(part.updated),
+                  created >= published.addingTimeInterval(-window), created <= published, updated <= published else { continue }
+            fresh.append(id)
         }
-    }
-
-    /// The posts confirmed as the thread `document`'s own that it still shows whole, which an edit of the thread
-    /// past the window keeps together.
-    static func confirmed(by document: ItemDocument, in blyg: SavedBlyg) -> [String] {
-        quoted(by: document, in: blyg).compactMap { id, _ in blyg.items[id]?.burstOwner == document.id ? id : nil }
+        return (confirmed, fresh)
     }
 }
 
 nonisolated extension SavedBlyg {
     /// Records which thread each post was published with, the first time exactly one thread's burst covers it. Run
-    /// after a refresh, while the thread version that names the post is the one just seen, and so is inside the window.
+    /// after a refresh that saved documents, while the thread version that names the post is the one just seen, and
+    /// so is inside the window.
     mutating func confirmBursts() {
         var claims: [String: [String]] = [:]
         for item in items.values where item.kind == ItemKind.thread.rawValue {
             guard item.isShowable, let document = item.document else { continue }
-            for id in Burst.publishedWith(document, in: self) { claims[id, default: []].append(item.id) }
+            for id in Burst.evaluate(document, in: self).fresh { claims[id, default: []].append(item.id) }
         }
-        for (id, threads) in claims where threads.count == 1 { items[id]?.burstOwner = threads[0] }
+        for (id, threads) in claims where threads.count == 1 {
+            guard var item = items[id] else { continue }
+            item.burstOwner = threads[0]
+            item.burstVersion = item.version
+            items[id] = item
+        }
     }
 }
 
@@ -270,46 +288,52 @@ nonisolated extension Library {
 
         // Fold a thread's burst (§13.7) before the cut, so 36 parts don't use up the window. Only threads in the
         // window are read for what they name; the parts are looked up by id, wherever they sit in time.
-        struct Key: Hashable { var blyg: Int; var id: String }
         // A thread folds its confirmed posts, and the unconfirmed ones its version was published with, except any a
         // second thread's burst covers just the same: which came first isn't known, so that post stays on its own.
-        var fresh: [(thread: Key, parts: [Key])] = []
+        // Each thread is read once, and only threads with something to fold are kept.
+        struct Key: Hashable { var blyg: Int; var id: String }
+        var evaluated: [(thread: Key, confirmed: [Key], fresh: [Key])] = []
         var claims: [Key: Int] = [:]
         for candidate in found where candidate.document.kind == ItemKind.thread.rawValue {
-            let parts = Burst.publishedWith(candidate.document, in: blygs[candidate.blyg]).map { Key(blyg: candidate.blyg, id: $0) }
-            fresh.append((Key(blyg: candidate.blyg, id: candidate.document.id), parts))
-            for part in parts { claims[part, default: 0] += 1 }
+            let read = Burst.evaluate(candidate.document, in: blygs[candidate.blyg])
+            if read.confirmed.isEmpty && read.fresh.isEmpty { continue }
+            let fresh = read.fresh.map { Key(blyg: candidate.blyg, id: $0) }
+            for part in fresh { claims[part, default: 0] += 1 }
+            evaluated.append((Key(blyg: candidate.blyg, id: candidate.document.id),
+                              read.confirmed.map { Key(blyg: candidate.blyg, id: $0) }, fresh))
         }
-        var bursts: [(thread: Key, parts: [Key])] = []
-        for (candidate, claimed) in zip(found.filter { $0.document.kind == ItemKind.thread.rawValue }, fresh) {
-            let parts = Burst.confirmed(by: candidate.document, in: blygs[candidate.blyg]).map { Key(blyg: candidate.blyg, id: $0) }
-                + claimed.parts.filter { claims[$0] == 1 }
-            if !parts.isEmpty { bursts.append((claimed.thread, parts)) }
+        var bursts: [(Key, [Key])] = []
+        for entry in evaluated {
+            let parts = entry.confirmed + entry.fresh.filter { claims[$0] == 1 }
+            if !parts.isEmpty { bursts.append((entry.thread, parts)) }
         }
         guard !bursts.isEmpty else {
             return found.prefix(FeedWindow.maxPosts).map { row(blygs[$0.blyg], $0.document, $0.sortDate) }
         }
         // A post that heads a burst of its own is never folded under another, so each burst keeps a row to sit under
         // (and two threads naming each other can't hide both).
-        let heads = Set(bursts.map(\.thread))
-        for index in bursts.indices { bursts[index].parts.removeAll { heads.contains($0) } }
+        let heads = Set(bursts.map(\.0))
+        for index in bursts.indices { bursts[index].1.removeAll { heads.contains($0) } }
         var owners: [Key: [Int]] = [:]
-        for (index, burst) in bursts.enumerated() { for part in burst.parts { owners[part, default: []].append(index) } }
+        for (index, burst) in bursts.enumerated() { for part in burst.1 { owners[part, default: []].append(index) } }
         var counts: [Key: Int] = [:]
-        for burst in bursts where !burst.parts.isEmpty { counts[burst.thread] = burst.parts.count }
+        for burst in bursts where !burst.1.isEmpty { counts[burst.0] = burst.1.count }
 
         // A part is hidden while a thread that shows it is in the feed. A thread the 200-row cut drops shows nothing,
         // so it lets its parts go, and they take their places in the order: a release can push another thread out,
         // so this runs until every thread with parts hidden is inside the cut (it can only release more, never fewer).
+        // Each pass stops at the 200th visible candidate.
         var released: Set<Int> = []
         var shown: [Candidate] = []
         while true {
-            shown = found.filter { candidate in
-                !(owners[Key(blyg: candidate.blyg, id: candidate.document.id)] ?? []).contains { !released.contains($0) }
+            shown.removeAll(keepingCapacity: true)
+            for candidate in found {
+                if let own = owners[Key(blyg: candidate.blyg, id: candidate.document.id)], own.contains(where: { !released.contains($0) }) { continue }
+                shown.append(candidate)
+                if shown.count == FeedWindow.maxPosts { break }
             }
-            shown.removeSubrange(min(FeedWindow.maxPosts, shown.count)...)
             let inside = Set(shown.map { Key(blyg: $0.blyg, id: $0.document.id) })
-            let dropped = bursts.indices.filter { !released.contains($0) && !bursts[$0].parts.isEmpty && !inside.contains(bursts[$0].thread) }
+            let dropped = bursts.indices.filter { !released.contains($0) && !bursts[$0].1.isEmpty && !inside.contains(bursts[$0].0) }
             if dropped.isEmpty { break }
             released.formUnion(dropped)
         }
