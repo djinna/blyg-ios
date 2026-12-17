@@ -1,3 +1,4 @@
+import AVFoundation
 import PhotosUI
 import SwiftUI
 
@@ -17,6 +18,9 @@ struct ComposerView: View {
     /// True while picked photos are being read; Add and Post wait for it, so no photo is missed or reordered.
     @State private var importing = false
     @State private var photos: [PickedPhoto] = []
+    @State private var showingCamera = false
+    /// Why a taken photo has no copy in Photos, by photo. It never holds up the post.
+    @State private var copyNotes: [PickedPhoto.ID: String] = [:]
     /// What each blyg's Studio said when asked whether it bakes photo widths, by blyg. Only a confirmed answer for the
     /// blyg being posted to shows the Size control or writes a width.
     @State private var bakesWidth: [URL: Bool] = [:]
@@ -116,16 +120,11 @@ struct ComposerView: View {
                             photoRow($photo)
                         }
                         if photos.count < PostLimits.maxPhotos {
-                            let pickLabel = photos.isEmpty ? "Add photos" : "Add more photos"
-                            let pickFont = theme.apparatus
-                            PhotosPicker(selection: $pickedItems, maxSelectionCount: PostLimits.maxPhotos - photos.count,
-                                         selectionBehavior: .ordered, matching: .images) {
-                                Label(pickLabel, systemImage: "photo")
-                                    .font(pickFont)
-                                    .frame(minHeight: 44)
+                            // Side by side, or one under the other where the text is too large for that.
+                            ViewThatFits(in: .horizontal) {
+                                HStack(spacing: 24) { addPhotoButtons }
+                                VStack(alignment: .leading, spacing: 0) { addPhotoButtons }
                             }
-                            .disabled(importing)
-                            .accessibilityIdentifier("addPhotos")
                             if importing {
                                 HStack(spacing: 6) {
                                     ProgressView()
@@ -201,6 +200,9 @@ struct ComposerView: View {
                 if photos.isEmpty, let count = LaunchFlags.value(after: LaunchFlags.seedPhotos).flatMap(Int.init) { photos = Self.seededPhotos(count) }
                 #endif
             }
+            .fullScreenCover(isPresented: $showingCamera) {
+                CameraPicker(onTake: take).ignoresSafeArea()
+            }
             .onChange(of: pickedItems) { _, items in loadPhotos(items) }
             .task(id: SizeProbe(target: target, hasPhotos: !photos.isEmpty)) {
                 guard let target, !photos.isEmpty, bakesWidth[target] == nil else { return }
@@ -220,6 +222,95 @@ struct ComposerView: View {
             }
         }
     }
+
+    /// The system picker, and beside it the camera where there is one.
+    @ViewBuilder private var addPhotoButtons: some View {
+        let pickLabel = photos.isEmpty ? "Add photos" : "Add more photos"
+        let pickFont = theme.apparatus
+        PhotosPicker(selection: $pickedItems, maxSelectionCount: PostLimits.maxPhotos - photos.count,
+                     selectionBehavior: .ordered, matching: .images) {
+            Label(pickLabel, systemImage: "photo")
+                .font(pickFont)
+                .frame(minHeight: 44)
+        }
+        .disabled(importing)
+        .accessibilityIdentifier("addPhotos")
+        if hasCamera {
+            Button(action: openCamera) {
+                Label("Take photo", systemImage: "camera")
+                    .font(theme.apparatus)
+                    .frame(minHeight: 44)
+            }
+            .disabled(importing)
+            .accessibilityIdentifier("takePhoto")
+        }
+    }
+
+    private var hasCamera: Bool {
+        #if DEBUG
+        if LaunchFlags.has(LaunchFlags.stubCamera) { return true }
+        #endif
+        return UIImagePickerController.isSourceTypeAvailable(.camera)
+    }
+
+    private func openCamera() {
+        textFocused = false
+        error = nil
+        #if DEBUG
+        if LaunchFlags.has(LaunchFlags.stubCamera) {
+            let shot = Self.stubShot()
+            take(shot.image, metadata: shot.metadata)
+            return
+        }
+        #endif
+        // Refused, the camera opens black and says nothing, so ask before opening it and say so here instead.
+        // This is the system's own question, asked once; afterwards it answers at once.
+        Task {
+            if await AVCaptureDevice.requestAccess(for: .video) {
+                showingCamera = true
+            } else {
+                error = "Blyglet can't use the camera. You can allow it in Settings."
+            }
+        }
+    }
+
+    /// A taken photo joins the picked ones, and the full file is saved to Photos at once, posted or not.
+    private func take(_ image: UIImage, metadata: [String: Any]) {
+        guard photos.count < PostLimits.maxPhotos else { return }
+        importing = true // Add and Post wait, as for picked photos
+        nonisolated(unsafe) let metadata = metadata // the camera's own values, which nothing changes once handed over
+        Task {
+            defer { importing = false }
+            guard let shot = await CameraPhoto.prepare(image, metadata: metadata),
+                  let photo = try? PickedPhoto(upload: shot.upload) else {
+                error = "Couldn't use that photo."
+                return
+            }
+            photos.append(photo)
+            Task { // apart from the import, so Post doesn't wait on the Photos permission
+                switch await PhotoCopy.save(shot.file) {
+                case .saved: break
+                case .refused: copyNotes[photo.id] = "Not saved to Photos, but still in this post. To keep copies, allow Blyglet to add photos in Settings."
+                case .failed: copyNotes[photo.id] = "Couldn't save a copy to Photos. The photo is still in this post."
+                }
+            }
+        }
+    }
+
+    #if DEBUG
+    /// What `-stubCamera` hands over in the camera's place: a sensor-shaped picture held upright, with a date.
+    private static func stubShot() -> (image: UIImage, metadata: [String: Any]) {
+        let size = CGSize(width: 4032, height: 3024)
+        let format = UIGraphicsImageRendererFormat.default()
+        format.scale = 1
+        let flat = UIGraphicsImageRenderer(size: size, format: format).image { context in
+            UIColor.systemTeal.setFill()
+            context.fill(CGRect(origin: .zero, size: size))
+        }
+        let image = flat.cgImage.map { UIImage(cgImage: $0, scale: 1, orientation: .right) } ?? flat
+        return (image, ["{Exif}": ["DateTimeOriginal": "2026:12:01 10:30:00"]])
+    }
+    #endif
 
     /// The Studio's name for the replied-to blyg, when it can quote from it.
     private var quoteSubscription: String? {
@@ -419,6 +510,10 @@ struct ComposerView: View {
                 .frame(minHeight: 44)
             if canSizePhotos { PhotoSizePicker(size: photo.upload.size).frame(minHeight: 44) }
             let id = photo.wrappedValue.id // read before the list changes, not from the row's binding while it does
+            if let note = copyNotes[id] {
+                Text(note).font(theme.apparatus).foregroundStyle(theme.soft)
+                    .accessibilityIdentifier("photoCopyNote")
+            }
             Button("Remove photo", role: .destructive) { photos.removeAll { $0.id == id } }
                 .font(theme.apparatus)
                 .frame(minHeight: 44)

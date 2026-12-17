@@ -82,6 +82,8 @@
         "GENERATE_INFOPLIST_FILE": "YES",
         "INFOPLIST_KEY_CFBundleDisplayName": "Blyglet",
         "INFOPLIST_KEY_ITSAppUsesNonExemptEncryption": "NO",
+        "INFOPLIST_KEY_NSCameraUsageDescription": "Blyglet uses the camera to take a photo for your post.",
+        "INFOPLIST_KEY_NSPhotoLibraryAddUsageDescription": "Blyglet saves a copy of each photo you take with it to your photo library.",
         "INFOPLIST_KEY_UIApplicationSceneManifest_Generation": "YES",
         "INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents": "YES",
         "INFOPLIST_KEY_UILaunchScreen_Generation": "YES",

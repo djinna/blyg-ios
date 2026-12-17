@@ -4,6 +4,11 @@
 
 ## Versions
 
+### Unreleased: take a photo from the composer
+- **Take photo** sits beside Add photos, and is hidden where there's no camera. A shot joins the picked photos (description, Size, Remove, four at most). A full-size copy is saved to Photos as soon as it's kept, with add-only access; a refused or failed save says so under the photos and never holds up the post.
+- The share sheet is unchanged. A shot carries its date and no place.
+- Checked on an iOS 27.2 simulator with a generated shot in the camera's place (`-stubCamera`); the real save to Photos is `LivePhotosUITests`, run with `TEST_RUNNER_BLYG_LIVE_PHOTOS=1`. The real camera has not been tried on a phone.
+
 ### Uploaded in build 15: Apple Watch app (2026-12-09)
 - **Post from your wrist:** New post (speak, scribble or type), check the words and blyg, Post. Text only, no reading. A complication opens New post, and "Post to Blyglet" works in Siri, Shortcuts and the Action button.
 - **Needs the iPhone nearby** with Blyglet connected to a blyg; the watch holds no token (decision below).
@@ -138,6 +143,7 @@
   - **Before any tap, only the shared page's own site is asked:** same host and port, redirects included. A page whose blyg is on another host isn't offered; Add a blyg still finds it.
   - **One resolver for both targets** (`Shared/Network/Resolver.swift`); the extension asks it for blygs only, which skips parsing plain feeds. Every download now stops at 8 MB as it arrives, not after.
   - *Beat:* an App Group holding the library; resolving again in the extension by its own code (a rule built twice drifts).
+- **A taken photo is put together as a file, and its original saved to Photos at once (2026-12-16).** Jenna's choice: keep the full photo too. The system camera hands over pixels and metadata apart, so `CameraPhoto` writes them into one JPEG (date taken kept, no GPS) that both the post path and Photos get; the planned photo stamp reads its date from there, and its stamped copy goes beside this original. Add-only access, asked at the first shot. *Beat:* saving at Post (a cancelled post would lose the shot); saving the upload (2048 px, no date); `UIImageWriteToSavedPhotosAlbum` (drops the metadata).
 
 - **The Apple Watch app only posts (2026-12-09).** Jenna's ask: "No reading, just quick posts". Plan agreed on a card:
   - Route A: the watch holds no token. It sends `{draft id, origin, text}` to the iPhone over WatchConnectivity and the iPhone posts with its Keychain token, so the privacy page's "tied to this phone" still holds. The iPhone sends the watch origins and titles as application context. Cost: the phone must be nearby.

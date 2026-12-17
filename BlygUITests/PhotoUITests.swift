@@ -1,8 +1,8 @@
 import XCTest
 
-/// Several photos in the composer, with generated pictures standing in for the system picker (`-seedPhotos`, DEBUG):
-/// the simulator's photo library can't be filled by script. This checks the composer's cap, descriptions and Remove
-/// against fixture answers; it does not exercise the real picker or a real publish.
+/// Photos in the composer, with generated pictures standing in for the system picker (`-seedPhotos`, DEBUG) and for
+/// the system camera (`-stubCamera`): this suite covers the composer without using either. It checks the composer's
+/// cap, descriptions and Remove against fixture answers, not the real picker, camera or a real publish.
 final class PhotoUITests: XCTestCase {
     override func setUpWithError() throws { continueAfterFailure = false }
 
@@ -36,6 +36,105 @@ final class PhotoUITests: XCTestCase {
         XCTAssertTrue(post.isEnabled, "photos alone are enough to post")
         post.tap()
         XCTAssertTrue(app.buttons["composeButton"].waitForExistence(timeout: 15), "the composer closes after posting")
+    }
+
+    @MainActor
+    func testWithNoCameraThereIsNoTakePhotoButton() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["-useFixtures", "-inMemoryLibrary", "-seedBlyg", "sample.example", "-connectToken", "fixture-token",
+                               "-openComposer"]
+        app.launch()
+        XCTAssertTrue(app.buttons["addPhotos"].waitForExistence(timeout: 15), app.debugDescription)
+        XCTAssertFalse(app.buttons["takePhoto"].exists, "the simulator has no camera")
+    }
+
+    /// The composer with `-stubCamera` standing in for the system camera and `-stubPhotoCopy` for Photos, so a run
+    /// leaves nothing in the library. `LivePhotosUITests` checks the real save.
+    @MainActor
+    private func launchWithStubCamera(copy: String, largestText: Bool = false) -> XCUIApplication {
+        let app = XCUIApplication()
+        app.launchArguments = ["-useFixtures", "-inMemoryLibrary", "-seedBlyg", "sample.example", "-connectToken", "fixture-token",
+                               "-openComposer", "-stubCamera", "-stubPhotoCopy", copy]
+            + (largestText ? ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"] : [])
+        app.launch()
+        return app
+    }
+
+    @MainActor
+    func testTakenPhotosFillTheSameFourPlacesAsPickedOnesAndPost() throws {
+        let app = launchWithStubCamera(copy: "saved")
+        let take = app.buttons["takePhoto"]
+        XCTAssertTrue(take.waitForExistence(timeout: 15), app.debugDescription)
+
+        let remove = app.buttons.matching(identifier: "Remove photo")
+        for count in 1...4 {
+            take.tap()
+            XCTAssertTrue(remove.element(boundBy: count - 1).waitForExistence(timeout: 10))
+        }
+        XCTAssertEqual(remove.count, 4)
+        XCTAssertFalse(take.exists, "no more photos can be taken at the cap")
+        XCTAssertFalse(app.buttons["addPhotos"].exists)
+        XCTAssertEqual(app.textFields.matching(NSPredicate(format: "placeholderValue BEGINSWITH %@", "Describe the photo")).count, 4)
+        let sizes = app.segmentedControls.matching(identifier: "photoSize")
+        XCTAssertTrue(sizes.firstMatch.waitForExistence(timeout: 15))
+        XCTAssertEqual(sizes.count, 4, "one Size control per taken photo")
+
+        remove.element(boundBy: 0).tap()
+        XCTAssertTrue(take.waitForExistence(timeout: 5), "below the cap, more can be taken")
+        app.buttons["postButton"].tap()
+        XCTAssertTrue(app.buttons["composeButton"].waitForExistence(timeout: 15), "the composer closes after posting")
+    }
+
+    @MainActor
+    func testARefusedCopyToPhotosKeepsThePhotoAndStillPosts() throws {
+        try checkUnsavedCopy("refused", says: "Not saved to Photos, but still in this post.")
+    }
+
+    @MainActor
+    func testAFailedCopyToPhotosKeepsThePhotoAndStillPosts() throws {
+        try checkUnsavedCopy("failed", says: "Couldn't save a copy to Photos.")
+    }
+
+    /// Each unsaved shot says so on its own row, and removing one takes only its own note.
+    @MainActor
+    private func checkUnsavedCopy(_ outcome: String, says: String) throws {
+        let app = launchWithStubCamera(copy: outcome)
+        let take = app.buttons["takePhoto"]
+        XCTAssertTrue(take.waitForExistence(timeout: 15), app.debugDescription)
+        let remove = app.buttons.matching(identifier: "Remove photo")
+        let notes = app.staticTexts.matching(identifier: "photoCopyNote")
+        for count in 1...2 {
+            take.tap()
+            XCTAssertTrue(remove.element(boundBy: count - 1).waitForExistence(timeout: 10))
+            XCTAssertTrue(notes.element(boundBy: count - 1).waitForExistence(timeout: 10), app.debugDescription)
+        }
+        XCTAssertTrue(notes.firstMatch.label.hasPrefix(says), notes.firstMatch.label)
+
+        remove.element(boundBy: 0).tap()
+        XCTAssertEqual(remove.count, 1)
+        XCTAssertEqual(notes.count, 1, "the other shot keeps its note")
+        let post = app.buttons["postButton"]
+        XCTAssertTrue(post.isEnabled)
+        post.tap()
+        XCTAssertTrue(app.buttons["composeButton"].waitForExistence(timeout: 15), "the composer closes after posting")
+    }
+
+    @MainActor
+    func testTakePhotoSitsBesideAddPhotosAndUnderItAtTheLargestText() throws {
+        for largestText in [false, true] {
+            let app = launchWithStubCamera(copy: "saved", largestText: largestText)
+            let take = app.buttons["takePhoto"], add = app.buttons["addPhotos"]
+            XCTAssertTrue(take.waitForExistence(timeout: 15), app.debugDescription)
+            XCTAssertTrue(add.exists)
+            if largestText {
+                XCTAssertGreaterThanOrEqual(take.frame.minY, add.frame.maxY, "one under the other")
+                XCTAssertEqual(take.frame.minX, add.frame.minX, accuracy: 2)
+            } else {
+                XCTAssertGreaterThan(take.frame.minX, add.frame.maxX, "side by side")
+                XCTAssertEqual(take.frame.midY, add.frame.midY, accuracy: 2)
+            }
+            app.terminate()
+        }
     }
 
     /// Fixture Studios stand in for Studio 0.78.1 (bakes the width) and 0.65.0 (prints the braces).
