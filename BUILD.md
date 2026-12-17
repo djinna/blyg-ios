@@ -8,6 +8,7 @@
 - **Take photo** (before the date stamp, below, joined it) sits beside Add photos, and is hidden where there's no camera. A shot joins the picked photos (description, Size, Remove, four at most). A full-size copy is saved to Photos as soon as it's kept, with add-only access; a refused or failed save says so under the photos and never holds up the post.
 - The share sheet is unchanged. A shot carries its date and no place.
 - Checked on an iOS 27.2 simulator with a generated shot in the camera's place (`-stubCamera`); the real save to Photos is `LivePhotosUITests`, run with `TEST_RUNNER_BLYG_LIVE_PHOTOS=1`. The real camera has not been tried on a phone.
+- The test that Take photo is hidden without a camera launches with `-noCamera` (DEBUG), so it no longer depends on the simulator having none: the same iOS 27.2 simulator reported a camera on one Mac and none on another (lesson below).
 
 ### Unreleased: date stamp on photos (2026-12-16)
 - Under Size, each photo in the composer and the share sheet has **Date stamp**, whose subtitle is the line it draws; when on, **Corner** (four corners) and **Place**. A tester asked for it.
