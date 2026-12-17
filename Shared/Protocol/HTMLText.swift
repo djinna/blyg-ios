@@ -408,7 +408,9 @@ nonisolated enum HTMLText {
 
     /// The first `length` characters of `plainText(from: html)` and the `spans` in them. A post that may have any
     /// is read once, and only up to where the excerpt ends, the tracker's text being the excerpt: so styling a row
-    /// costs the timeline build little or nothing over its words alone.
+    /// costs the timeline build little or nothing over its words alone. When characters of several scalars stop
+    /// that read before 600 characters, the text is read again in full (`plainText`) and scanned a second time for
+    /// its spans.
     static func excerpt(from html: String, length: Int) -> (text: String, links: [Link], styles: [StyleSpan]) {
         if mayHaveSpans(html) {
             let tracker = LinkTracker(limit: length)
