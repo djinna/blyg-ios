@@ -279,6 +279,7 @@ struct ComposerView: View {
     private var hasCamera: Bool {
         #if DEBUG
         if LaunchFlags.has(LaunchFlags.stubCamera) { return true }
+        if LaunchFlags.has(LaunchFlags.noCamera) { return false }
         #endif
         return UIImagePickerController.isSourceTypeAvailable(.camera)
     }

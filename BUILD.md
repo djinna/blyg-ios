@@ -8,6 +8,7 @@
 - **Take photo** sits beside Add photos, and is hidden where there's no camera. A shot joins the picked photos (description, Size, Remove, four at most). A full-size copy is saved to Photos as soon as it's kept, with add-only access; a refused or failed save says so under the photos and never holds up the post.
 - The share sheet is unchanged. A shot carries its date and no place.
 - Checked on an iOS 27.2 simulator with a generated shot in the camera's place (`-stubCamera`); the real save to Photos is `LivePhotosUITests`, run with `TEST_RUNNER_BLYG_LIVE_PHOTOS=1`. The real camera has not been tried on a phone.
+- The test that Take photo is hidden without a camera launches with `-noCamera` (DEBUG), so it no longer depends on the simulator having none: the same iOS 27.2 simulator reported a camera on one Mac and none on another (lesson below).
 
 ### Uploaded in build 15: Apple Watch app (2026-12-09)
 - **Post from your wrist:** New post (speak, scribble or type), check the words and blyg, Post. Text only, no reading. A complication opens New post, and "Post to Blyglet" works in Siri, Shortcuts and the Action button.
@@ -328,6 +329,7 @@
 
 ## Lessons
 
+- **Whether a simulator has a camera depends on the Mac it runs on.** The same iOS 27.2 simulator runtime reported a camera to the app on one Mac and none on another, so a UI test that took "the simulator has no camera" for granted failed on the first. A UI test about the camera now says which case it means: `-stubCamera` or `-noCamera`.
 - **Before guessing an address, read what the document already carries.** The line under a quote guessed the quoted post's page from its id, while every quote Studio publishes from another blyg carries that page in its citation (`transclusions[].cited.url`), which the app didn't decode.
 - **A rule built twice drifts.** "A blyg you unfollow isn't followed again by a list being worked through" had one copy for Studio lists and one for blogrolls, and only the Studio's checked again once the address had resolved. One check in the follow path both go through now serves both.
 - **Write the note in the same step as the change it's about.** A blyg a Studio follows was added to the library and saved, and only marked as dealt with once its posts had been fetched. Unfollowed in that gap, with the app then closed, it looked new at the next launch and came back.
