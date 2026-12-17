@@ -8,8 +8,9 @@ cd "${0:A:h}/.."
 OUT=DerivedData.noindex
 export TEST_LOG=${TEST_LOG:-$OUT/test.log}
 mkdir -p $OUT ${TEST_LOG:h}; : >$TEST_LOG
+UDID=$(scripts/simulator.sh --id)
 print "Building for testing (log: $TEST_LOG)"
-xcodebuild -scheme Blyg -destination "platform=iOS Simulator,name=${BLYG_SIMULATOR:-Blyglet-agent}" \
+xcodebuild -scheme Blyg -destination "platform=iOS Simulator,id=$UDID" \
   -derivedDataPath $OUT build-for-testing >>$TEST_LOG 2>&1 || {
   grep -E 'error:' $TEST_LOG | sort -u | head -20 || true; print -u2 "Build failed. Log: $TEST_LOG"; exit 1; }
 status=0

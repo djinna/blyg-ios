@@ -4,10 +4,11 @@
 # or the UI test runner ends the other's copy, a unit-test run's host app takes the screen from a UI test, and
 # xcodebuild shuts down a simulator it booted when its own run ends. A second user waits here until the first is done.
 # The command gets the simulator in SIMULATOR_NAME and SIMULATOR_UDID. BLYG_SIMULATOR names another simulator,
-# which takes turns of its own.
+# which takes turns of its own. `scripts/simulator.sh --id` prints the id without taking a turn: xcodebuild's
+# `name=` destination means the newest iOS installed, so it misses a simulator on an older one.
 set -euo pipefail
 zmodload zsh/system
-(( $# )) || { print -u2 "Usage: scripts/simulator.sh <command> [arguments]"; exit 2; }
+(( $# )) || { print -u2 "Usage: scripts/simulator.sh <command> [arguments], or scripts/simulator.sh --id"; exit 2; }
 NAME=${BLYG_SIMULATOR:-Blyglet-agent}
 UDIDS=(${(f)"$(xcrun simctl list devices available -j | python3 -I -c 'import json, sys
 for devices in json.load(sys.stdin)["devices"].values():
@@ -17,6 +18,7 @@ case ${#UDIDS} in
   1) ;;
   *) print -u2 "${#UDIDS} simulators are named $NAME, so it isn't clear whose turn is whose. Keep one."; exit 1 ;;
 esac
+[[ $1 == --id ]] && { print $UDIDS[1]; exit 0; }
 TURNS=$HOME/Library/Caches/blyg-ios/simulator-turns
 mkdir -p $TURNS
 LOCK=$TURNS/$UDIDS[1].lock
