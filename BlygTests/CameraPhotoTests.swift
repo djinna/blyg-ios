@@ -28,19 +28,19 @@ struct CameraPhotoTests {
         (properties["{Exif}"] as? [String: Any])?["DateTimeOriginal"] as? String
     }
 
-    @Test func aTakenPhotoKeepsItsDateAndOrientationAndHasNoLocation() throws {
-        let metadata: [String: Any] = [
+    @Test func aTakenPhotoKeepsItsDateAndOrientationAndHasNoLocation() async throws {
+        nonisolated(unsafe) let metadata: [String: Any] = [
             "{Exif}": ["DateTimeOriginal": "2026:12:01 10:30:00"],
             "{TIFF}": ["DateTime": "2026:12:01 10:30:00", "Make": "Apple"],
             "{GPS}": ["Latitude": 51.5, "LatitudeRef": "N", "Longitude": 0.1, "LongitudeRef": "W"],
         ]
-        let data = try #require(CameraPhoto.data(from: shot(), metadata: metadata))
-        let kept = try properties(data)
+        let taken = try #require(await CameraPhoto.prepare(shot(), metadata: metadata))
+        let kept = try properties(taken.file)
         #expect(dateTaken(kept) == "2026:12:01 10:30:00")
         #expect(kept["{GPS}"] == nil)
-        #expect(UIImage(data: data)?.size == CGSize(width: 300, height: 400), "upright, at full size")
+        #expect(UIImage(data: taken.file)?.size == CGSize(width: 300, height: 400), "upright, at full size")
 
-        let upload = try PickedPhoto(data: data).upload
+        let upload = taken.upload
         #expect(UIImage(data: upload.data)?.size == CGSize(width: 300, height: 400))
         #expect(try properties(upload.data)["{GPS}"] == nil)
     }

@@ -11,6 +11,7 @@ title: Blyglet privacy policy
 ## What stays on your phone
 
 - **The blygs and feeds you follow, and copies of their posts**, so the app opens instantly and works offline. Unfollowing a blyg deletes its copy. Deleting Blyglet removes its local library, but photos saved to Photos stay there.
+- **The blygs and feeds you follow, and copies of their posts**, so the app opens instantly and works offline. Unfollowing a blyg deletes its copy. Deleting Blyglet removes its local library, but photos saved to Photos stay there.
 - **The addresses of the blygs you follow, and any you've asked to follow from the share sheet,** kept in the iPhone's Keychain so the Share extension and the app can tell each other. Not synced to iCloud. iOS may keep Keychain entries after you delete the app.
 - **Posting tokens**, one for each blyg you connect, kept in the iPhone's Keychain. They're tied to this phone: not synced to iCloud, and they can't be restored onto a different phone. Disconnecting a blyg, or unfollowing it, deletes its token.
 

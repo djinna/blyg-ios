@@ -35,12 +35,13 @@ final class LivePhotosUITests: XCTestCase {
         add(shot)
     }
 
-    /// The saved file itself is inspected in the simulator's library after the run.
+    /// No warning is all the app shows. That a copy was saved, and what is in it, is checked by looking for a new
+    /// asset in the simulator's library after the run.
     @MainActor
-    func testAllowedTheShotIsSavedWithNoWarning() throws {
+    func testAllowedTheShotShowsNoWarning() throws {
         let app = takeOne(answering: "Allow")
         XCTAssertFalse(app.staticTexts["photoCopyNote"].waitForExistence(timeout: 5))
-        keepScreenshot(of: app, "taken-and-saved")
+        keepScreenshot(of: app, "taken-no-warning")
     }
 
     @MainActor
