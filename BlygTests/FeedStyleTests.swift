@@ -92,7 +92,8 @@ struct FeedStyleTests {
         #expect(long.text == String(repeating: "é x ", count: 150))
         #expect(long.styles.count == 150)
         let entities = HTMLText.excerpt(from: "<p>  Tom &amp;<em> Jerry</em>\r\n</p><p>AT&<b>T</b></p>", length: 600)
-        #expect(entities.text == "Tom & Jerry\nAT&T")
+        // A CRLF in the markup is one character and not a line break, as `plainText` has it.
+        #expect(entities.text == "Tom & Jerry\r\n\nAT&T")
         #expect(entities.styles.map { String(Array(entities.text)[$0.range]) } == ["Jerry", "T"])
     }
 
