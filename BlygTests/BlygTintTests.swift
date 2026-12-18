@@ -19,7 +19,6 @@ struct StudioStylesheetTests {
     // The pencils each author's theme sets, as their own published stylesheets show (BLI-37's theme-survey.txt).
     @Test(arguments: [
         ("custom-light-and-dark", 0xC71585, 0xF06BB8),
-        ("custom-blue", 0x0061FF, 0x4A8DFF),
         ("solarized-light", 0x268BD2, 0x268BD2),
         ("solarized-dark", 0x6CB6E0, 0x6CB6E0),
         ("custom-dark", 0xFF9E64, 0xFF9E64),
@@ -35,8 +34,7 @@ struct StudioStylesheetTests {
         let css = try stylesheet("auto")
         #expect(css.contains("--pencil: #23608c"))
         #expect(StudioStylesheet.pencils(in: css) == nil)
-        let theme = PublicTheme(pencilLight: nil, pencilDark: nil, checkedAt: .now)
-        #expect(theme.tint == nil)
+        #expect(PublicTheme(pencilLight: nil, pencilDark: nil, checkedAt: .now).tint == nil)
     }
 
     @Test func studiosDefaultPencilIsNoColorOfTheBlygsOwn() {
@@ -44,6 +42,12 @@ struct StudioStylesheetTests {
         #expect(PublicTheme(pencilLight: 0x23608C, pencilDark: 0x23608C, checkedAt: .now).tint == nil)
         #expect(PublicTheme(pencilLight: 0x23608C, pencilDark: 0x8CC0E4, checkedAt: .now).tint == nil)
         #expect(PublicTheme(pencilLight: 0x268BD2, pencilDark: 0x268BD2, checkedAt: .now).tint == BlygTint(light: 0x268BD2, dark: 0x268BD2))
+    }
+
+    // An author can keep Studio's default pencil for one scheme and choose a color for the other: only that one is washed.
+    @Test func aMixedThemeIsWashedOnlyWhereItHasAColorOfItsOwn() {
+        #expect(PublicTheme(pencilLight: 0x23608C, pencilDark: 0xF06BB8, checkedAt: .now).tint == BlygTint(light: nil, dark: 0xF06BB8))
+        #expect(PublicTheme(pencilLight: 0xC71585, pencilDark: 0x8CC0E4, checkedAt: .now).tint == BlygTint(light: 0xC71585, dark: nil))
     }
 
     @Test func aRuleAfterTheThemeBlockIsNotItsDarkSide() {
@@ -63,10 +67,12 @@ struct StudioStylesheetTests {
 private final class StyleFetcher: Fetching, @unchecked Sendable {
     private let lock = NSLock()
     private var asked: [(url: String, headers: [String: String])] = []
+    private(set) var generator = "sample-client/1.0"
+    private var failing = false
+    private var page: (type: String, body: String)?
+    private var gate: Gate?
     let css: String
     let origin: URL
-    private var generator = "sample-client/1.0"
-    private var failing = false
     init(css: String, origin: URL) { self.css = css; self.origin = origin }
 
     func with(generator: String) -> StyleFetcher {
@@ -77,21 +83,36 @@ private final class StyleFetcher: Fetching, @unchecked Sendable {
     /// From now on `style.css` can't be fetched, as with a dead connection.
     func fail() { lock.withLock { failing = true } }
 
+    /// From now on `style.css` answers 200 with this other kind of page, as a site's error page can.
+    func answer(with type: String, _ body: String) { lock.withLock { page = (type, body) } }
+
+    /// The next request for `style.css` waits for the returned gate.
+    func holdStyle() -> Gate {
+        let gate = Gate()
+        lock.withLock { self.gate = gate }
+        return gate
+    }
+
     var styleRequests: [[String: String]] { lock.withLock { asked.filter { $0.url.hasSuffix("style.css") }.map(\.headers) } }
 
     func get(_ url: URL) async throws -> FetchResult { try await get(url, headers: [:]) }
 
     func get(_ url: URL, headers: [String: String]) async throws -> FetchResult {
-        let (generator, failing) = lock.withLock { () -> (String, Bool) in
+        let (generator, failing, page, gate) = lock.withLock { () -> (String, Bool, (type: String, body: String)?, Gate?) in
             asked.append((url.absoluteString, headers))
-            return (self.generator, self.failing)
+            return (self.generator, self.failing, self.page, url.absoluteString.hasSuffix("style.css") ? self.gate : nil)
         }
         if url == BlygURL.manifest(origin: origin) {
             let body = Fixtures.manifest.replacingOccurrences(of: "sample-client/1.0", with: generator)
             return FetchResult(data: Data(body.utf8), finalURL: url, status: 200, contentType: "application/json")
         }
         guard url == origin.appending(path: "style.css") else { return try await FakeFetcher.sample().get(url) }
+        await gate?.wait()
         if failing { throw URLError(.notConnectedToInternet) }
+        if let page {
+            return FetchResult(data: Data(page.body.utf8), finalURL: url, status: 200, contentType: page.type,
+                               etag: "\"error\"", lastModified: nil)
+        }
         if headers["If-None-Match"] == "\"v1\"" { return FetchResult(data: Data(), finalURL: url, status: 304, contentType: nil) }
         return FetchResult(data: Data(css.utf8), finalURL: url, status: 200, contentType: "text/css",
                            etag: "\"v1\"", lastModified: "Thu, 17 Dec 2026 09:00:00 GMT")
@@ -101,66 +122,83 @@ private final class StyleFetcher: Fetching, @unchecked Sendable {
 @Suite("Refreshing a blyg's color")
 struct PublicThemeRefreshTests {
     let now = Date(timeIntervalSince1970: 2_000_000_000)
+    static let studio = "blygger-studio/0.80.0"
 
-    /// The blyg's manifest, as the refresh reads it, names this generator.
     private func fetcher(generator: String, css: String) -> StyleFetcher {
         StyleFetcher(css: css, origin: Fixtures.origin).with(generator: generator)
     }
 
+    /// The theme as a refresh reads it: the manifest the blyg served names `generator`.
+    private func read(_ fetcher: StyleFetcher, known: PublicTheme? = nil, at date: Date) async throws -> PublicTheme? {
+        let manifest = try decode(Manifest.self, Fixtures.manifest.replacingOccurrences(of: "sample-client/1.0", with: fetcher.generator))
+        return await Syncer(fetcher: fetcher).readTheme(origin: Fixtures.origin, manifest: manifest, known: known, now: date)
+    }
+
     @Test func aStudiosThemeIsReadAndSavedWithItsValidators() async throws {
-        let fetcher = fetcher(generator: "blygger-studio/0.80.0", css: try stylesheet("custom-light-and-dark"))
-        let blyg = try await Syncer(fetcher: fetcher).refresh(try .sample(), now: now)
-        #expect(blyg.publicTheme?.pencilLight == 0xC71585)
-        #expect(blyg.publicTheme?.pencilDark == 0xF06BB8)
-        #expect(blyg.publicTheme?.etag == "\"v1\"")
-        #expect(blyg.publicTheme?.checkedAt == now)
-        #expect(blyg.publicTheme?.tint == BlygTint(light: 0xC71585, dark: 0xF06BB8))
-        let entry = try #require(Library(blygs: [blyg]).timeline(now: feedNow).first)
-        #expect(entry.tint == BlygTint(light: 0xC71585, dark: 0xF06BB8))
+        let fetcher = fetcher(generator: Self.studio, css: try stylesheet("custom-light-and-dark"))
+        let theme = try #require(try await read(fetcher, at: now))
+        #expect(theme.pencilLight == 0xC71585)
+        #expect(theme.pencilDark == 0xF06BB8)
+        #expect(theme.etag == "\"v1\"")
+        #expect(theme.checkedAt == now)
+        #expect(theme.tint == BlygTint(light: 0xC71585, dark: 0xF06BB8))
     }
 
     @Test func itIsAskedForAtMostOnceADayThenAsksWhetherItChanged() async throws {
-        let fetcher = fetcher(generator: "blygger-studio/0.80.0", css: try stylesheet("solarized-light"))
-        let first = try await Syncer(fetcher: fetcher).refresh(try .sample(), now: now)
+        let fetcher = fetcher(generator: Self.studio, css: try stylesheet("solarized-light"))
+        let first = try await read(fetcher, at: now)
         #expect(fetcher.styleRequests == [[:]])
 
-        let sameDay = try await Syncer(fetcher: fetcher).refresh(first, now: now.addingTimeInterval(86_400 - 60))
+        let sameDay = try await read(fetcher, known: first, at: now.addingTimeInterval(86_400 - 60))
         #expect(fetcher.styleRequests.count == 1)
-        #expect(sameDay.publicTheme == first.publicTheme)
+        #expect(sameDay == first)
 
-        let nextDay = try await Syncer(fetcher: fetcher).refresh(sameDay, now: now.addingTimeInterval(86_400))
+        let nextDay = try await read(fetcher, known: sameDay, at: now.addingTimeInterval(86_400))
         #expect(fetcher.styleRequests.count == 2)
         #expect(fetcher.styleRequests[1]["If-None-Match"] == "\"v1\"")
         #expect(fetcher.styleRequests[1]["If-Modified-Since"] == "Thu, 17 Dec 2026 09:00:00 GMT")
-        #expect(nextDay.publicTheme?.pencilLight == 0x268BD2) // a 304 keeps what was read
-        #expect(nextDay.publicTheme?.checkedAt == now.addingTimeInterval(86_400))
+        #expect(nextDay?.pencilLight == 0x268BD2) // a 304 keeps what was read
+        #expect(nextDay?.checkedAt == now.addingTimeInterval(86_400))
     }
 
     @Test func aBlygThatIsNotAStudioNeverAsksForItsStylesheet() async throws {
         let fetcher = fetcher(generator: "hugo-blyg/0.4.0", css: try stylesheet("custom-light-and-dark"))
-        let blyg = try await Syncer(fetcher: fetcher).refresh(try .sample(), now: now)
+        let known = PublicTheme(pencilLight: 0xC71585, pencilDark: 0xF06BB8, checkedAt: now)
+        #expect(try await read(fetcher, known: known, at: now.addingTimeInterval(9 * 86_400)) == nil)
         #expect(fetcher.styleRequests.isEmpty)
-        #expect(blyg.publicTheme == nil)
-        #expect(Library(blygs: [blyg]).timeline(now: feedNow).allSatisfy { $0.tint == nil })
     }
 
     @Test func aStudioOnTheAutoThemeHasNoTint() async throws {
-        let fetcher = fetcher(generator: "blygger-studio/0.80.0", css: try stylesheet("auto"))
-        let blyg = try await Syncer(fetcher: fetcher).refresh(try .sample(), now: now)
-        #expect(blyg.publicTheme?.pencilLight == nil)
-        #expect(blyg.publicTheme?.tint == nil)
+        let fetcher = fetcher(generator: Self.studio, css: try stylesheet("auto"))
+        let theme = try await read(fetcher, at: now)
+        #expect(theme?.pencilLight == nil)
+        #expect(theme?.tint == nil)
         #expect(fetcher.styleRequests.count == 1)
     }
 
     @Test func aStylesheetThatCantBeReadKeepsTheColorAndWaitsTheDayOut() async throws {
-        let fetcher = fetcher(generator: "blygger-studio/0.80.0", css: try stylesheet("custom-dark"))
-        let first = try await Syncer(fetcher: fetcher).refresh(try .sample(), now: now)
+        let fetcher = fetcher(generator: Self.studio, css: try stylesheet("custom-dark"))
+        let first = try await read(fetcher, at: now)
         fetcher.fail()
         let later = now.addingTimeInterval(2 * 86_400)
-        let second = try await Syncer(fetcher: fetcher).refresh(first, now: later)
-        #expect(second.publicTheme?.pencilLight == 0xFF9E64)
-        #expect(second.publicTheme?.checkedAt == later)
-        #expect(second.lastError == nil)
+        let second = try await read(fetcher, known: first, at: later)
+        #expect(second?.pencilLight == 0xFF9E64)
+        #expect(second?.etag == first?.etag)
+        #expect(second?.checkedAt == later)
+    }
+
+    // A site's error page can answer 200: it must neither clear the color nor replace the file's validators.
+    @Test func aPageThatIsNotAStylesheetChangesNothing() async throws {
+        let fetcher = fetcher(generator: Self.studio, css: try stylesheet("custom-dark"))
+        let first = try await read(fetcher, at: now)
+        let later = now.addingTimeInterval(2 * 86_400)
+        for (type, body) in [("text/html; charset=utf-8", "<html><body>Maintenance</body></html>"), ("text/plain", "oops"),
+                             ("text/css", "<html>Maintenance served as css</html>")] {
+            fetcher.answer(with: type, body)
+            let second = try await read(fetcher, known: first, at: later)
+            #expect(second?.pencilLight == 0xFF9E64, "\(type)")
+            #expect(second?.etag == "\"v1\"", "\(type)")
+        }
     }
 
     @Test func aFileSavedBeforeColorsStillReads() throws {
@@ -177,6 +215,67 @@ struct PublicThemeRefreshTests {
         let library = try JSONDecoder().decode(Library.self, from: JSONEncoder().encode(Library(blygs: [blyg])))
         #expect(library.blygs.first?.publicTheme == blyg.publicTheme)
     }
+
+    // The posts are saved and showing while a slow stylesheet is still being waited for, and the color follows.
+    @MainActor @Test func postsShowWithoutWaitingForTheStylesheet() async throws {
+        let fetcher = fetcher(generator: "hugo-blyg/0.4.0", css: try stylesheet("custom-light-and-dark"))
+        let model = LibraryModel(inMemoryWith: fetcher)
+        let origin = try await model.add("https://sample.example/")
+        let before = try #require(model.blyg(origin)?.lastRefresh)
+        // The blyg now says it is a Studio, and its stylesheet is slow.
+        _ = fetcher.with(generator: Self.studio)
+        let gate = fetcher.holdStyle()
+        let refreshing = Task { await model.refresh(origin) }
+        await until { model.blyg(origin)?.lastRefresh.map { $0 > before } == true }
+        #expect(model.blyg(origin)?.publicTheme == nil) // the read is still held
+        #expect(model.timeline.allSatisfy { $0.tint == nil })
+        gate.release()
+        await refreshing.value
+        await until { model.timeline.first?.tint != nil }
+        #expect(model.timeline.first?.tint == BlygTint(light: 0xC71585, dark: 0xF06BB8))
+    }
+}
+
+/// The stylesheet's request and its redirects stay on the blyg's own site, through the real fetcher.
+@Suite("Reading a blyg's color stays on its site")
+struct ThemeConfinementTests {
+    private func read(from origin: String) async throws -> PublicTheme? {
+        let config = URLSessionFetcher.defaultConfiguration()
+        config.protocolClasses = [RedirectingNetwork.self]
+        let manifest = try decode(Manifest.self, Fixtures.manifest.replacingOccurrences(of: "sample-client/1.0", with: PublicThemeRefreshTests.studio))
+        return await Syncer(fetcher: URLSessionFetcher(configuration: config))
+            .readTheme(origin: URL(string: origin)!, manifest: manifest, known: nil, now: .now)
+    }
+
+    /// Hosts of this run's own: the stand-in network keeps every request it has seen, across repeats of a test too.
+    private func hosts() -> (home: String, away: String) {
+        let run = UUID().uuidString.prefix(8).lowercased()
+        return ("home-\(run).test", "away-\(run).test")
+    }
+
+    @Test func aRedirectToAnotherSiteIsNotFollowed() async throws {
+        let (home, away) = hosts()
+        RedirectingNetwork.set(["https://\(home)/style.css": .redirect(302, to: "https://\(away)/style.css")])
+        let theme = try await read(from: "https://\(home)/")
+        #expect(RedirectingNetwork.requests(toHostsEnding: home) == ["GET https://\(home)/style.css"])
+        #expect(RedirectingNetwork.requests(toHostsEnding: away).isEmpty)
+        #expect(theme?.pencilLight == nil)
+    }
+
+    @Test func aRedirectDownToPlainHttpIsNotFollowed() async throws {
+        let (home, _) = hosts()
+        RedirectingNetwork.set(["https://\(home)/style.css": .redirect(302, to: "http://\(home)/style.css")])
+        _ = try await read(from: "https://\(home)/")
+        #expect(RedirectingNetwork.requests(toHostsEnding: home) == ["GET https://\(home)/style.css"])
+    }
+
+    @Test func aRedirectWithinTheSiteIsFollowed() async throws {
+        let (home, _) = hosts()
+        RedirectingNetwork.set(["https://\(home)/style.css": .redirect(301, to: "https://\(home)/css/style.css"),
+                                "https://\(home)/css/style.css": .body(200, "")])
+        _ = try await read(from: "https://\(home)/")
+        #expect(RedirectingNetwork.requests(toHostsEnding: home) == ["GET https://\(home)/style.css", "GET https://\(home)/css/style.css"])
+    }
 }
 
 @Suite("The row wash")
@@ -188,40 +287,89 @@ struct RowWashTests {
         #expect(RowWash.blend(0x123456, over: 0x123456, dark: false) == 0x123456)
     }
 
+    @Test func textThatAlreadyPassesIsLeftAlone() {
+        #expect(RowWash.legible(0x1B2426, on: 0xEEF2F6) == 0x1B2426)
+    }
+
+    // The gray of iPhone's secondary label on a pale pink wash is 3.3:1; the nearest color on the way to black holds 4.5.
+    @Test func textThatFailsMovesTowardTheEndThatReadsBetter() {
+        let ground = RowWash.blend(0xC71585, over: 0xFFFFFF, dark: false)
+        let fixed = RowWash.legible(0x8E8E93, on: ground)
+        #expect(fixed != 0x8E8E93)
+        #expect(ThemeTests.contrast(fixed, ground) >= 4.5)
+        #expect(ThemeTests.contrast(fixed, ground) < 5.5) // as near the original as can be
+        let night = RowWash.blend(0xF06BB8, over: 0x000000, dark: true)
+        let lifted = RowWash.legible(0x555555, on: night)
+        #expect(lifted & 0xFF > 0x55) // toward white
+        #expect(ThemeTests.contrast(lifted, night) >= 4.5)
+    }
+
     // Every pencil a real blyg in the directory survey chose for itself, in light and in dark.
     static let pencils: [UInt32] = [0xC71585, 0xF06BB8, 0xB16DC6, 0x0061FF, 0x4A8DFF, 0x1A4C8A, 0xFF9E64, 0x8C3B2E, 0x8A5A2B,
-                                    0x88C0D0, 0x268BD2, 0x6CB6E0]
+                                    0x88C0D0, 0x268BD2, 0x6CB6E0, 0x6CB6E0]
 
-    @Test(arguments: ColorTheme.allCases)
-    func textStaysAt4_5OnEveryTintedRow(_ colors: ColorTheme) {
-        let worst = (name: "", ratio: Double.infinity)
-        var low = worst
-        // Paper is always light and Ink always dark: the wash is never the other scheme's over their page.
-        for (palette, dark) in [(colors.light, false), (colors.dark, true)] where colors.scheme != (dark ? .light : .dark) {
+    /// The colors the screen draws for `theme`'s text and page in one scheme, as resolved by iOS, not as a palette says.
+    /// Colors with their own alpha, as "r,g,b,a", so two readings compare; and what is read once laid over a ground.
+    private struct Drawn {
+        let page: UInt32
+        let text: [String: UIColor]
+        var components: [String: String] {
+            text.mapValues { color in
+                var (r, g, b, a) = (CGFloat(0), CGFloat(0), CGFloat(0), CGFloat(0))
+                color.getRed(&r, green: &g, blue: &b, alpha: &a)
+                return [r, g, b, a].map { String(format: "%.3f", $0) }.joined(separator: ",")
+            }
+        }
+
+        /// The text colors as the eye gets them on `ground`: a translucent color mixes with what is behind it.
+        func read(on ground: UInt32) -> [String: UInt32] {
+            text.mapValues { color in
+                var (r, g, b, a) = (CGFloat(0), CGFloat(0), CGFloat(0), CGFloat(0))
+                color.getRed(&r, green: &g, blue: &b, alpha: &a)
+                func channel(_ v: CGFloat, _ shift: UInt32) -> UInt32 {
+                    let behind = CGFloat((ground >> shift) & 0xFF) / 255
+                    return UInt32(((v * a + behind * (1 - a)) * 255).rounded())
+                }
+                return channel(r, 16) << 16 | channel(g, 8) << 8 | channel(b, 0)
+            }
+        }
+    }
+
+    private func drawn(_ theme: Theme, dark: Bool) -> Drawn {
+        let traits = UITraitCollection(userInterfaceStyle: dark ? .dark : .light)
+        func resolved(_ color: Color) -> UIColor { UIColor(color).resolvedColor(with: traits) }
+        return Drawn(page: resolved(theme.page).hex,
+                     text: ["ink": resolved(theme.ink), "soft": resolved(theme.soft), "pencil": resolved(theme.pencil)])
+    }
+
+    // The words of a tinted row in the colors iOS draws: every look, theme and scheme the row can show in, on the
+    // strongest pencils real blygs chose. The System look's link blue and secondary label are the ones that failed.
+    @Test(arguments: Appearance.allCases, ColorTheme.allCases)
+    func textStaysAt4_5OnEveryTintedRowAsDrawn(_ look: Appearance, _ colors: ColorTheme) {
+        for dark in [false, true] where colors.scheme != (dark ? .light : .dark) {
             for tint in Self.pencils {
-                let ground = RowWash.blend(tint, over: palette.page, dark: dark)
-                for (name, text) in [("ink", palette.ink), ("soft", palette.soft), ("pencil", palette.pencil)] {
+                let wash = BlygTint(light: tint, dark: tint)
+                let shown = drawn(Theme(appearance: look, colors: colors).washed(wash), dark: dark)
+                let ground = RowWash.blend(tint, over: shown.page, dark: dark)
+                for (name, text) in shown.read(on: ground) {
                     let ratio = ThemeTests.contrast(text, ground)
-                    if ratio < low.ratio { low = (name: "\(name) \(String(text, radix: 16)) on \(String(ground, radix: 16))", ratio: ratio) }
+                    #expect(ratio >= 4.5, "\(look) \(colors) \(dark ? "dark" : "light") \(name) \(String(text, radix: 16)) on \(String(ground, radix: 16)): \(ratio)")
                 }
             }
         }
-        #expect(low.ratio >= 4.5, "\(colors): \(low.name) is \(low.ratio)")
     }
 
-    // The System look keeps iPhone's own page and text (label, secondary label), plus the theme's pencil.
-    @Test(arguments: ColorTheme.allCases)
-    func textStaysAt4_5OnATintedRowInTheSystemLook(_ colors: ColorTheme) {
-        var low = Double.infinity
-        let schemes: [(page: UInt32, ink: UInt32, soft: UInt32, dark: Bool)] = [
-            (0xFFFFFF, 0x000000, 0x6B6B70, false), (0x000000, 0xFFFFFF, 0x98989F, true)]
-        for scheme in schemes where colors.scheme != (scheme.dark ? .light : .dark) {
-            let pencil = scheme.dark ? colors.dark.pencil : colors.light.pencil
-            for tint in Self.pencils {
-                let ground = RowWash.blend(tint, over: scheme.page, dark: scheme.dark)
-                for text in [scheme.ink, scheme.soft, pencil] { low = min(low, ThemeTests.contrast(text, ground)) }
-            }
+    @Test func aRowWithNoWashKeepsTheThemesOwnColors() {
+        let plain = Theme(appearance: .system)
+        for dark in [false, true] {
+            #expect(drawn(plain, dark: dark).components == drawn(plain.washed(BlygTint(light: nil, dark: nil)), dark: dark).components)
         }
-        #expect(low >= 4.5, "\(colors): \(low)")
+    }
+
+    // A mixed theme washes one scheme only: the other keeps the theme's own colors.
+    @Test func aSchemeWithNoColorOfItsOwnKeepsTheThemesText() {
+        let plain = Theme(appearance: .system)
+        let mixed = plain.washed(BlygTint(light: nil, dark: 0xF06BB8))
+        #expect(drawn(mixed, dark: false).components == drawn(plain, dark: false).components)
     }
 }

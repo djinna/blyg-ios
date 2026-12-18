@@ -211,6 +211,8 @@ struct PostLink: View {
     @Environment(\.theme) private var theme
     @Environment(\.openURL) private var openURL
 
+    private var wash: BlygTint? { tinted && tintPosts ? entry.tint : nil }
+
     var body: some View {
         Group {
             if let link = entry.feedLink {
@@ -237,8 +239,9 @@ struct PostLink: View {
                 }
             }
         }
+        .environment(\.theme, theme.washed(wash))
         .accessibilityIdentifier(identifier)
-        .listRowBackground(RowBackground(tint: tinted && tintPosts ? entry.tint : nil))
+        .listRowBackground(RowBackground(tint: wash))
         .listRowSeparatorTint(theme.rule)
         .listRowInsets(EdgeInsets(top: 0, leading: 24, bottom: 0, trailing: 16))
     }

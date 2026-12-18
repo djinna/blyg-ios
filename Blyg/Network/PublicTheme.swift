@@ -20,11 +20,16 @@ nonisolated struct PublicTheme: Codable, Sendable, Equatable, Hashable {
     var etag: String?
     var lastModified: String?
 
-    /// The color to wash this blyg's rows with, or nil when it has none of its own.
+    /// The color to wash this blyg's rows with, or nil when it has none of its own. Each side is judged alone: an author
+    /// can pair Studio's default pencil for one scheme with a color of their own for the other.
     var tint: BlygTint? {
-        guard let light = pencilLight, let dark = pencilDark else { return nil }
-        if light == Self.studioLightPencil && (dark == Self.studioLightPencil || dark == Self.studioDarkPencil) { return nil }
-        return BlygTint(light: light, dark: dark)
+        let tint = BlygTint(light: pencilLight.flatMap(Self.own), dark: pencilDark.flatMap(Self.own))
+        return tint.light == nil && tint.dark == nil ? nil : tint
+    }
+
+    /// A pencil that is not one of Studio's own two defaults.
+    private static func own(_ pencil: UInt32) -> UInt32? {
+        pencil == studioLightPencil || pencil == studioDarkPencil ? nil : pencil
     }
 
     func isDue(now: Date) -> Bool {
@@ -36,10 +41,12 @@ nonisolated struct PublicTheme: Codable, Sendable, Equatable, Hashable {
     static func isStudio(_ manifest: Manifest) -> Bool { manifest.generator?.hasPrefix("blygger-studio/") == true }
 }
 
-/// A blyg's own colors for its rows: the pencil in light and in dark.
+/// A blyg's own colors for its rows: the pencil in light and in dark, each nil where the blyg has no color of its own.
 nonisolated struct BlygTint: Sendable, Equatable, Hashable {
-    var light: UInt32
-    var dark: UInt32
+    var light: UInt32?
+    var dark: UInt32?
+
+    func pencil(dark isDark: Bool) -> UInt32? { isDark ? dark : light }
 }
 
 nonisolated enum StudioStylesheet {
@@ -67,29 +74,31 @@ nonisolated enum StudioStylesheet {
 }
 
 nonisolated extension Syncer {
-    /// Reads the blyg's public theme from `{origin}style.css`: only for a Studio, and at most once a day, asking whether
-    /// it has changed. A read that fails keeps what was known and waits the day out all the same.
-    func refreshTheme(of blyg: inout SavedBlyg, manifest: Manifest, now: Date) async {
-        guard PublicTheme.isStudio(manifest) else {
-            blyg.publicTheme = nil
-            return
-        }
-        let known = blyg.publicTheme
-        if let known, !known.isDue(now: now) { return }
+    /// The blyg's public theme, read from `{origin}style.css`: only for a Studio, and at most once a day, asking whether
+    /// it has changed. Nil for a blyg that isn't a Studio. An answer that isn't a Studio stylesheet (an error page, a
+    /// redirect off the blyg's site, no answer) keeps what was known and waits the day out all the same.
+    /// `@concurrent`: runs off the main actor, after the blyg's posts have been published.
+    @concurrent func readTheme(origin: URL, manifest: Manifest, known: PublicTheme?, now: Date) async -> PublicTheme? {
+        guard PublicTheme.isStudio(manifest) else { return nil }
+        if let known, !known.isDue(now: now) { return known }
         var theme = known ?? PublicTheme(pencilLight: nil, pencilDark: nil, checkedAt: now)
         theme.checkedAt = now
-        defer { blyg.publicTheme = theme }
-        guard let url = BlygURL.resolve("style.css", against: blyg.origin) else { return }
+        guard let url = BlygURL.resolve("style.css", against: origin) else { return theme }
         var headers: [String: String] = [:]
         if let etag = known?.etag { headers["If-None-Match"] = etag }
         if let lastModified = known?.lastModified { headers["If-Modified-Since"] = lastModified }
-        guard let result = try? await fetcher.get(url, headers: headers), result.isOK,
-              result.finalURL.host() == url.host(), // the blyg's own site and no other
-              let css = String(data: result.data, encoding: .utf8) else { return }
+        // The request and its redirects stay on the blyg's own site: no other site is contacted.
+        guard let result = try? await fetcher.get(url, headers: headers, confinedTo: origin), result.isOK,
+              result.finalURL.host() == url.host(),
+              result.contentType.map({ $0.lowercased().contains("text/css") }) ?? true,
+              let css = String(data: result.data, encoding: .utf8),
+              css.contains("--pencil:") // every Studio stylesheet's own base rules set it; an error page has none
+        else { return theme }
         let pencils = StudioStylesheet.pencils(in: css)
         theme.pencilLight = pencils?.light
         theme.pencilDark = pencils?.dark
         theme.etag = result.etag
         theme.lastModified = result.lastModified
+        return theme
     }
 }

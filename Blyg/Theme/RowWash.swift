@@ -12,6 +12,37 @@ nonisolated enum RowWash {
     static func opacity(dark: Bool) -> Double { dark ? darkOpacity : lightOpacity }
 
     /// The color a row ends up with: `tint` at the wash's opacity over `page`, in sRGB as the screen mixes it.
+    /// WCAG contrast ratio between two sRGB colors.
+    static func contrast(_ a: UInt32, _ b: UInt32) -> Double {
+        func luminance(_ v: UInt32) -> Double {
+            let c = [16, 8, 0].map { Double((v >> UInt32($0)) & 0xFF) / 255 }
+                .map { $0 <= 0.04045 ? $0 / 12.92 : pow(($0 + 0.055) / 1.055, 2.4) }
+            return 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]
+        }
+        let (x, y) = (luminance(a), luminance(b))
+        return (max(x, y) + 0.05) / (min(x, y) + 0.05)
+    }
+
+    /// `text` when it holds `minimum`:1 on `ground`; otherwise the nearest color to it, on the line toward black (on a
+    /// light ground) or white (on a dark one), that does. The wash is faint, so a theme's own colors almost always pass
+    /// and only the ones already close to the limit move, and by a little.
+    static let minimumContrast = 4.5
+
+    static func legible(_ text: UInt32, on ground: UInt32, minimum: Double = minimumContrast) -> UInt32 {
+        guard contrast(text, ground) < minimum else { return text }
+        let target: UInt32 = contrast(0x000000, ground) >= contrast(0xFFFFFF, ground) ? 0x000000 : 0xFFFFFF
+        for step in 1...100 {
+            let t = Double(step) / 100
+            func channel(_ shift: UInt32) -> UInt32 {
+                let (a, b) = (Double((text >> shift) & 0xFF), Double((target >> shift) & 0xFF))
+                return UInt32((a + (b - a) * t).rounded())
+            }
+            let mixed = channel(16) << 16 | channel(8) << 8 | channel(0)
+            if contrast(mixed, ground) >= minimum { return mixed }
+        }
+        return target
+    }
+
     static func blend(_ tint: UInt32, over page: UInt32, dark: Bool) -> UInt32 {
         let alpha = opacity(dark: dark)
         func channel(_ shift: UInt32) -> UInt32 {
@@ -33,7 +64,8 @@ struct RowBackground: View {
             if let tint {
                 Color(UIColor { traits in
                     let dark = traits.userInterfaceStyle == .dark
-                    return UIColor(hex: dark ? tint.dark : tint.light).withAlphaComponent(RowWash.opacity(dark: dark))
+                    guard let pencil = tint.pencil(dark: dark) else { return .clear }
+                    return UIColor(hex: pencil).withAlphaComponent(RowWash.opacity(dark: dark))
                 })
             }
         }

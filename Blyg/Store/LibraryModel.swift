@@ -449,6 +449,25 @@ final class LibraryModel {
         if merged.studioFollows != nil {
             await followStudiosNewSubscriptions(origin, in: batch, retryingPending: batch?.retriesPending ?? false)
         }
+        await refreshTheme(origin, in: batch)
+    }
+
+    /// The blyg's own color, last: its posts are saved and showing before a slow `style.css` is waited for.
+    private func refreshTheme(_ origin: URL, in batch: Batch?) async {
+        guard let blyg = blyg(origin) else { return }
+        let theme = await Syncer(fetcher: fetcher).readTheme(origin: origin, manifest: blyg.manifest, known: blyg.publicTheme, now: .now)
+        guard let index = library.blygs.firstIndex(where: { $0.origin == origin }),
+              library.blygs[index].publicTheme != theme else { return }
+        let tintChanged = library.blygs[index].publicTheme?.tint != theme?.tint
+        library.blygs[index].publicTheme = theme
+        save(in: batch)
+        guard tintChanged else { return }
+        if let batch {
+            awaitingTimeline.insert(batch.id)
+            rebuildTimelineSoon()
+        } else {
+            await rebuildTimeline()
+        }
     }
 
     // MARK: Timeline and saving, off the main actor

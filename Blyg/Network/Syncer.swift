@@ -54,7 +54,6 @@ nonisolated struct Syncer: Sendable {
             apply(document, entry: entry, to: &blyg, now: now)
         }
 
-        await refreshTheme(of: &blyg, manifest: manifest, now: now)
         blyg.manifest = manifest
         blyg.lastRefresh = now
         blyg.lastError = nil
