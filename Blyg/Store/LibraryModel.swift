@@ -396,10 +396,6 @@ final class LibraryModel {
             if batch.failed, let last = lastRebuild, last < batch.began { await rebuildTimeline() }
         }
         refreshingTogether -= 1
-        // After their posts are saved and showing, so a slow stylesheet holds neither.
-        await withTaskGroup(of: Void.self) { group in
-            for origin in batch.themeOrigins { group.addTask { await self.refreshTheme(origin, in: nil) } }
-        }
     }
 
     /// One refresh of several blygs. Its blygs leave the save for its end, and the timeline for the next paced
@@ -410,24 +406,38 @@ final class LibraryModel {
         let began = ContinuousClock.now
         /// One of its blygs couldn't be refreshed.
         var failed = false
-        /// Blygs whose posts were refreshed in it, to have their daily color read once it has saved.
-        var themeOrigins: [URL] = []
         init(retriesPending: Bool) { self.retriesPending = retriesPending }
         var id: ObjectIdentifier { ObjectIdentifier(self) }
     }
 
     func refresh(_ origin: URL) async { await refreshWithTheme(origin, in: nil) }
 
-    /// The posts first. The color is read after them: alone, once the posts are saved and showing; in a batch, once
-    /// the batch has saved.
+    /// The posts, then the blyg's daily color on a task of its own: whoever asked has its answer without waiting for a
+    /// stylesheet, and only a refresh that went through asks for one.
     private func refreshWithTheme(_ origin: URL, in batch: Batch?) async {
-        await refresh(origin, in: batch)
-        if let batch { batch.themeOrigins.append(origin) } else { await refreshTheme(origin, in: nil) }
+        if await refresh(origin, in: batch) { startThemeRead(origin) }
+    }
+
+    /// Reads under way, one per blyg: overlapping refreshes (launch, foreground, pull) must not ask twice for the same day.
+    private var themeReads: [URL: Task<Void, Never>] = [:]
+
+    private func startThemeRead(_ origin: URL) {
+        guard themeReads[origin] == nil else { return }
+        themeReads[origin] = Task {
+            await self.refreshTheme(origin)
+            self.themeReads[origin] = nil
+        }
+    }
+
+    /// Returns once the color reads under way have been applied.
+    func themesSettled() async {
+        for read in Array(themeReads.values) { await read.value }
     }
 
     /// `batch`: this is one of several blygs in `refreshTogether`, which rebuilds the timeline and saves at its end.
-    private func refresh(_ origin: URL, in batch: Batch?) async {
-        guard let current = blyg(origin), !refreshing.contains(origin) else { return }
+    /// Whether the posts were refreshed and kept.
+    private func refresh(_ origin: URL, in batch: Batch?) async -> Bool {
+        guard let current = blyg(origin), !refreshing.contains(origin) else { return false }
         refreshing.insert(origin)
         defer { refreshing.remove(origin) }
         let updated: SavedBlyg
@@ -437,20 +447,21 @@ final class LibraryModel {
         } catch {
             // A failed refresh records why and changes nothing else (§13.2).
             batch?.failed = true
-            guard let index = library.blygs.firstIndex(where: { $0.origin == origin }) else { return }
+            guard let index = library.blygs.firstIndex(where: { $0.origin == origin }) else { return false }
             library.blygs[index].lastError = Self.describe(error)
             save(in: batch)
             // Alone (pull to refresh on a blyg's own page): time has passed since the feed was built all the same,
             // and posts may have left its window. Among several, `refreshTogether` sees to it at their end.
             if batch == nil { Task { await rebuildTimeline() } }
-            return
+            return false
         }
-        guard let index = library.blygs.firstIndex(where: { $0.origin == origin }) else { return } // removed meanwhile
+        guard let index = library.blygs.firstIndex(where: { $0.origin == origin }) else { return false } // removed meanwhile
         // The sync worked on a copy taken before the network: keep settings changed while it ran.
         var merged = updated
         merged.postingAPI = library.blygs[index].postingAPI
         merged.studioFollows = library.blygs[index].studioFollows
         merged.pendingFollows = library.blygs[index].pendingFollows
+        merged.publicTheme = library.blygs[index].publicTheme // a color read since the sync began is the newer
         library.blygs[index] = merged
         save(in: batch)
         if let batch {
@@ -462,26 +473,22 @@ final class LibraryModel {
         if merged.studioFollows != nil {
             await followStudiosNewSubscriptions(origin, in: batch, retryingPending: batch?.retriesPending ?? false)
         }
+        return true
     }
 
     /// The blyg's own color, last: its posts are saved and showing before a slow `style.css` is waited for.
-    private func refreshTheme(_ origin: URL, in batch: Batch?) async {
+    private func refreshTheme(_ origin: URL) async {
         guard let blyg = blyg(origin) else { return }
         let theme = await Syncer(fetcher: fetcher).readTheme(origin: origin, manifest: blyg.manifest, known: blyg.publicTheme, now: .now)
         // Unfollowed and followed again while the read was out: the new subscription may not even run Studio, and
         // mustn't inherit the old one's color.
         guard let index = library.blygs.firstIndex(where: { $0.origin == origin && $0.addedAt == blyg.addedAt }),
+              theme == nil || PublicTheme.isStudio(library.blygs[index].manifest),
               library.blygs[index].publicTheme != theme else { return }
         let tintChanged = library.blygs[index].publicTheme?.tint != theme?.tint
         library.blygs[index].publicTheme = theme
-        save(in: batch)
-        guard tintChanged else { return }
-        if let batch {
-            awaitingTimeline.insert(batch.id)
-            rebuildTimelineSoon()
-        } else {
-            await rebuildTimeline()
-        }
+        save()
+        if tintChanged { await rebuildTimeline() }
     }
 
     // MARK: Timeline and saving, off the main actor

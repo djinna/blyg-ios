@@ -22,11 +22,11 @@ nonisolated enum RowWash {
         return (max(x, y) + 0.05) / (min(x, y) + 0.05)
     }
 
+    static let minimumContrast = 4.5
+
     /// `text` when it holds `minimum`:1 on `ground`; otherwise the nearest color to it, on the line toward black (on a
     /// light ground) or white (on a dark one), that does. The wash is faint, so a theme's own colors almost always pass
     /// and only the ones already close to the limit move, and by a little.
-    static let minimumContrast = 4.5
-
     static func legible(_ text: UInt32, on ground: UInt32, minimum: Double = minimumContrast) -> UInt32 {
         guard contrast(text, ground) < minimum else { return text }
         let target: UInt32 = contrast(0x000000, ground) >= contrast(0xFFFFFF, ground) ? 0x000000 : 0xFFFFFF

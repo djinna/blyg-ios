@@ -86,6 +86,10 @@ private final class StyleFetcher: Fetching, @unchecked Sendable {
         return self
     }
 
+    /// From now on everything but `style.css` fails, as a site whose manifest or index is down would.
+    func failSite() { lock.withLock { siteDown = true } }
+    private var siteDown = false
+
     /// From now on `style.css` can't be fetched, as with a dead connection.
     func fail() { lock.withLock { failing = true } }
 
@@ -104,6 +108,7 @@ private final class StyleFetcher: Fetching, @unchecked Sendable {
     func get(_ url: URL) async throws -> FetchResult { try await get(url, headers: [:]) }
 
     func get(_ url: URL, headers: [String: String]) async throws -> FetchResult {
+        if lock.withLock({ siteDown }), !url.absoluteString.hasSuffix("style.css") { throw URLError(.cannotConnectToHost) }
         let (generator, failing, page, gate) = lock.withLock { () -> (String, Bool, (type: String, body: String)?, Gate?) in
             asked.append((url.absoluteString, headers))
             return (self.generator, self.failing, self.page, url.absoluteString.hasSuffix("style.css") ? self.gate : nil)
@@ -222,42 +227,80 @@ struct PublicThemeRefreshTests {
         #expect(library.blygs.first?.publicTheme == blyg.publicTheme)
     }
 
-    // The posts are saved and showing while a slow stylesheet is still being waited for, and the color follows.
-    @MainActor @Test func postsShowWithoutWaitingForTheStylesheet() async throws {
-        let fetcher = fetcher(generator: "hugo-blyg/0.4.0", css: try stylesheet("custom-light-and-dark"))
-        let model = LibraryModel(inMemoryWith: fetcher)
-        let origin = try await model.add("https://sample.example/")
-        let before = try #require(model.blyg(origin)?.lastRefresh)
-        // The blyg now says it is a Studio, and its stylesheet is slow.
-        _ = fetcher.with(generator: Self.studio)
+    /// A saved Studio blyg with no posts yet, in a real store, so a refresh brings new posts to show and to save.
+    @MainActor private func openedStudio(_ fetcher: StyleFetcher, due: Bool = true) throws -> (LibraryModel, CountingStore, URL) {
+        var blyg = try SavedBlyg.sample()
+        blyg.manifest = try decode(Manifest.self, Fixtures.manifest.replacingOccurrences(of: "sample-client/1.0", with: Self.studio))
+        if !due { blyg.publicTheme = PublicTheme(pencilLight: nil, pencilDark: nil, checkedAt: now) }
+        let store = CountingStore()
+        try store.store.save(Library(blygs: [blyg]))
+        return (LibraryModel(store: store, fetcher: fetcher, buildTimeline: { $0.timeline(now: feedNow) }), store, blyg.origin)
+    }
+
+    // Adding a blyg returns with its new posts showing while its stylesheet is still being waited for; the color follows.
+    @MainActor @Test func addingABlygReturnsWithItsPostsWhileTheStylesheetIsHeld() async throws {
+        let fetcher = fetcher(generator: Self.studio, css: try stylesheet("custom-light-and-dark"))
         let gate = fetcher.holdStyle()
-        let refreshing = Task { await model.refresh(origin) }
-        await until { model.blyg(origin)?.lastRefresh.map { $0 > before } == true }
-        #expect(model.blyg(origin)?.publicTheme == nil) // the read is still held
+        let model = LibraryModel(inMemoryWith: fetcher)
+        let origin = try await model.add("https://sample.example/") // returns although the stylesheet is held
+        #expect(model.blyg(origin)?.publicTheme == nil)
+        #expect(!(model.blyg(origin)?.items.isEmpty ?? true))
+        #expect(!model.timeline.isEmpty)
         #expect(model.timeline.allSatisfy { $0.tint == nil })
         gate.release()
-        await refreshing.value
-        await until { model.timeline.first?.tint != nil }
+        await model.themesSettled()
         #expect(model.timeline.first?.tint == BlygTint(light: 0xC71585, dark: 0xF06BB8))
     }
 
-    // A refresh of several blygs saves their posts at its end: that save must not wait for a slow stylesheet.
-    @MainActor @Test func aBatchSavesItsPostsWhileTheStylesheetIsStillHeld() async throws {
+    // Pull to refresh, alone and among several: the call returns, and the new posts are showing and written to the
+    // file, while the stylesheet is held.
+    @MainActor @Test(arguments: [false, true]) func aRefreshReturnsWithItsPostsSavedWhileTheStylesheetIsHeld(batch: Bool) async throws {
         let fetcher = fetcher(generator: Self.studio, css: try stylesheet("custom-light-and-dark"))
-        let store = CountingStore()
+        let (model, store, origin) = try openedStudio(fetcher)
         defer { store.removeFiles() }
-        try store.store.save(Library(blygs: [try SavedBlyg.sample()]))
-        let model = LibraryModel(store: store, fetcher: fetcher)
-        let origin = try #require(model.library.blygs.first?.origin)
         let gate = fetcher.holdStyle()
-        let refreshing = Task { await model.refreshAll() }
-        await until { store.saves >= 1 }
-        #expect(model.blyg(origin)?.publicTheme == nil) // the read is still held
-        gate.release()
-        await refreshing.value
+        if batch { await model.refreshAll() } else { await model.refresh(origin) }
         await model.saveFinished()
+        await until { gate.wasReached } // it did ask, and is still held
+        #expect(model.blyg(origin)?.publicTheme == nil)
+        #expect(!model.timeline.isEmpty)
+        #expect(model.timeline.allSatisfy { $0.tint == nil })
+        let onDisk = try #require(store.store.load().0.blygs.first)
+        #expect(!onDisk.items.isEmpty)
+        gate.release()
+        await model.themesSettled()
+        #expect(model.timeline.first?.tint == BlygTint(light: 0xC71585, dark: 0xF06BB8))
+        await model.saveFinished()
+        #expect(store.store.load().0.blygs.first?.publicTheme?.pencilLight == 0xC71585)
+    }
+
+    // Launch, foreground and pull can refresh the same blyg at once: its stylesheet is asked for once.
+    @MainActor @Test func overlappingRefreshesAskForTheStylesheetOnce() async throws {
+        let fetcher = fetcher(generator: Self.studio, css: try stylesheet("custom-light-and-dark"))
+        let (model, store, origin) = try openedStudio(fetcher)
+        defer { store.removeFiles() }
+        let gate = fetcher.holdStyle()
+        async let first: Void = model.refresh(origin)
+        async let second: Void = model.refreshAll()
+        _ = await (first, second)
+        await model.refresh(origin)
+        gate.release()
+        await model.themesSettled()
+        #expect(fetcher.styleRequests.count == 1)
         #expect(model.blyg(origin)?.publicTheme?.pencilLight == 0xC71585)
-        #expect(store.saves >= 2) // the color is saved once it arrives
+    }
+
+    // A refresh that failed (or was skipped) says nothing about the stylesheet: no request, the saved color stays.
+    @MainActor @Test func aFailedRefreshDoesNotAskForTheStylesheet() async throws {
+        let fetcher = fetcher(generator: Self.studio, css: try stylesheet("custom-light-and-dark"))
+        let (model, store, origin) = try openedStudio(fetcher)
+        defer { store.removeFiles() }
+        fetcher.failSite()
+        await model.refresh(origin)
+        await model.themesSettled()
+        #expect(fetcher.styleRequests.isEmpty)
+        #expect(model.blyg(origin)?.publicTheme == nil)
+        #expect(model.blyg(origin)?.lastError != nil)
     }
 
     // Unfollowed and followed again while the stylesheet was out: the new subscription doesn't inherit its color.
@@ -267,13 +310,13 @@ struct PublicThemeRefreshTests {
         let origin = try await model.add("https://sample.example/")
         _ = fetcher.with(generator: Self.studio)
         let gate = fetcher.holdStyle()
-        let refreshing = Task { await model.refresh(origin) }
+        await model.refresh(origin)
         await until { gate.wasReached }
         model.remove(origin)
         _ = fetcher.with(generator: "hugo-blyg/0.4.0")
         _ = try await model.add("https://sample.example/")
         gate.release()
-        await refreshing.value
+        await model.themesSettled()
         #expect(model.blyg(origin)?.publicTheme == nil)
         #expect(model.timeline.allSatisfy { $0.tint == nil })
     }
