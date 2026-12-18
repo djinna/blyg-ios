@@ -61,6 +61,20 @@ final class TintUITests: XCTestCase {
         XCTAssertTrue(close, "\(message): \(found) is not near \(expected)", file: file, line: line)
     }
 
+    /// The wash is read from the blyg's stylesheet after its rows show, so it arrives a moment later: wait, up to a
+    /// bound, for the row to take its expected color before checking it (and before any picture of it is kept).
+    private func settle(_ app: XCUIApplication, _ blyg: String, _ expected: (Int, Int, Int), _ message: String,
+                        file: StaticString = #filePath, line: UInt = #line) throws {
+        let deadline = Date().addingTimeInterval(20)
+        var found = try background(of: row(app, blyg), in: app)
+        while Date() < deadline {
+            if abs(found.r - expected.0) <= 3, abs(found.g - expected.1) <= 3, abs(found.b - expected.2) <= 3 { break }
+            Thread.sleep(forTimeInterval: 0.25)
+            found = try background(of: row(app, blyg), in: app)
+        }
+        assertColor(found, expected, message, file: file, line: line)
+    }
+
     private func keep(_ app: XCUIApplication, as name: String) {
         let shot = XCTAttachment(screenshot: app.screenshot())
         shot.name = name
@@ -72,10 +86,10 @@ final class TintUITests: XCTestCase {
     @MainActor
     func testEachBlygsRowsAreWashedWithItsOwnColorInLight() throws {
         let app = launch()
+        try settle(app, "Elsewhere Journal", (250, 236, 245), "pink row")
+        try settle(app, "Reply Notes", (238, 246, 251), "blue row")
+        try settle(app, "Sample Notes", (255, 255, 255), "a blyg with no color of its own")
         keep(app, as: "tint-light")
-        assertColor(try background(of: row(app, "Elsewhere Journal"), in: app), (250, 236, 245), "pink row")
-        assertColor(try background(of: row(app, "Reply Notes"), in: app), (238, 246, 251), "blue row")
-        assertColor(try background(of: row(app, "Sample Notes"), in: app), (255, 255, 255), "a blyg with no color of its own")
     }
 
     // 14% of #f06bb8 and of #268bd2 over the system black page: 0.14 * tint.
@@ -83,23 +97,23 @@ final class TintUITests: XCTestCase {
     func testTheWashIsStrongerInDark() throws {
         XCUIDevice.shared.appearance = .dark
         let app = launch()
-        assertColor(try background(of: row(app, "Elsewhere Journal"), in: app), (34, 15, 26), "pink row")
-        assertColor(try background(of: row(app, "Reply Notes"), in: app), (5, 20, 29), "blue row")
-        assertColor(try background(of: row(app, "Sample Notes"), in: app), (0, 0, 0), "a blyg with no color of its own")
+        try settle(app, "Elsewhere Journal", (34, 15, 26), "pink row")
+        try settle(app, "Reply Notes", (5, 20, 29), "blue row")
+        try settle(app, "Sample Notes", (0, 0, 0), "a blyg with no color of its own")
         keep(app, as: "tint-dark")
     }
 
     @MainActor
     func testTheWashAtTheLargestTextSizeKeepsItsRowsApart() throws {
         let app = launch(["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"], allRows: false)
-        assertColor(try background(of: row(app, "Reply Notes"), in: app), (238, 246, 251), "blue row")
+        try settle(app, "Reply Notes", (238, 246, 251), "blue row")
         keep(app, as: "tint-largest")
     }
 
     @MainActor
     func testTheSwitchInSettingsTurnsTheWashOffAndOn() throws {
         let app = launch(savedSetting: true)
-        assertColor(try background(of: row(app, "Elsewhere Journal"), in: app), (250, 236, 245), "starts on")
+        try settle(app, "Elsewhere Journal", (250, 236, 245), "starts on")
         app.buttons["settingsButton"].tap()
         let toggle = app.switches["tintPostsToggle"]
         XCTAssertTrue(toggle.waitForExistence(timeout: 10), app.debugDescription)
@@ -109,13 +123,13 @@ final class TintUITests: XCTestCase {
         toggle.switches.firstMatch.tap()
         XCTAssertEqual(toggle.value as? String, "0")
         app.navigationBars.buttons.firstMatch.tap()
-        assertColor(try background(of: row(app, "Elsewhere Journal"), in: app), (255, 255, 255), "turned off")
+        try settle(app, "Elsewhere Journal", (255, 255, 255), "turned off")
         keep(app, as: "tint-off")
         // Leave the saved setting as it was found, on, for the next run.
         app.buttons["settingsButton"].tap()
         toggle.switches.firstMatch.tap()
         XCTAssertEqual(toggle.value as? String, "1")
         app.navigationBars.buttons.firstMatch.tap()
-        assertColor(try background(of: row(app, "Elsewhere Journal"), in: app), (250, 236, 245), "turned back on")
+        try settle(app, "Elsewhere Journal", (250, 236, 245), "turned back on")
     }
 }

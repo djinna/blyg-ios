@@ -396,6 +396,8 @@ final class LibraryModel {
             if batch.failed, let last = lastRebuild, last < batch.began { await rebuildTimeline() }
         }
         refreshingTogether -= 1
+        // Their posts are saved and showing: now the colors, which nothing here waits for.
+        for follow in batch.followsToRead { startThemeRead(follow) }
     }
 
     /// One refresh of several blygs. Its blygs leave the save for its end, and the timeline for the next paced
@@ -406,40 +408,59 @@ final class LibraryModel {
         let began = ContinuousClock.now
         /// One of its blygs couldn't be refreshed.
         var failed = false
+        /// Blygs whose posts it refreshed, to have their daily color read once it has saved and published them.
+        var followsToRead: [Follow] = []
         init(retriesPending: Bool) { self.retriesPending = retriesPending }
         var id: ObjectIdentifier { ObjectIdentifier(self) }
     }
 
     func refresh(_ origin: URL) async { await refreshWithTheme(origin, in: nil) }
 
-    /// The posts, then the blyg's daily color on a task of its own: whoever asked has its answer without waiting for a
-    /// stylesheet, and only a refresh that went through asks for one.
-    private func refreshWithTheme(_ origin: URL, in batch: Batch?) async {
-        if await refresh(origin, in: batch) { startThemeRead(origin) }
+    /// One subscription: a blyg unfollowed and followed again is a new one, whose color is its own to read.
+    private struct Follow: Hashable {
+        let origin: URL
+        let addedAt: Date
     }
 
-    /// Reads under way, one per blyg: overlapping refreshes (launch, foreground, pull) must not ask twice for the same day.
-    private var themeReads: [URL: Task<Void, Never>] = [:]
+    /// The posts, then the blyg's daily color, which nobody waits for. Only a refresh that went through asks for one,
+    /// and in a batch only once the batch has saved and published its posts.
+    private func refreshWithTheme(_ origin: URL, in batch: Batch?) async {
+        guard let follow = await refresh(origin, in: batch) else { return }
+        if let batch { batch.followsToRead.append(follow) } else { startThemeRead(follow) }
+    }
 
-    private func startThemeRead(_ origin: URL) {
-        guard themeReads[origin] == nil else { return }
-        themeReads[origin] = Task {
-            await self.refreshTheme(origin)
-            self.themeReads[origin] = nil
+    /// Reads under way, one per follow: overlapping refreshes (launch, foreground, pull) must not ask twice for the same day.
+    private var themeReads: [Follow: Task<Void, Never>] = [:]
+    private var refreshingFollows: Set<Follow> = []
+
+    private func startThemeRead(_ follow: Follow) {
+        guard themeReads[follow] == nil else { return }
+        themeReads[follow] = Task {
+            await self.refreshTheme(follow)
+            self.themeReads[follow] = nil
         }
     }
 
-    /// Returns once the color reads under way have been applied.
+    /// Returns once the color reads under way have been applied and shown.
     func themesSettled() async {
         for read in Array(themeReads.values) { await read.value }
+        await pacedRebuild?.value
+        await timelineTask?.value
     }
 
     /// `batch`: this is one of several blygs in `refreshTogether`, which rebuilds the timeline and saves at its end.
-    /// Whether the posts were refreshed and kept.
-    private func refresh(_ origin: URL, in batch: Batch?) async -> Bool {
-        guard let current = blyg(origin), !refreshing.contains(origin) else { return false }
+    /// The follow whose posts were refreshed and kept; nil when nothing was.
+    private func refresh(_ origin: URL, in batch: Batch?) async -> Follow? {
+        guard let current = blyg(origin) else { return nil }
+        let follow = Follow(origin: origin, addedAt: current.addedAt)
+        // One refresh at a time per subscription: a replacement of the same address isn't held up by the old one's.
+        guard !refreshingFollows.contains(follow) else { return nil }
+        refreshingFollows.insert(follow)
         refreshing.insert(origin)
-        defer { refreshing.remove(origin) }
+        defer {
+            refreshingFollows.remove(follow)
+            if !refreshingFollows.contains(where: { $0.origin == origin }) { refreshing.remove(origin) }
+        }
         let updated: SavedBlyg
         do {
             updated = current.isFeed ? try await FeedSyncer(fetcher: fetcher).refresh(current)
@@ -447,21 +468,23 @@ final class LibraryModel {
         } catch {
             // A failed refresh records why and changes nothing else (§13.2).
             batch?.failed = true
-            guard let index = library.blygs.firstIndex(where: { $0.origin == origin }) else { return false }
+            guard let index = library.blygs.firstIndex(where: { $0.origin == origin && $0.addedAt == follow.addedAt }) else { return nil }
             library.blygs[index].lastError = Self.describe(error)
             save(in: batch)
             // Alone (pull to refresh on a blyg's own page): time has passed since the feed was built all the same,
             // and posts may have left its window. Among several, `refreshTogether` sees to it at their end.
             if batch == nil { Task { await rebuildTimeline() } }
-            return false
+            return nil
         }
-        guard let index = library.blygs.firstIndex(where: { $0.origin == origin }) else { return false } // removed meanwhile
+        // Removed meanwhile, or removed and followed again: that is another subscription, and these posts aren't its own.
+        guard let index = library.blygs.firstIndex(where: { $0.origin == origin && $0.addedAt == follow.addedAt }) else { return nil }
         // The sync worked on a copy taken before the network: keep settings changed while it ran.
         var merged = updated
         merged.postingAPI = library.blygs[index].postingAPI
         merged.studioFollows = library.blygs[index].studioFollows
         merged.pendingFollows = library.blygs[index].pendingFollows
-        merged.publicTheme = library.blygs[index].publicTheme // a color read since the sync began is the newer
+        // A color read since the sync began is the newer; a blyg that no longer says it is a Studio has none.
+        merged.publicTheme = PublicTheme.isStudio(merged.manifest) ? library.blygs[index].publicTheme : nil
         library.blygs[index] = merged
         save(in: batch)
         if let batch {
@@ -473,12 +496,14 @@ final class LibraryModel {
         if merged.studioFollows != nil {
             await followStudiosNewSubscriptions(origin, in: batch, retryingPending: batch?.retriesPending ?? false)
         }
-        return true
+        return follow
     }
 
-    /// The blyg's own color, last: its posts are saved and showing before a slow `style.css` is waited for.
-    private func refreshTheme(_ origin: URL) async {
-        guard let blyg = blyg(origin) else { return }
+    /// The blyg's own color, read on a task of its own after its posts are saved and published: a slow `style.css` holds
+    /// nobody, and a color that arrives is saved and shown through the usual save and the paced rebuild.
+    private func refreshTheme(_ follow: Follow) async {
+        let origin = follow.origin
+        guard let blyg = blyg(origin), blyg.addedAt == follow.addedAt else { return }
         let theme = await Syncer(fetcher: fetcher).readTheme(origin: origin, manifest: blyg.manifest, known: blyg.publicTheme, now: .now)
         // Unfollowed and followed again while the read was out: the new subscription may not even run Studio, and
         // mustn't inherit the old one's color.
@@ -488,7 +513,10 @@ final class LibraryModel {
         let tintChanged = library.blygs[index].publicTheme?.tint != theme?.tint
         library.blygs[index].publicTheme = theme
         save()
-        if tintChanged { await rebuildTimeline() }
+        if tintChanged {
+            awaitingTimeline.insert(ObjectIdentifier(self))
+            rebuildTimelineSoon()
+        }
     }
 
     // MARK: Timeline and saving, off the main actor

@@ -77,6 +77,8 @@ private final class StyleFetcher: Fetching, @unchecked Sendable {
     private var failing = false
     private var page: (type: String, body: String)?
     private var gate: Gate?
+    private var hostGate: (host: String, gate: Gate)?
+    private var postsGate: Gate?
     let css: String
     let origin: URL
     init(css: String, origin: URL) { self.css = css; self.origin = origin }
@@ -95,6 +97,20 @@ private final class StyleFetcher: Fetching, @unchecked Sendable {
 
     /// From now on `style.css` answers 200 with this other kind of page, as a site's error page can.
     func answer(with type: String, _ body: String) { lock.withLock { page = (type, body) } }
+
+    /// Requests to this host wait for the returned gate.
+    func hold(host: String) -> Gate {
+        let gate = Gate()
+        lock.withLock { hostGate = (host, gate) }
+        return gate
+    }
+
+    /// The next request to the blyg's own site that is neither its manifest nor its stylesheet (its index) waits.
+    func holdNextPosts() -> Gate {
+        let gate = Gate()
+        lock.withLock { postsGate = gate }
+        return gate
+    }
 
     /// The next request for `style.css` waits for the returned gate.
     func holdStyle() -> Gate {
@@ -117,7 +133,15 @@ private final class StyleFetcher: Fetching, @unchecked Sendable {
             let body = Fixtures.manifest.replacingOccurrences(of: "sample-client/1.0", with: generator)
             return FetchResult(data: Data(body.utf8), finalURL: url, status: 200, contentType: "application/json")
         }
-        guard url == origin.appending(path: "style.css") else { return try await FakeFetcher.sample().get(url) }
+        guard url == origin.appending(path: "style.css") else {
+            let (byHost, once) = lock.withLock { () -> (Gate?, Gate?) in
+                defer { if url.host == origin.host { postsGate = nil } }
+                return (hostGate.flatMap { $0.host == url.host ? $0.gate : nil }, url.host == origin.host ? postsGate : nil)
+            }
+            await byHost?.wait()
+            await once?.wait()
+            return try await FakeFetcher.sample().get(url)
+        }
         await gate?.wait()
         if failing { throw URLError(.notConnectedToInternet) }
         if let page {
@@ -237,12 +261,33 @@ struct PublicThemeRefreshTests {
         return (LibraryModel(store: store, fetcher: fetcher, buildTimeline: { $0.timeline(now: feedNow) }), store, blyg.origin)
     }
 
+    /// Whether `work` returned within a bound. A caller holding a gate releases it in a `defer`, so a regression that
+    /// makes `work` wait for the held stylesheet fails the test instead of hanging the suite.
+    @MainActor private func finishes(_ work: @escaping @MainActor () async -> Void) async -> Bool {
+        let done = Flag()
+        Task { await work(); done.set() }
+        let deadline = ContinuousClock.now + .seconds(5)
+        while !done.isSet, ContinuousClock.now < deadline { try? await Task.sleep(for: .milliseconds(5)) }
+        return done.isSet
+    }
+
+    private final class Flag: @unchecked Sendable {
+        private let lock = NSLock()
+        private var raised = false
+        var isSet: Bool { lock.withLock { raised } }
+        func set() { lock.withLock { raised = true } }
+    }
+
     // Adding a blyg returns with its new posts showing while its stylesheet is still being waited for; the color follows.
     @MainActor @Test func addingABlygReturnsWithItsPostsWhileTheStylesheetIsHeld() async throws {
         let fetcher = fetcher(generator: Self.studio, css: try stylesheet("custom-light-and-dark"))
         let gate = fetcher.holdStyle()
+        defer { gate.release() }
         let model = LibraryModel(inMemoryWith: fetcher)
-        let origin = try await model.add("https://sample.example/") // returns although the stylesheet is held
+        var added: URL?
+        let returned = await finishes { added = try? await model.add("https://sample.example/") }
+        #expect(returned)
+        let origin = try #require(added)
         #expect(model.blyg(origin)?.publicTheme == nil)
         #expect(!(model.blyg(origin)?.items.isEmpty ?? true))
         #expect(!model.timeline.isEmpty)
@@ -259,7 +304,9 @@ struct PublicThemeRefreshTests {
         let (model, store, origin) = try openedStudio(fetcher)
         defer { store.removeFiles() }
         let gate = fetcher.holdStyle()
-        if batch { await model.refreshAll() } else { await model.refresh(origin) }
+        defer { gate.release() }
+        let returned = await finishes { if batch { await model.refreshAll() } else { await model.refresh(origin) } }
+        #expect(returned)
         await model.saveFinished()
         await until { gate.wasReached } // it did ask, and is still held
         #expect(model.blyg(origin)?.publicTheme == nil)
@@ -280,10 +327,14 @@ struct PublicThemeRefreshTests {
         let (model, store, origin) = try openedStudio(fetcher)
         defer { store.removeFiles() }
         let gate = fetcher.holdStyle()
-        async let first: Void = model.refresh(origin)
-        async let second: Void = model.refreshAll()
-        _ = await (first, second)
-        await model.refresh(origin)
+        defer { gate.release() }
+        let returned = await finishes {
+            async let first: Void = model.refresh(origin)
+            async let second: Void = model.refreshAll()
+            _ = await (first, second)
+            await model.refresh(origin)
+        }
+        #expect(returned)
         gate.release()
         await model.themesSettled()
         #expect(fetcher.styleRequests.count == 1)
@@ -310,15 +361,104 @@ struct PublicThemeRefreshTests {
         let origin = try await model.add("https://sample.example/")
         _ = fetcher.with(generator: Self.studio)
         let gate = fetcher.holdStyle()
-        await model.refresh(origin)
+        defer { gate.release() }
+        #expect(await finishes { await model.refresh(origin) })
         await until { gate.wasReached }
         model.remove(origin)
         _ = fetcher.with(generator: "hugo-blyg/0.4.0")
-        _ = try await model.add("https://sample.example/")
+        #expect(await finishes { _ = try? await model.add("https://sample.example/") })
         gate.release()
         await model.themesSettled()
         #expect(model.blyg(origin)?.publicTheme == nil)
         #expect(model.timeline.allSatisfy { $0.tint == nil })
+    }
+
+    // A replacement that is a Studio gets its own read, though the old follow's is still waiting on the stylesheet.
+    @MainActor @Test func aReplacementStudioFollowGetsItsOwnRead() async throws {
+        let fetcher = fetcher(generator: "hugo-blyg/0.4.0", css: try stylesheet("custom-light-and-dark"))
+        let model = LibraryModel(inMemoryWith: fetcher)
+        let origin = try await model.add("https://sample.example/")
+        _ = fetcher.with(generator: Self.studio)
+        let gate = fetcher.holdStyle()
+        defer { gate.release() }
+        #expect(await finishes { await model.refresh(origin) })
+        await until { gate.wasReached }
+        model.remove(origin)
+        #expect(await finishes { _ = try? await model.add("https://sample.example/") }) // a Studio now: its read is its own
+        gate.release()
+        await model.themesSettled()
+        #expect(fetcher.styleRequests.count == 2)
+        #expect(model.blyg(origin)?.publicTheme?.pencilLight == 0xC71585)
+    }
+
+    // The old follow's posts, still on their way when it was replaced, don't land on the replacement.
+    @MainActor @Test func postsOfAReplacedFollowAreNotMergedIntoItsReplacement() async throws {
+        let fetcher = fetcher(generator: Self.studio, css: try stylesheet("custom-light-and-dark"))
+        let (model, store, origin) = try openedStudio(fetcher)
+        defer { store.removeFiles() }
+        let oldFollow = try #require(model.blyg(origin)?.addedAt)
+        let gate = fetcher.holdNextPosts()
+        defer { gate.release() }
+        let refreshing = Task { await model.refresh(origin) }
+        await until { gate.wasReached }
+        model.remove(origin)
+        _ = try await model.add("https://sample.example/")
+        let replacement = try #require(model.blyg(origin)?.addedAt)
+        gate.release()
+        await refreshing.value
+        await model.themesSettled()
+        #expect(replacement != oldFollow)
+        #expect(model.blyg(origin)?.addedAt == replacement)
+        #expect(fetcher.styleRequests.count == 1) // the replacement's own read; the old refresh asked for none
+    }
+
+    // A blyg that stops saying it is a Studio loses its wash, and an older answer still out can't bring it back.
+    @MainActor @Test func aBlygThatStopsBeingAStudioLosesItsWashForGood() async throws {
+        let fetcher = fetcher(generator: Self.studio, css: try stylesheet("custom-light-and-dark"))
+        var blyg = try SavedBlyg.sample()
+        blyg.manifest = try decode(Manifest.self, Fixtures.manifest.replacingOccurrences(of: "sample-client/1.0", with: Self.studio))
+        blyg.publicTheme = PublicTheme(pencilLight: 0x268BD2, pencilDark: 0x268BD2, checkedAt: .distantPast)
+        let store = CountingStore()
+        defer { store.removeFiles() }
+        try store.store.save(Library(blygs: [blyg]))
+        let model = LibraryModel(store: store, fetcher: fetcher, buildTimeline: { $0.timeline(now: feedNow) })
+        let gate = fetcher.holdStyle()
+        defer { gate.release() }
+        #expect(await finishes { await model.refresh(blyg.origin) }) // a read is out, held
+        await until { gate.wasReached }
+        _ = fetcher.with(generator: "hugo-blyg/0.4.0")
+        #expect(await finishes { await model.refresh(blyg.origin) })
+        #expect(model.blyg(blyg.origin)?.publicTheme == nil)
+        #expect(model.timeline.allSatisfy { $0.tint == nil })
+        gate.release()
+        await model.themesSettled()
+        #expect(model.blyg(blyg.origin)?.publicTheme == nil) // the held answer was for a Studio
+        #expect(model.timeline.allSatisfy { $0.tint == nil })
+    }
+
+    // In a batch the colors wait for the batch's own save and publication: while one blyg's posts are still
+    // coming, none has been asked for, and when they have come the color follows.
+    @MainActor @Test func aBatchReadsColorsOnlyAfterEveryBlygHasAnswered() async throws {
+        let fetcher = fetcher(generator: Self.studio, css: try stylesheet("custom-light-and-dark"))
+        var studio = try SavedBlyg.sample()
+        studio.manifest = try decode(Manifest.self, Fixtures.manifest.replacingOccurrences(of: "sample-client/1.0", with: Self.studio))
+        let slow = SavedBlyg(origin: Fixtures.elsewhereOrigin, manifest: try decode(Manifest.self, Fixtures.elsewhereManifest),
+                             addedAt: Date(timeIntervalSince1970: 1))
+        let store = CountingStore()
+        defer { store.removeFiles() }
+        try store.store.save(Library(blygs: [studio, slow]))
+        let model = LibraryModel(store: store, fetcher: fetcher, buildTimeline: { $0.timeline(now: feedNow) })
+        let gate = fetcher.hold(host: "elsewhere.example")
+        defer { gate.release() }
+        let refreshing = Task { await model.refreshAll() }
+        await until { gate.wasReached && model.blyg(studio.origin)?.lastRefresh != nil }
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(fetcher.styleRequests.isEmpty)
+        gate.release()
+        await refreshing.value
+        await model.themesSettled()
+        #expect(fetcher.styleRequests.count == 1)
+        #expect(model.timeline.contains { $0.tint == BlygTint(light: 0xC71585, dark: 0xF06BB8) })
     }
 }
 
