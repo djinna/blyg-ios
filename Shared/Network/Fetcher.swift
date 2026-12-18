@@ -18,11 +18,18 @@ nonisolated protocol Fetching: Sendable {
     func get(_ url: URL) async throws -> FetchResult
     /// A GET with request headers: a feed's conditional request (If-None-Match, If-Modified-Since).
     func get(_ url: URL, headers: [String: String]) async throws -> FetchResult
+    /// The same, but the request and every redirect of it stay on `site`'s host and port, and never step down from https;
+    /// a redirect elsewhere isn't followed, so its own 3xx is the answer.
+    func get(_ url: URL, headers: [String: String], confinedTo site: URL) async throws -> FetchResult
 }
 
 nonisolated extension Fetching {
     /// A fetcher that can't send headers just makes the plain request; the answer is then never a 304.
     func get(_ url: URL, headers: [String: String]) async throws -> FetchResult { try await get(url) }
+    /// A fetcher with no redirect handling of its own (a stand-in) asks the plain question.
+    func get(_ url: URL, headers: [String: String], confinedTo site: URL) async throws -> FetchResult {
+        try await get(url, headers: headers)
+    }
 }
 
 nonisolated enum FetchError: Error, Equatable {
@@ -63,12 +70,20 @@ nonisolated struct URLSessionFetcher: Fetching {
     func get(_ url: URL) async throws -> FetchResult { try await get(url, headers: [:]) }
 
     func get(_ url: URL, headers: [String: String]) async throws -> FetchResult {
+        try await get(url, headers: headers, confinedTo: nil)
+    }
+
+    func get(_ url: URL, headers: [String: String], confinedTo site: URL) async throws -> FetchResult {
+        try await get(url, headers: headers, confinedTo: Optional(site))
+    }
+
+    private func get(_ url: URL, headers: [String: String], confinedTo site: URL?) async throws -> FetchResult {
         var request = URLRequest(url: url)
         // A conditional request is answered by the server, not by the session's own cache, so a 304 arrives as one.
         if !headers.isEmpty { request.cachePolicy = .reloadIgnoringLocalCacheData }
         for (name, value) in headers { request.setValue(value, forHTTPHeaderField: name) }
-        let page = confinedTo
-        let allows: @Sendable (URL) -> Bool = { url in page.map { Self.isOnSite(url, of: $0) } ?? true }
+        let pages = [confinedTo, site].compactMap { $0 }
+        let allows: @Sendable (URL) -> Bool = { url in pages.allSatisfy { Self.isOnSite(url, of: $0) } }
         guard allows(url) else { throw FetchError.offSite }
         let (data, response) = try await CappedDownload(limit: Self.maxBytes, allows: allows).run(session.dataTask(with: request))
         guard let http = response as? HTTPURLResponse else { throw FetchError.notHTTP }

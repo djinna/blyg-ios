@@ -10,6 +10,7 @@ import UIKit
 struct SettingsView: View {
     @Environment(\.theme) private var theme
     @State private var icon = AppIconChoice.current
+    @AppStorage(RowWash.storageKey) private var tintPosts = true
     private var appearance: Appearance { theme.appearance }
 
     var body: some View {
@@ -37,10 +38,12 @@ struct SettingsView: View {
                     .accessibilityAddTraits(appearance == choice ? .isSelected : [])
                     .accessibilityIdentifier("appearance-\(choice.rawValue)")
                 }
+                Toggle("Tint posts with each blyg's color", isOn: $tintPosts)
+                    .accessibilityIdentifier("tintPostsToggle")
             } header: {
                 Text("Appearance")
             } footer: {
-                Text("The same layout in every look; this changes the type. System also keeps iPhone's own colors. The share sheet always uses the System look.")
+                Text("The same layout in every look; this changes the type. System also keeps iPhone's own colors. The share sheet always uses the System look. A blyg that has a color of its own in Blygger Studio gets a light wash of it behind its posts in the feed.")
             }
 
             Section {

@@ -31,6 +31,9 @@ nonisolated struct SavedBlyg: Codable, Sendable, Equatable, Identifiable {
     /// reads the file (it would set aside a library with a blyg it can't decode). What a subscription is comes from
     /// this field, never from what's in the manifest. Nil for a blyg; a file saved before this existed has none.
     var feed: FeedSource?
+    /// The color this blyg's own Studio gives its public pages, read from its `style.css` (see `PublicTheme`). Nil for
+    /// a blyg that isn't a Studio, and for a file saved before this existed.
+    var publicTheme: PublicTheme?
 
     var id: URL { origin }
 
@@ -97,6 +100,8 @@ nonisolated struct TimelineEntry: Sendable, Identifiable, Hashable {
     var quoteCount = 0
     /// An entry of a plain feed (§13.6): a summary and a link, which opens in Safari rather than in the app.
     var isFeed = false
+    /// The color of the blyg's own, when its Studio has one: the row's wash in the main feed.
+    var tint: BlygTint?
 
     /// Where a feed entry opens: its own page.
     var feedLink: URL? { isFeed ? document.page.flatMap { URL(string: $0) } : nil }
@@ -125,7 +130,7 @@ nonisolated extension TimelineEntry {
                   excerpt: excerpt,
                   styledExcerpt: marked,
                   imageURL: HTMLText.firstImageURL(in: own.html, origin: blyg.origin),
-                  quoteCount: own.quotes, isFeed: blyg.isFeed)
+                  quoteCount: own.quotes, isFeed: blyg.isFeed, tint: blyg.publicTheme?.tint)
     }
 }
 

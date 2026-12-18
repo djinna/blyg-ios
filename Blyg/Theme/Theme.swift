@@ -120,6 +120,15 @@ nonisolated enum ColorTheme: String, CaseIterable, Identifiable, Sendable {
 nonisolated struct Theme: Sendable {
     let appearance: Appearance
     var colors: ColorTheme = .pencilBlue
+    /// Set for the words on a feed row that is washed with its blyg's color: the text colors are then made to keep 4.5:1
+    /// on that washed row (see `RowWash.legible`), whatever the blyg's color and the look.
+    var wash: BlygTint?
+
+    func washed(_ tint: BlygTint?) -> Theme {
+        var theme = self
+        theme.wash = tint
+        return theme
+    }
 
     // MARK: Type
 
@@ -148,26 +157,41 @@ nonisolated struct Theme: Sendable {
 
     // The Studio look takes every color from the theme. The System look keeps iOS's own colors and takes
     // only the pencil from the theme (iOS's link blue for the default theme).
-    var page: Color { pick(\.page, system: Color(.systemBackground)) }
-    var ink: Color { pick(\.ink, system: Color(.label)) }
-    var soft: Color { pick(\.soft, system: Color(.secondaryLabel)) }
-    var rule: Color { pick(\.rule, system: Color(.separator)) }
-    var sunk: Color { pick(\.sunk, system: Color(.secondarySystemBackground)) }
+    var page: Color { Color(uiPick(\.page, system: .systemBackground)) }
+    var ink: Color { legible(uiPick(\.ink, system: .label)) }
+    var soft: Color { legible(uiPick(\.soft, system: .secondaryLabel)) }
+    var rule: Color { Color(uiPick(\.rule, system: .separator)) }
+    var sunk: Color { Color(uiPick(\.sunk, system: .secondarySystemBackground)) }
     /// Links and editorial marks.
     var pencil: Color {
-        appearance == .system && colors == .pencilBlue ? Color(.link) : dynamic(\.pencil)
+        legible(appearance == .system && colors == .pencilBlue ? .link : uiDynamic(\.pencil))
     }
     /// Text on a pencil-colored button. In dark palettes the pencil is light, so white text on it fails
     /// contrast: each palette names its own (the dark page color there, about 9:1 on #8CC0E4).
-    var onPencil: Color { dynamic(\.onPencil) }
+    var onPencil: Color { Color(uiDynamic(\.onPencil)) }
 
-    private func pick(_ key: KeyPath<Palette, UInt32>, system: Color) -> Color {
-        appearance.usesThemeColors ? dynamic(key) : system
+    private func uiPick(_ key: KeyPath<Palette, UInt32>, system: UIColor) -> UIColor {
+        appearance.usesThemeColors ? uiDynamic(key) : system
     }
 
-    private func dynamic(_ key: KeyPath<Palette, UInt32>) -> Color {
+    private func uiDynamic(_ key: KeyPath<Palette, UInt32>) -> UIColor {
         let (light, dark) = (colors.light[keyPath: key], colors.dark[keyPath: key])
-        return Color(UIColor { traits in UIColor(hex: traits.userInterfaceStyle == .dark ? dark : light) })
+        return UIColor { traits in UIColor(hex: traits.userInterfaceStyle == .dark ? dark : light) }
+    }
+
+    /// `text` as it is, or on a washed row the nearest color to it that holds 4.5:1 on the washed page.
+    private func legible(_ text: UIColor) -> Color {
+        guard let wash else { return Color(text) }
+        let page = uiPick(\.page, system: .systemBackground)
+        return Color(UIColor { traits in
+            let dark = traits.userInterfaceStyle == .dark
+            let base = text.resolvedColor(with: traits)
+            guard let tint = wash.pencil(dark: dark) else { return base }
+            let ground = RowWash.blend(tint, over: page.resolvedColor(with: traits).hex, dark: dark)
+            // iOS's secondary label is translucent: what is read is it over the washed page, not its bare color.
+            let shown = base.hex(over: ground)
+            return RowWash.contrast(shown, ground) >= RowWash.minimumContrast ? base : UIColor(hex: RowWash.legible(shown, on: ground))
+        })
     }
 
     private static func size(_ style: Font.TextStyle) -> CGFloat {
@@ -268,6 +292,20 @@ extension EnvironmentValues {
 }
 
 extension UIColor {
+    /// The color as 0xRRGGBB in sRGB, for a color already resolved for its traits.
+    nonisolated var hex: UInt32 { hex(over: 0xFFFFFF) }
+
+    /// The color as 0xRRGGBB once its own alpha is laid over `ground`.
+    nonisolated func hex(over ground: UInt32) -> UInt32 {
+        var (r, g, b, a) = (CGFloat(0), CGFloat(0), CGFloat(0), CGFloat(0))
+        getRed(&r, green: &g, blue: &b, alpha: &a)
+        func channel(_ v: CGFloat, _ shift: UInt32) -> UInt32 {
+            let below = CGFloat((ground >> shift) & 0xFF) / 255
+            return UInt32(((min(max(v, 0), 1) * a + below * (1 - a)) * 255).rounded())
+        }
+        return channel(r, 16) << 16 | channel(g, 8) << 8 | channel(b, 0)
+    }
+
     nonisolated convenience init(hex: UInt32) {
         self.init(red: CGFloat((hex >> 16) & 0xFF) / 255, green: CGFloat((hex >> 8) & 0xFF) / 255,
                   blue: CGFloat(hex & 0xFF) / 255, alpha: 1)

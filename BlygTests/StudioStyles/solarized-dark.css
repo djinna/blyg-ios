@@ -1,0 +1,30 @@
+/* theme: Solarized Dark — author-chosen, so it overrides the reader's light/dark
+   preference rather than being overridden by it. */
+:root {
+  color-scheme: dark;
+  --block-pad: 2rem;
+  --page: #00212b;
+  --paper: #002b36;
+  --paper-sunk: #00212b;
+  --ink: #eee8d5;
+  --ink-soft: #93a1a1;
+  --rule: #0c4553;
+  --pencil: #6cb6e0;
+  --gen-bg: #073642;
+  --gen-rule: #1d5566;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+  color-scheme: dark;
+  --block-pad: 2rem;
+  --page: #00212b;
+  --paper: #002b36;
+  --paper-sunk: #00212b;
+  --ink: #eee8d5;
+  --ink-soft: #93a1a1;
+  --rule: #0c4553;
+  --pencil: #6cb6e0;
+  --gen-bg: #073642;
+  --gen-rule: #1d5566;
+  }
+}

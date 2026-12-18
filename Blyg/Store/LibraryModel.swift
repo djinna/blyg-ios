@@ -213,7 +213,7 @@ final class LibraryModel {
                 await rebuildTimeline()
             }
         } else if isNew || !forStudio {
-            await refresh(resolved.origin, in: batch)
+            await refreshWithTheme(resolved.origin, in: batch)
         }
         return resolved.origin
     }
@@ -380,7 +380,7 @@ final class LibraryModel {
         let batch = Batch(retriesPending: retryingPending)
         await withTaskGroup(of: Void.self) { group in
             for origin in origins {
-                group.addTask { await self.refresh(origin, in: batch) }
+                group.addTask { await self.refreshWithTheme(origin, in: batch) }
             }
         }
         // Only what this refresh's own blygs left for it and nothing has saved or rebuilt since: a second
@@ -396,6 +396,9 @@ final class LibraryModel {
             if batch.failed, let last = lastRebuild, last < batch.began { await rebuildTimeline() }
         }
         refreshingTogether -= 1
+        // Their posts are published and their save is requested: now the colors, which nothing here waits for, not even
+        // for the write to finish.
+        for follow in batch.followsToRead { startThemeRead(follow) }
     }
 
     /// One refresh of several blygs. Its blygs leave the save for its end, and the timeline for the next paced
@@ -406,17 +409,62 @@ final class LibraryModel {
         let began = ContinuousClock.now
         /// One of its blygs couldn't be refreshed.
         var failed = false
+        /// Blygs whose posts it refreshed, to have their daily color read once it has published them and asked for their save.
+        var followsToRead: [Follow] = []
         init(retriesPending: Bool) { self.retriesPending = retriesPending }
         var id: ObjectIdentifier { ObjectIdentifier(self) }
     }
 
-    func refresh(_ origin: URL) async { await refresh(origin, in: nil) }
+    func refresh(_ origin: URL) async { await refreshWithTheme(origin, in: nil) }
+
+    /// One subscription: a blyg unfollowed and followed again is a new one, whose color is its own to read.
+    private struct Follow: Hashable {
+        let origin: URL
+        let addedAt: Date
+    }
+
+    /// The posts, then the blyg's daily color, which nobody waits for. Only a refresh that went through asks for one,
+    /// and in a batch only once the batch has published its posts and asked for their save.
+    private func refreshWithTheme(_ origin: URL, in batch: Batch?) async {
+        guard let follow = await refresh(origin, in: batch) else { return }
+        if let batch { batch.followsToRead.append(follow) } else { startThemeRead(follow) }
+    }
+
+    /// Reads under way, one per follow: overlapping refreshes (launch, foreground, pull) must not ask twice for the same day.
+    private var themeReads: [Follow: Task<Void, Never>] = [:]
+    private var refreshingFollows: Set<Follow> = []
+
+    /// Only a due Studio can read its stylesheet: anything else takes no slot, so it can't stand in the way of a refresh
+    /// that makes the blyg a Studio (or its cached color due) a moment later.
+    private func startThemeRead(_ follow: Follow) {
+        guard themeReads[follow] == nil, let blyg = blyg(follow.origin), blyg.addedAt == follow.addedAt,
+              PublicTheme.isStudio(blyg.manifest), blyg.publicTheme?.isDue(now: .now) ?? true else { return }
+        themeReads[follow] = Task {
+            await self.refreshTheme(follow)
+            self.themeReads[follow] = nil
+        }
+    }
+
+    /// Returns once the color reads under way have been applied and shown.
+    func themesSettled() async {
+        for read in Array(themeReads.values) { await read.value }
+        await pacedRebuild?.value
+        await timelineTask?.value
+    }
 
     /// `batch`: this is one of several blygs in `refreshTogether`, which rebuilds the timeline and saves at its end.
-    private func refresh(_ origin: URL, in batch: Batch?) async {
-        guard let current = blyg(origin), !refreshing.contains(origin) else { return }
+    /// The follow whose posts were refreshed and kept; nil when nothing was.
+    private func refresh(_ origin: URL, in batch: Batch?) async -> Follow? {
+        guard let current = blyg(origin) else { return nil }
+        let follow = Follow(origin: origin, addedAt: current.addedAt)
+        // One refresh at a time per subscription: a replacement of the same address isn't held up by the old one's.
+        guard !refreshingFollows.contains(follow) else { return nil }
+        refreshingFollows.insert(follow)
         refreshing.insert(origin)
-        defer { refreshing.remove(origin) }
+        defer {
+            refreshingFollows.remove(follow)
+            if !refreshingFollows.contains(where: { $0.origin == origin }) { refreshing.remove(origin) }
+        }
         let updated: SavedBlyg
         do {
             updated = current.isFeed ? try await FeedSyncer(fetcher: fetcher).refresh(current)
@@ -424,20 +472,23 @@ final class LibraryModel {
         } catch {
             // A failed refresh records why and changes nothing else (§13.2).
             batch?.failed = true
-            guard let index = library.blygs.firstIndex(where: { $0.origin == origin }) else { return }
+            guard let index = library.blygs.firstIndex(where: { $0.origin == origin && $0.addedAt == follow.addedAt }) else { return nil }
             library.blygs[index].lastError = Self.describe(error)
             save(in: batch)
             // Alone (pull to refresh on a blyg's own page): time has passed since the feed was built all the same,
             // and posts may have left its window. Among several, `refreshTogether` sees to it at their end.
             if batch == nil { Task { await rebuildTimeline() } }
-            return
+            return nil
         }
-        guard let index = library.blygs.firstIndex(where: { $0.origin == origin }) else { return } // removed meanwhile
+        // Removed meanwhile, or removed and followed again: that is another subscription, and these posts aren't its own.
+        guard let index = library.blygs.firstIndex(where: { $0.origin == origin && $0.addedAt == follow.addedAt }) else { return nil }
         // The sync worked on a copy taken before the network: keep settings changed while it ran.
         var merged = updated
         merged.postingAPI = library.blygs[index].postingAPI
         merged.studioFollows = library.blygs[index].studioFollows
         merged.pendingFollows = library.blygs[index].pendingFollows
+        // A color read since the sync began is the newer; a blyg that no longer says it is a Studio has none.
+        merged.publicTheme = PublicTheme.isStudio(merged.manifest) ? library.blygs[index].publicTheme : nil
         library.blygs[index] = merged
         save(in: batch)
         if let batch {
@@ -448,6 +499,27 @@ final class LibraryModel {
         }
         if merged.studioFollows != nil {
             await followStudiosNewSubscriptions(origin, in: batch, retryingPending: batch?.retriesPending ?? false)
+        }
+        return follow
+    }
+
+    /// The blyg's own color, read on a task of its own after its posts are published and their save requested: a slow `style.css` holds
+    /// nobody, and a color that arrives is saved and shown through the usual save and the paced rebuild.
+    private func refreshTheme(_ follow: Follow) async {
+        let origin = follow.origin
+        guard let blyg = blyg(origin), blyg.addedAt == follow.addedAt else { return }
+        let theme = await Syncer(fetcher: fetcher).readTheme(origin: origin, manifest: blyg.manifest, known: blyg.publicTheme, now: .now)
+        // Unfollowed and followed again while the read was out: the new subscription may not even run Studio, and
+        // mustn't inherit the old one's color.
+        guard let index = library.blygs.firstIndex(where: { $0.origin == origin && $0.addedAt == blyg.addedAt }),
+              theme == nil || PublicTheme.isStudio(library.blygs[index].manifest),
+              library.blygs[index].publicTheme != theme else { return }
+        let tintChanged = library.blygs[index].publicTheme?.tint != theme?.tint
+        library.blygs[index].publicTheme = theme
+        save()
+        if tintChanged {
+            awaitingTimeline.insert(ObjectIdentifier(self))
+            rebuildTimelineSoon()
         }
     }
 

@@ -86,7 +86,7 @@ struct TimelineScreen: View {
                     notice("Couldn't refresh \(blyg.title). \(blyg.lastError ?? "") Showing the saved copy.", systemImage: "wifi.exclamationmark")
                 }
                 ForEach(model.timeline) { entry in
-                    PostLink(entry: entry, identifier: "timelineRow") { replyingTo = $0 }
+                    PostLink(entry: entry, identifier: "timelineRow", tinted: true) { replyingTo = $0 }
                 }
                 feedEnd
             }
@@ -202,11 +202,16 @@ struct TimelineScreen: View {
 struct PostLink: View {
     let entry: TimelineEntry
     let identifier: String
+    /// The main feed washes a row with its blyg's own color; a blyg's own list is all one blyg and doesn't.
+    var tinted = false
     /// Replying to a feed entry: the list showing the row presents the composer, once for all its rows.
     var reply: (ReplyTarget) -> Void = { _ in }
+    @AppStorage(RowWash.storageKey) private var tintPosts = true
     @Environment(LibraryModel.self) private var model
     @Environment(\.theme) private var theme
     @Environment(\.openURL) private var openURL
+
+    private var wash: BlygTint? { tinted && tintPosts ? entry.tint : nil }
 
     var body: some View {
         Group {
@@ -234,8 +239,9 @@ struct PostLink: View {
                 }
             }
         }
+        .environment(\.theme, theme.washed(wash))
         .accessibilityIdentifier(identifier)
-        .listRowBackground(theme.page)
+        .listRowBackground(RowBackground(tint: wash))
         .listRowSeparatorTint(theme.rule)
         .listRowInsets(EdgeInsets(top: 0, leading: 24, bottom: 0, trailing: 16))
     }

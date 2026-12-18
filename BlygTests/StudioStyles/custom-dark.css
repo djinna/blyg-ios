@@ -1,0 +1,30 @@
+/* theme: Custom — author-chosen, so it overrides the reader's light/dark
+   preference rather than being overridden by it. */
+:root {
+  color-scheme: dark;
+  --block-pad: 2rem;
+  --page: #16161e;
+  --paper: #1a1b26;
+  --paper-sunk: #16161e;
+  --ink: #c0caf5;
+  --ink-soft: #a9b1d6;
+  --rule: #414868;
+  --pencil: #ff9e64;
+  --gen-bg: #292e42;
+  --gen-rule: #7aa2f7;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+  color-scheme: dark;
+  --block-pad: 2rem;
+  --page: #16161e;
+  --paper: #1a1b26;
+  --paper-sunk: #16161e;
+  --ink: #c0caf5;
+  --ink-soft: #a9b1d6;
+  --rule: #414868;
+  --pencil: #ff9e64;
+  --gen-bg: #292e42;
+  --gen-rule: #7aa2f7;
+  }
+}
