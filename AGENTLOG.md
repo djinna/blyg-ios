@@ -1,7 +1,7 @@
 # AGENTLOG
 
 - 2026-12-17 · claude-code (in Infinitary) · anthropic/claude-sonnet-5-5
-  Feed rows now carry a light wash of their blyg's own Studio color (details in `BUILD.md`, Unreleased). The reader (`PublicTheme`, `StudioStylesheet`) runs inside `Syncer.refresh`; the wash is `RowBackground` behind `PostLink` rows of the main feed. Unit tests read six real `style.css` copies; `TintUITests` samples screen pixels in light, dark and the largest text size and flips the Settings switch.
+  Feed rows now carry a light wash of their blyg's own Studio color (details in `BUILD.md`, Unreleased). The reader (`PublicTheme`, `StudioStylesheet`, `Syncer.readTheme`) is called from `LibraryModel` after a refresh has saved its posts (in a batch, after the batch's save); the wash is `RowBackground` behind `PostLink` rows of the main feed. Unit tests read one whole real Auto `style.css` and exact theme blocks from real ones (Studio's MIT notice kept beside them); `TintUITests` samples screen pixels in light, dark and the largest text size and flips the Settings switch.
 
 - 2026-12-17 · claude-code (in Infinitary) · anthropic/claude-haiku-5-5
   Build 17 prepared: `CURRENT_PROJECT_VERSION` bumped to 17 in all six targets, and `testflight/whats-to-test-build-17.md` drafted for feed styles, Take photo, the date stamp, @ suggestions and the draft warning. Version-only change, so no unit or UI tests were run for it; the four features were tested on `main` by their own sessions. Not uploaded: the upload waits for Jenna's consent on a card showing the full What to Test text. Not done: the upload, the on-phone check, adding build 17 to a tester group (Jenna), and `backup.sh`.

@@ -23,13 +23,16 @@ nonisolated struct PublicTheme: Codable, Sendable, Equatable, Hashable {
     /// The color to wash this blyg's rows with, or nil when it has none of its own. Each side is judged alone: an author
     /// can pair Studio's default pencil for one scheme with a color of their own for the other.
     var tint: BlygTint? {
-        let tint = BlygTint(light: pencilLight.flatMap(Self.own), dark: pencilDark.flatMap(Self.own))
+        let tint = BlygTint(light: pencilLight.flatMap { Self.own($0, default: Self.studioLightPencil) },
+                            dark: pencilDark.flatMap { Self.own($0, default: Self.studioDarkPencil, Self.studioLightPencil) })
         return tint.light == nil && tint.dark == nil ? nil : tint
     }
 
-    /// A pencil that is not one of Studio's own two defaults.
-    private static func own(_ pencil: UInt32) -> UInt32? {
-        pencil == studioLightPencil || pencil == studioDarkPencil ? nil : pencil
+    /// A pencil that is not Studio's default for its side. On the light page only its light default is no color: an
+    /// author may choose the sky blue there. On the dark page both defaults are, as a theme that kept one default
+    /// for both sides carries it into its dark block.
+    private static func own(_ pencil: UInt32, default studio: UInt32...) -> UInt32? {
+        studio.contains(pencil) ? nil : pencil
     }
 
     func isDue(now: Date) -> Bool {

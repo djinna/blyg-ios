@@ -213,7 +213,7 @@ final class LibraryModel {
                 await rebuildTimeline()
             }
         } else if isNew || !forStudio {
-            await refresh(resolved.origin, in: batch)
+            await refreshWithTheme(resolved.origin, in: batch)
         }
         return resolved.origin
     }
@@ -380,7 +380,7 @@ final class LibraryModel {
         let batch = Batch(retriesPending: retryingPending)
         await withTaskGroup(of: Void.self) { group in
             for origin in origins {
-                group.addTask { await self.refresh(origin, in: batch) }
+                group.addTask { await self.refreshWithTheme(origin, in: batch) }
             }
         }
         // Only what this refresh's own blygs left for it and nothing has saved or rebuilt since: a second
@@ -396,6 +396,10 @@ final class LibraryModel {
             if batch.failed, let last = lastRebuild, last < batch.began { await rebuildTimeline() }
         }
         refreshingTogether -= 1
+        // After their posts are saved and showing, so a slow stylesheet holds neither.
+        await withTaskGroup(of: Void.self) { group in
+            for origin in batch.themeOrigins { group.addTask { await self.refreshTheme(origin, in: nil) } }
+        }
     }
 
     /// One refresh of several blygs. Its blygs leave the save for its end, and the timeline for the next paced
@@ -406,11 +410,20 @@ final class LibraryModel {
         let began = ContinuousClock.now
         /// One of its blygs couldn't be refreshed.
         var failed = false
+        /// Blygs whose posts were refreshed in it, to have their daily color read once it has saved.
+        var themeOrigins: [URL] = []
         init(retriesPending: Bool) { self.retriesPending = retriesPending }
         var id: ObjectIdentifier { ObjectIdentifier(self) }
     }
 
-    func refresh(_ origin: URL) async { await refresh(origin, in: nil) }
+    func refresh(_ origin: URL) async { await refreshWithTheme(origin, in: nil) }
+
+    /// The posts first. The color is read after them: alone, once the posts are saved and showing; in a batch, once
+    /// the batch has saved.
+    private func refreshWithTheme(_ origin: URL, in batch: Batch?) async {
+        await refresh(origin, in: batch)
+        if let batch { batch.themeOrigins.append(origin) } else { await refreshTheme(origin, in: nil) }
+    }
 
     /// `batch`: this is one of several blygs in `refreshTogether`, which rebuilds the timeline and saves at its end.
     private func refresh(_ origin: URL, in batch: Batch?) async {
@@ -449,14 +462,15 @@ final class LibraryModel {
         if merged.studioFollows != nil {
             await followStudiosNewSubscriptions(origin, in: batch, retryingPending: batch?.retriesPending ?? false)
         }
-        await refreshTheme(origin, in: batch)
     }
 
     /// The blyg's own color, last: its posts are saved and showing before a slow `style.css` is waited for.
     private func refreshTheme(_ origin: URL, in batch: Batch?) async {
         guard let blyg = blyg(origin) else { return }
         let theme = await Syncer(fetcher: fetcher).readTheme(origin: origin, manifest: blyg.manifest, known: blyg.publicTheme, now: .now)
-        guard let index = library.blygs.firstIndex(where: { $0.origin == origin }),
+        // Unfollowed and followed again while the read was out: the new subscription may not even run Studio, and
+        // mustn't inherit the old one's color.
+        guard let index = library.blygs.firstIndex(where: { $0.origin == origin && $0.addedAt == blyg.addedAt }),
               library.blygs[index].publicTheme != theme else { return }
         let tintChanged = library.blygs[index].publicTheme?.tint != theme?.tint
         library.blygs[index].publicTheme = theme

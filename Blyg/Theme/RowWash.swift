@@ -11,7 +11,6 @@ nonisolated enum RowWash {
 
     static func opacity(dark: Bool) -> Double { dark ? darkOpacity : lightOpacity }
 
-    /// The color a row ends up with: `tint` at the wash's opacity over `page`, in sRGB as the screen mixes it.
     /// WCAG contrast ratio between two sRGB colors.
     static func contrast(_ a: UInt32, _ b: UInt32) -> Double {
         func luminance(_ v: UInt32) -> Double {
@@ -43,6 +42,7 @@ nonisolated enum RowWash {
         return target
     }
 
+    /// The color a row ends up with: `tint` at the wash's opacity over `page`, in sRGB as the screen mixes it.
     static func blend(_ tint: UInt32, over page: UInt32, dark: Bool) -> UInt32 {
         let alpha = opacity(dark: dark)
         func channel(_ shift: UInt32) -> UInt32 {

@@ -50,6 +50,12 @@ struct StudioStylesheetTests {
         #expect(PublicTheme(pencilLight: 0xC71585, pencilDark: 0x8CC0E4, checkedAt: .now).tint == BlygTint(light: 0xC71585, dark: nil))
     }
 
+    // Studio's dark default is only a default in dark: an author can choose that sky blue for the light page.
+    @Test func skyBlueChosenForTheLightPageIsTheAuthorsOwn() {
+        #expect(PublicTheme(pencilLight: 0x8CC0E4, pencilDark: 0x8CC0E4, checkedAt: .now).tint == BlygTint(light: 0x8CC0E4, dark: nil))
+        #expect(PublicTheme(pencilLight: 0x23608C, pencilDark: 0x23608C, checkedAt: .now).tint == nil)
+    }
+
     @Test func aRuleAfterTheThemeBlockIsNotItsDarkSide() {
         let css = """
         /* theme: Custom */
@@ -233,6 +239,43 @@ struct PublicThemeRefreshTests {
         await refreshing.value
         await until { model.timeline.first?.tint != nil }
         #expect(model.timeline.first?.tint == BlygTint(light: 0xC71585, dark: 0xF06BB8))
+    }
+
+    // A refresh of several blygs saves their posts at its end: that save must not wait for a slow stylesheet.
+    @MainActor @Test func aBatchSavesItsPostsWhileTheStylesheetIsStillHeld() async throws {
+        let fetcher = fetcher(generator: Self.studio, css: try stylesheet("custom-light-and-dark"))
+        let store = CountingStore()
+        defer { store.removeFiles() }
+        try store.store.save(Library(blygs: [try SavedBlyg.sample()]))
+        let model = LibraryModel(store: store, fetcher: fetcher)
+        let origin = try #require(model.library.blygs.first?.origin)
+        let gate = fetcher.holdStyle()
+        let refreshing = Task { await model.refreshAll() }
+        await until { store.saves >= 1 }
+        #expect(model.blyg(origin)?.publicTheme == nil) // the read is still held
+        gate.release()
+        await refreshing.value
+        await model.saveFinished()
+        #expect(model.blyg(origin)?.publicTheme?.pencilLight == 0xC71585)
+        #expect(store.saves >= 2) // the color is saved once it arrives
+    }
+
+    // Unfollowed and followed again while the stylesheet was out: the new subscription doesn't inherit its color.
+    @MainActor @Test func aColorReadForAReplacedFollowIsDiscarded() async throws {
+        let fetcher = fetcher(generator: "hugo-blyg/0.4.0", css: try stylesheet("custom-light-and-dark"))
+        let model = LibraryModel(inMemoryWith: fetcher)
+        let origin = try await model.add("https://sample.example/")
+        _ = fetcher.with(generator: Self.studio)
+        let gate = fetcher.holdStyle()
+        let refreshing = Task { await model.refresh(origin) }
+        await until { gate.wasReached }
+        model.remove(origin)
+        _ = fetcher.with(generator: "hugo-blyg/0.4.0")
+        _ = try await model.add("https://sample.example/")
+        gate.release()
+        await refreshing.value
+        #expect(model.blyg(origin)?.publicTheme == nil)
+        #expect(model.timeline.allSatisfy { $0.tint == nil })
     }
 }
 
