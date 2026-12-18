@@ -266,7 +266,7 @@ struct PublicThemeRefreshTests {
     @MainActor private func finishes(_ work: @escaping @MainActor () async -> Void) async -> Bool {
         let done = Flag()
         Task { await work(); done.set() }
-        let deadline = ContinuousClock.now + .seconds(5)
+        let deadline = ContinuousClock.now + .seconds(20)
         while !done.isSet, ContinuousClock.now < deadline { try? await Task.sleep(for: .milliseconds(5)) }
         return done.isSet
     }

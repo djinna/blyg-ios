@@ -396,7 +396,8 @@ final class LibraryModel {
             if batch.failed, let last = lastRebuild, last < batch.began { await rebuildTimeline() }
         }
         refreshingTogether -= 1
-        // Their posts are saved and showing: now the colors, which nothing here waits for.
+        // Their posts are published and their save is requested: now the colors, which nothing here waits for, not even
+        // for the write to finish.
         for follow in batch.followsToRead { startThemeRead(follow) }
     }
 
@@ -408,7 +409,7 @@ final class LibraryModel {
         let began = ContinuousClock.now
         /// One of its blygs couldn't be refreshed.
         var failed = false
-        /// Blygs whose posts it refreshed, to have their daily color read once it has saved and published them.
+        /// Blygs whose posts it refreshed, to have their daily color read once it has published them and asked for their save.
         var followsToRead: [Follow] = []
         init(retriesPending: Bool) { self.retriesPending = retriesPending }
         var id: ObjectIdentifier { ObjectIdentifier(self) }
@@ -423,7 +424,7 @@ final class LibraryModel {
     }
 
     /// The posts, then the blyg's daily color, which nobody waits for. Only a refresh that went through asks for one,
-    /// and in a batch only once the batch has saved and published its posts.
+    /// and in a batch only once the batch has published its posts and asked for their save.
     private func refreshWithTheme(_ origin: URL, in batch: Batch?) async {
         guard let follow = await refresh(origin, in: batch) else { return }
         if let batch { batch.followsToRead.append(follow) } else { startThemeRead(follow) }
@@ -433,8 +434,11 @@ final class LibraryModel {
     private var themeReads: [Follow: Task<Void, Never>] = [:]
     private var refreshingFollows: Set<Follow> = []
 
+    /// Only a due Studio can read its stylesheet: anything else takes no slot, so it can't stand in the way of a refresh
+    /// that makes the blyg a Studio (or its cached color due) a moment later.
     private func startThemeRead(_ follow: Follow) {
-        guard themeReads[follow] == nil else { return }
+        guard themeReads[follow] == nil, let blyg = blyg(follow.origin), blyg.addedAt == follow.addedAt,
+              PublicTheme.isStudio(blyg.manifest), blyg.publicTheme?.isDue(now: .now) ?? true else { return }
         themeReads[follow] = Task {
             await self.refreshTheme(follow)
             self.themeReads[follow] = nil
@@ -499,7 +503,7 @@ final class LibraryModel {
         return follow
     }
 
-    /// The blyg's own color, read on a task of its own after its posts are saved and published: a slow `style.css` holds
+    /// The blyg's own color, read on a task of its own after its posts are published and their save requested: a slow `style.css` holds
     /// nobody, and a color that arrives is saved and shown through the usual save and the paced rebuild.
     private func refreshTheme(_ follow: Follow) async {
         let origin = follow.origin
