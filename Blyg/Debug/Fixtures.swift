@@ -324,6 +324,38 @@ nonisolated enum Fixtures {
             """),
     ]
 
+    /// Two of the fixture blygs as Blygger Studios with a theme of their own. The files are shaped as Studio writes them:
+    /// its base rules, then the author's theme block (src/pages.ts `themeCss`).
+    private static func studioColorResponse(for url: URL) -> Response? {
+        func styleSheet(_ name: String, light: String, dark: String) -> Response {
+            Response(status: 200, contentType: "text/css", body: """
+                :root { color-scheme: light dark; --pencil: #23608c; }
+                @media (prefers-color-scheme: dark) { :root { --pencil: #8cc0e4; } }
+                /* theme: \(name) */
+                :root {
+                  color-scheme: light;
+                  --pencil: \(light);
+                }
+                @media (prefers-color-scheme: dark) {
+                  :root {
+                  color-scheme: dark;
+                  --pencil: \(dark);
+                  }
+                }
+                """)
+        }
+        switch url.absoluteString {
+        case "https://elsewhere.example/blyg/blyg.json", "https://replies.example/blyg.json":
+            guard let manifest = responses[url.absoluteString] else { return nil }
+            var studio = manifest
+            studio.body = manifest.body.replacingOccurrences(of: #"{"blyg":"0.4","#, with: #"{"blyg":"0.4","generator":"blygger-studio/0.80.0","#)
+            return studio
+        case "https://elsewhere.example/blyg/style.css": return styleSheet("Custom (light and dark)", light: "#c71585", dark: "#f06bb8")
+        case "https://replies.example/style.css": return styleSheet("Solarized Light", light: "#268bd2", dark: "#268bd2")
+        default: return nil
+        }
+    }
+
     static func response(for url: URL, method: String = "GET", authorization: String? = nil) -> Response {
         if url.path().contains("/api/") { // a path-mounted blyg's API sits under its mount
             guard authorization == "Bearer \(fixtureToken)" else {
@@ -348,6 +380,7 @@ nonisolated enum Fixtures {
             return apiResponses["\(method) \(url.absoluteString)"]
                 ?? Response(status: 404, contentType: "application/json", body: #"{"code":"not-found","message":"not found"}"#)
         }
+        if LaunchFlags.has(LaunchFlags.studioColors), let studio = studioColorResponse(for: url) { return studio }
         return responses[url.absoluteString] ?? styledResponses[url.absoluteString] ?? Response(status: 404, contentType: "text/plain", body: "Not Found")
     }
 }

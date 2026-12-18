@@ -64,6 +64,11 @@ nonisolated enum LaunchFlags {
     /// `-seedPendingFollow <url>`, with -connectToken: the seeded blyg keeps in step with its Studio, and this
     /// blyg on the Studio's list is waiting to be tried again, as if it couldn't be reached last time.
     static let seedPendingFollow = "-seedPendingFollow"
+    /// `-studioColors` (DEBUG, with `-useFixtures`): the fixture blygs at elsewhere.example and replies.example are Blygger
+    /// Studios with colors of their own (pink, and Solarized blue), and sample.example stays another generator's.
+    static let studioColors = "-studioColors"
+    /// `-resetTintSetting` (DEBUG): forget a saved "Tint posts with each blyg's color", so it's on as on a first launch.
+    static let resetTintSetting = "-resetTintSetting"
     /// `-feedNow <ISO 8601 date>`, with -useFixtures: the moment the main feed's window is measured from.
     static let feedNow = "-feedNow"
 

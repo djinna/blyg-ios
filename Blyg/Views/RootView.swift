@@ -84,6 +84,7 @@ struct RootView: View {
         Task { await model.followRequested() }
         #if DEBUG
         if LaunchFlags.has(LaunchFlags.resetConnectNudge) { UserDefaults.standard.removeObject(forKey: "connectNudgeDismissed") }
+        if LaunchFlags.has(LaunchFlags.resetTintSetting) { UserDefaults.standard.removeObject(forKey: RowWash.storageKey) }
         if LaunchFlags.has(LaunchFlags.openAdd) { showingAdd = true }
         if LaunchFlags.has(LaunchFlags.openAddMine) { addingMine = true }
         if let seed = LaunchFlags.value(after: LaunchFlags.seedBlyg) {
