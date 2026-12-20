@@ -8,8 +8,10 @@ import os
 nonisolated struct StudioCapabilities: Decodable, Sendable, Equatable {
     var contractVersion: String
     var endpoints: Endpoints
-    /// The operations this token may use (`PostingAccess`).
+    /// The operations this token may use (`PostingAccess`, `StudioAccess`).
     var operations: [String]?
+    /// The permissions the token holds, as Studio names them (`owner:read`, ...). Studio 0.80.0 lists them.
+    var scopes: [String]?
 
     nonisolated struct Endpoints: Decodable, Sendable, Equatable {
         var api: String
@@ -55,7 +57,7 @@ nonisolated struct ContactBook: Sendable, Equatable {
 
 /// One of a Studio's subscriptions (`listSubscriptions`): a blyg (`kind: "blyg"`) or a plain feed (`kind: "rss"`,
 /// whose `origin` Studio sets to its `feedUrl`). The app follows both, but not a hopper subscription.
-nonisolated struct StudioSubscription: Decodable, Sendable, Equatable {
+nonisolated struct StudioSubscription: Codable, Sendable, Equatable {
     /// What a quoting reply names it by (`createItem` in response mode).
     var id: String?
     var kind: String
@@ -317,18 +319,18 @@ nonisolated struct StudioClient: Sendable {
         try await send(Requests.publishItem(api: api, token: token, id: id, expectedRevision: expectedRevision, note: note))
     }
 
-    private func send<T: Decodable>(_ request: URLRequest) async throws -> T {
+    func send<T: Decodable>(_ request: URLRequest) async throws -> T {
         let (data, response) = try await exchange(request)
         return try Self.decode(data, response)
     }
 
-    private func exchange(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
+    func exchange(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
         // Every request made here carries the token, so none leaves over anything but https.
         guard let url = request.url, Self.isHTTPS(url) else { throw Self.needsHTTPS }
         return try await transport.send(request)
     }
 
-    private static func decode<T: Decodable>(_ data: Data, _ response: HTTPURLResponse) throws -> T {
+    static func decode<T: Decodable>(_ data: Data, _ response: HTTPURLResponse) throws -> T {
         guard (200..<300).contains(response.statusCode) else {
             throw error(status: response.statusCode, data: data)
         }
@@ -431,7 +433,7 @@ nonisolated enum Requests {
         return req
     }
 
-    private static func request(_ method: String, _ url: URL, token: String) -> URLRequest {
+    static func request(_ method: String, _ url: URL, token: String) -> URLRequest {
         var req = URLRequest(url: url)
         req.httpMethod = method
         req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
@@ -439,7 +441,7 @@ nonisolated enum Requests {
         return req
     }
 
-    private static func json(_ method: String, _ url: URL, token: String, _ body: [String: Any]) -> URLRequest {
+    static func json(_ method: String, _ url: URL, token: String, _ body: [String: Any]) -> URLRequest {
         var req = request(method, url, token: token)
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         req.httpBody = try? JSONSerialization.data(withJSONObject: body, options: [.sortedKeys])

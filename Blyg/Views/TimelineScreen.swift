@@ -10,6 +10,8 @@ struct TimelineScreen: View {
     @AppStorage("connectNudgeDismissed") private var nudgeDismissed = false
     /// Replying to a feed entry, from its row's long press.
     @State private var replyingTo: ReplyTarget?
+    /// Moving this phone's own follows to the Studio it now reads from.
+    @State private var migrating = false
 
     var body: some View {
         content
@@ -48,10 +50,10 @@ struct TimelineScreen: View {
 
     /// The feed is shown once any post is saved, even when none is recent enough to be in it: then it says so,
     /// and New post and pull to refresh stay where they are.
-    private var showsFeed: Bool { !model.timeline.isEmpty || model.library.hasPosts }
+    private var showsFeed: Bool { model.readsFromStudio || !model.timeline.isEmpty || model.library.hasPosts }
 
     @ViewBuilder private var content: some View {
-        if model.library.blygs.isEmpty {
+        if !model.readsFromStudio && model.library.blygs.isEmpty {
             ScrollingIfNeeded { ContentUnavailableView {
                 Label("No blygs yet", systemImage: "text.quote")
             } description: {
@@ -82,19 +84,24 @@ struct TimelineScreen: View {
                 if model.loadProblem != nil {
                     notice("Your saved copy couldn't be read, so Blyglet loaded its backup.", systemImage: "exclamationmark.triangle")
                 }
-                ForEach(model.library.blygs.filter { $0.lastError != nil }) { blyg in
-                    notice("Couldn't refresh \(blyg.title). \(blyg.lastError ?? "") Showing the saved copy.", systemImage: "wifi.exclamationmark")
+                if model.readsFromStudio {
+                    studioRows
+                } else {
+                    ForEach(model.library.blygs.filter { $0.lastError != nil }) { blyg in
+                        notice("Couldn't refresh \(blyg.title). \(blyg.lastError ?? "") Showing the saved copy.", systemImage: "wifi.exclamationmark")
+                    }
+                    ForEach(model.timeline) { entry in
+                        PostLink(entry: entry, identifier: "timelineRow", tinted: true) { replyingTo = $0 }
+                    }
+                    feedEnd
                 }
-                ForEach(model.timeline) { entry in
-                    PostLink(entry: entry, identifier: "timelineRow", tinted: true) { replyingTo = $0 }
-                }
-                feedEnd
             }
             .listStyle(.plain)
             .scrollContentBackground(.hidden)
             .background(theme.page)
             .refreshable { await model.refreshAll() }
             .sheet(item: $replyingTo) { ComposerView(replyTo: $0) }
+            .sheet(isPresented: $migrating) { MigrationView() }
             // One-handed posting (tester request, build 2): a bar of its own, so it never sits over a post.
             .safeAreaInset(edge: .bottom) {
                 if !model.postingBlygs.isEmpty {
@@ -122,9 +129,16 @@ struct TimelineScreen: View {
                 .font(theme.masthead)
                 .foregroundStyle(theme.ink)
                 .accessibilityAddTraits(.isHeader)
-            Text(followingLine)
-                .font(theme.apparatus)
-                .foregroundStyle(theme.soft)
+            if model.readsFromStudio {
+                FeedPicker()
+                Text(studioLine)
+                    .font(theme.apparatus)
+                    .foregroundStyle(theme.soft)
+            } else {
+                Text(followingLine)
+                    .font(theme.apparatus)
+                    .foregroundStyle(theme.soft)
+            }
         }
         .listRowSeparator(.hidden)
         .listRowBackground(theme.page)
@@ -169,6 +183,70 @@ struct TimelineScreen: View {
         .listRowBackground(theme.page)
         .listRowSeparatorTint(theme.rule)
         .listRowInsets(EdgeInsets(top: 18, leading: 24, bottom: 28, trailing: 16))
+    }
+
+    /// What Studio's feed shows and when it was read.
+    private var studioLine: String {
+        var line = "From \(model.studio?.title ?? "your Studio")"
+        if model.reader.feed?.loading == true { line += " · updating…" }
+        else if let updated = model.reader.feed?.updated { line += " · updated \(updated.formatted(.relative(presentation: .named)))" }
+        return line
+    }
+
+    @ViewBuilder private var studioRows: some View {
+        if let studio = model.studio {
+            tokenNotice(studio)
+            if !model.waitingForManage.isEmpty {
+                NavigationLink(value: Route.connect(studio.origin)) {
+                    notice("Not followed yet: \(model.waitingForManage.joined(separator: ", ")), from the share sheet. This token can't change what your Studio follows. Connect again with one that has “\(StudioBoxes.manage.firstWords)” ticked.",
+                           systemImage: "person.badge.clock")
+                }
+                .accessibilityIdentifier("followsWaiting")
+            }
+        }
+        let only = model.migrationCandidates
+        if !only.isEmpty && !model.migrationPutOff {
+            Button { migrating = true } label: {
+                Label("This phone follows \(FollowedLine.count(only)) your Studio doesn't. Add or save \(only.count == 1 ? "it" : "them").", systemImage: "arrow.right.circle")
+                    .font(theme.apparatus)
+            }
+            .accessibilityIdentifier("migrationBanner")
+            .listRowBackground(theme.page)
+            .listRowInsets(EdgeInsets(top: 10, leading: 24, bottom: 10, trailing: 16))
+        }
+        if let feed = model.reader.feed {
+            ForEach(feed.rows) { entry in
+                PostLink(entry: entry, identifier: "timelineRow", tinted: true) { replyingTo = $0 }
+            }
+            StudioFeedEnd(feed: feed, name: model.reader.title(of: feed.lens))
+        }
+    }
+
+    /// The token's end, from five days before it; after it, the saved posts stay below. Else why the feed couldn't be read.
+    @ViewBuilder private func tokenNotice(_ studio: SavedBlyg) -> some View {
+        switch model.studioNotice() {
+        case .endsSoon(let ends):
+            NavigationLink(value: Route.connect(studio.origin)) {
+                notice("Your token for \(studio.title) ends \(ends.formatted(date: .abbreviated, time: .omitted)). Connect again before then.",
+                       systemImage: "clock.badge.exclamationmark")
+            }
+            .accessibilityIdentifier("tokenEndsSoon")
+            readFailure
+        case .ended(let ended):
+            NavigationLink(value: Route.connect(studio.origin)) {
+                notice("Your token for \(studio.title) ended \(ended.formatted(date: .abbreviated, time: .omitted)). Connect again to refresh. Saved posts stay below.",
+                       systemImage: "key.slash")
+            }
+            .accessibilityIdentifier("tokenEnded")
+        case .none:
+            readFailure
+        }
+    }
+
+    @ViewBuilder private var readFailure: some View {
+        if let failure = model.reader.feed?.failure {
+            notice(failure, systemImage: "wifi.exclamationmark").accessibilityIdentifier("studioFailure")
+        }
     }
 
     private var followingLine: String {
@@ -274,6 +352,11 @@ struct TimelineRow: View {
                     .lineSpacing(theme.proseLineSpacing)
                     .foregroundStyle(theme.ink)
             }
+            if !entry.partLabels.isEmpty {
+                Text(entry.partLabels.joined(separator: " · "))
+                    .font(theme.apparatus)
+                    .foregroundStyle(theme.soft)
+            }
             if entry.quoteCount > 0 {
                 Label(entry.quoteCount == 1 ? "Quotes a post" : "Quotes \(entry.quoteCount) posts", systemImage: "quote.opening")
                     .font(theme.apparatus)
@@ -311,6 +394,10 @@ struct TimelineRow: View {
         }
         if entry.isFeed {
             line = Text("rss").font(theme.label).foregroundStyle(theme.pencil) + Text(" · ")
+        }
+        // The owner's own, in their Studio's feed, that nobody else can read.
+        if let notPublic = entry.notPublic {
+            line = Text(notPublic.rawValue.uppercased()).font(theme.label).tracking(0.6).foregroundStyle(theme.pencil) + Text(" · ") + line
         }
         line = line + Text("\(entry.blygTitle) · \(Self.date(entry.sortDate))")
         // Read out by the row's hint ("Opens in Safari"), so the arrow itself has no label.

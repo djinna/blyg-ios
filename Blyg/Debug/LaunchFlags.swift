@@ -18,6 +18,9 @@ nonisolated enum LaunchFlags {
     static let openBlygs = "-openBlygs"
     /// `-connectToken <token>`: connect the seeded blyg with this token (fixtures only; never a real token).
     static let connectToken = "-connectToken"
+    /// An environment variable, not an argument: the token a live test connects a real Studio with. Only the token form's
+    /// field takes it, as if pasted. Arguments show in process lists and test logs, and text typed by a UI test in its log.
+    static let pastedToken = "BLYG_SANDBOX_TOKEN"
     /// `-alsoConnect <url,url>`, with -useFixtures and -inMemoryLibrary: add and connect these fixture blygs too, for a
     /// choice of where to post.
     static let alsoConnect = "-alsoConnect"
@@ -61,9 +64,9 @@ nonisolated enum LaunchFlags {
     static let openComposer = "-openComposer"
     /// Open the seeded blyg's list of all its posts at launch.
     static let openBlygPosts = "-openBlygPosts"
-    /// `-seedPendingFollow <url>`, with -connectToken: the seeded blyg keeps in step with its Studio, and this
-    /// blyg on the Studio's list is waiting to be tried again, as if it couldn't be reached last time.
-    static let seedPendingFollow = "-seedPendingFollow"
+    /// `-studioFeeds manage|read` (DEBUG, with `-useFixtures`): the fixture Studio at sample.example lets its token read Studio's
+    /// feeds, and with `manage` follow, unfollow and poll too; `read` answers those three 403.
+    static let studioFeeds = "-studioFeeds"
     /// `-studioColors` (DEBUG, with `-useFixtures`): the fixture blygs at elsewhere.example and replies.example are Blygger
     /// Studios with colors of their own (pink, and Solarized blue), and sample.example stays another generator's.
     static let studioColors = "-studioColors"

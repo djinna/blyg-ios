@@ -77,6 +77,19 @@ nonisolated enum StudioStylesheet {
 }
 
 nonisolated extension Syncer {
+    /// The same for a blyg this device doesn't follow itself, whose `blyg.json` isn't in hand: that is read first, on the
+    /// blyg's own site, to learn whether it is a Studio. One that isn't is remembered as a theme with no color, and asked
+    /// again a day later. One that can't be reached keeps what was known.
+    @concurrent func readTheme(ofStudioAt origin: URL, known: PublicTheme?, now: Date) async -> PublicTheme? {
+        if let known, !known.isDue(now: now) { return known }
+        var unread = known ?? PublicTheme(pencilLight: nil, pencilDark: nil, checkedAt: now)
+        unread.checkedAt = now
+        guard let answer = try? await fetcher.get(BlygURL.manifest(origin: origin), headers: [:], confinedTo: origin), answer.isOK,
+              let manifest = try? JSONDecoder().decode(Manifest.self, from: answer.data) else { return unread }
+        return await readTheme(origin: origin, manifest: manifest, known: known, now: now)
+            ?? PublicTheme(pencilLight: nil, pencilDark: nil, checkedAt: now)
+    }
+
     /// The blyg's public theme, read from `{origin}style.css`: only for a Studio, and at most once a day, asking whether
     /// it has changed. Nil for a blyg that isn't a Studio. An answer that isn't a Studio stylesheet (an error page, a
     /// redirect off the blyg's site, no answer) keeps what was known and waits the day out all the same.

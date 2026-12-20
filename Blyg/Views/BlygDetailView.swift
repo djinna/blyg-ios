@@ -16,8 +16,14 @@ struct BlygDetailView: View {
     @State private var busy = false
     @State private var error: String?
     @State private var confirmingUnfollow = false
-    @State private var importing: (done: Int, total: Int)?
-    @State private var importResult: AttributedString?
+    /// Making a new token while the old one is still saved (it ends soon, or has): the token form shows again.
+    @State private var replacing = false
+    /// Asked before disconnecting a Studio that this phone reads from.
+    @State private var confirmingDisconnect = false
+    /// Following the Studio's list on this phone, before the Studio is disconnected.
+    @State private var keeping: (done: Int, total: Int)?
+    /// What that left out, or why nothing changed.
+    @State private var keptNote: AttributedString?
     /// Whether the saved token can post, as its Studio said: nil until it answers, and when it doesn't say.
     @State private var access: PostingAccess?
 
@@ -41,7 +47,7 @@ struct BlygDetailView: View {
                 }
 
                 // Any blyg may list the blygs it reads (§11). Following them needs no token, so it's here for every blyg,
-                // beside keeping in step with a Studio for your own.
+                // beside connecting your own.
                 if !blyg.isFeed, blyg.manifest.blogroll != nil {
                     Section {
                         BlogrollRow(origin: origin, owner: blyg.manifest.author?.name ?? blyg.title)
@@ -50,9 +56,9 @@ struct BlygDetailView: View {
 
                 // A plain feed has no Studio: nothing to connect, and nothing to post to.
                 if !blyg.isFeed { Section {
-                    if model.isConnected(origin) {
+                    if model.isConnected(origin) && !replacing {
                         if let warning = access?.warning(blygTitle: blyg.title,
-                                                         fix: "Make a new token in Studio → More → Client access with read, draft and publish ticked, then tap Disconnect below and connect again with it.") {
+                                                         fix: "Tap “Connect again with a new token” below: it shows which boxes to tick.") {
                             Label(warning, systemImage: "exclamationmark.triangle.fill")
                                 .foregroundStyle(.orange)
                                 .accessibilityIdentifier("tokenWarning")
@@ -60,35 +66,39 @@ struct BlygDetailView: View {
                             Label("This phone can post here.", systemImage: "checkmark.circle.fill")
                                 .foregroundStyle(.green)
                         }
-                        Toggle(isOn: keepInStep) {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("Follow what this Studio follows")
-                                Text("Now, and whenever it follows a new blyg. One way only: following or unfollowing here never changes your Studio.")
-                                    .font(.footnote).foregroundStyle(.secondary)
-                            }
-                        }
-                        .disabled(importing != nil)
-                        .accessibilityIdentifier("keepInStepToggle")
-                        if let importing {
-                            ProgressView(value: Double(importing.done), total: Double(max(importing.total, 1))) {
-                                Text("Following \(importing.done) of \(importing.total)…").font(.footnote)
-                            }
-                        }
-                        if let importResult {
-                            Text(importResult).font(.footnote).foregroundStyle(.secondary)
-                        }
+                        Button("Connect again with a new token") { replacing = true }
+                            .accessibilityIdentifier("connectAgainButton")
                         Link("Open Studio", destination: origin.appending(path: "studio"))
-                        Button("Disconnect", role: .destructive) { model.disconnect(origin) }
+                        if let keeping {
+                            ProgressView(value: Double(keeping.done), total: Double(max(keeping.total, 1))) {
+                                Text("Following \(keeping.done) of \(keeping.total) on this phone…").font(.footnote)
+                            }
+                        } else {
+                            Button("Disconnect", role: .destructive) {
+                                if isSource { confirmingDisconnect = true } else { model.disconnect(origin) }
+                            }
                             .accessibilityIdentifier("disconnectButton")
-                    } else if !connecting && !startConnecting {
+                            .confirmationDialog("Disconnect \(blyg.title)?", isPresented: $confirmingDisconnect, titleVisibility: .visible) {
+                                Button("Keep following the same blygs on this phone") { disconnectKeepingFollows() }
+                                    .accessibilityIdentifier("disconnectKeep")
+                                Button("Disconnect and stop reading from it", role: .destructive) { model.disconnect(origin) }
+                                    .accessibilityIdentifier("disconnectPlain")
+                            } message: {
+                                Text("Your Studio's list goes with it. This phone can follow the same blygs by itself, as it did before.")
+                            }
+                        }
+                    } else if !connecting && !startConnecting && !replacing {
                         Button("Connect it to post from this phone") { connecting = true }
                             .accessibilityIdentifier("startConnectButton")
                     } else {
-                        connectSteps
+                        TokenExplainer(origin: origin)
                         SecureField("Paste the token", text: $token)
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled()
                             .accessibilityIdentifier("tokenField")
+                            #if DEBUG
+                            .onAppear { if token.isEmpty { token = ProcessInfo.processInfo.environment[LaunchFlags.pastedToken] ?? "" } }
+                            #endif
                         HStack {
                             PasteButton(payloadType: String.self) { strings in
                                 token = strings.first ?? ""
@@ -110,23 +120,35 @@ struct BlygDetailView: View {
                         if let error {
                             Text(error).font(.footnote).foregroundStyle(.red)
                         }
+                        if replacing { Button("Cancel") { replacing = false; token = "" } }
+                    }
+                    if let keptNote {
+                        Text(keptNote).font(.footnote).foregroundStyle(.secondary).accessibilityIdentifier("keptNote")
                     }
                 } header: {
                     Text("Is this your blyg?")
                 } footer: {
-                    if model.isConnected(origin) || connecting || startConnecting {
+                    if model.isConnected(origin) || connecting || startConnecting || replacing {
                         Text("The token stays in this phone's Keychain. It's sent only to \(origin.host() ?? "this blyg").")
                     } else {
                         Text("Only for a blyg you own. Reading it needs nothing.")
                     }
                 } }
 
-                Section {
-                    Button("Unfollow", role: .destructive) { confirmingUnfollow = true }
+                if let studioAccess = blyg.studioAccess, model.isConnected(origin), !replacing {
+                    Section("Connected") { ConnectedList(access: studioAccess) }
+                }
+
+                // The Studio being read isn't something this phone follows: disconnecting is how to leave it.
+                if !isSource {
+                    Section {
+                        Button("Unfollow", role: .destructive) { confirmingUnfollow = true }
+                    }
                 }
             }
             .navigationTitle(blyg.title)
             .navigationBarTitleDisplayMode(.inline)
+            .onAppear { if startConnecting && model.isConnected(origin) { replacing = true } }
             // Asked again once connected: right after Connect this is the answer the token was checked with.
             .task(id: model.isConnected(origin)) {
                 access = model.isConnected(origin) ? await model.postingAccess(postingFrom: origin) : nil
@@ -145,46 +167,21 @@ struct BlygDetailView: View {
         }
     }
 
-    private var connectSteps: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text("To post from this phone, make a token in your blyg's Studio:")
-            Text("1. Open \(origin.absoluteString)studio and sign in.")
-            Text("2. Go to More → Client access.")
-            Text("3. Choose REST API and tick read, draft and publish.")
-            Text("4. Create the token, copy it, and paste it here.")
-            Text("Tokens last 30 days.").foregroundStyle(.secondary)
-        }
-        .font(.callout)
-    }
+    private var isSource: Bool { model.studio?.origin == origin }
 
-    /// On: follow the Studio's blygs now and keep adding new ones on refresh. Off: stop adding; nothing is unfollowed.
-    private var keepInStep: Binding<Bool> {
-        Binding {
-            model.blyg(origin)?.studioFollows != nil
-        } set: { on in
-            if on { importSubscriptions() } else { model.stopKeepingInStep(origin); importResult = nil }
-        }
-    }
-
-    private func importSubscriptions() {
-        importResult = nil
-        importing = (0, 0)
+    private func disconnectKeepingFollows() {
+        keeping = (0, 0)
+        keptNote = nil
         Task {
             do {
-                let result = try await model.importSubscriptions(from: origin) { done, total in importing = (done, total) }
-                var text = AttributedString(FollowedLine.text(blygs: result.added, feeds: result.addedFeeds))
-                if result.alreadyFollowing > 0 { text += AttributedString(" \(result.alreadyFollowing) already followed.") }
-                if result.skippedHoppers > 0 {
-                    text += AttributedString(result.skippedHoppers == 1 ? " 1 hopper skipped." : " \(result.skippedHoppers) hoppers skipped.")
+                let missed = try await model.disconnectKeepingFollows(origin) { done, total in keeping = (done, total) }
+                if !missed.isEmpty {
+                    keptNote = AttributedString("This phone couldn't follow: ") + FollowedLine.links(missed) + AttributedString(". Your Studio still does.")
                 }
-                if !result.failed.isEmpty { text += AttributedString(" Couldn't add: ") + FollowedLine.links(result.failed) + AttributedString(".") }
-                if result.retrying > 0 { text += AttributedString(" Blyglet will try again the next time it opens.") }
-                importResult = text
             } catch {
-                importResult = AttributedString((error as? StudioError).map { $0.status == 403 ? "This token can't read the Studio's subscriptions." : $0.message }
-                    ?? error.localizedDescription)
+                keptNote = AttributedString("Nothing changed: your Studio's list couldn't be read. \(StudioReader.describe(error))")
             }
-            importing = nil
+            keeping = nil
         }
     }
 
@@ -195,6 +192,7 @@ struct BlygDetailView: View {
             do {
                 try await model.connect(origin, token: token)
                 token = ""
+                replacing = false
             } catch {
                 self.error = LibraryModel.describe(error)
             }
@@ -205,7 +203,7 @@ struct BlygDetailView: View {
 
 /// "Follow their blogroll": reads the blyg's published blogroll (§11), asks, then follows the blygs it lists.
 /// No token: a blogroll is public. It's what its publisher chose to show, not everything they read.
-private struct BlogrollRow: View {
+struct BlogrollRow: View {
     @Environment(LibraryModel.self) private var model
     let origin: URL
     let owner: String
@@ -215,6 +213,8 @@ private struct BlogrollRow: View {
     @State private var asking = false
     @State private var following: (done: Int, total: Int)?
     @State private var outcome: AttributedString?
+    /// The connected Studio would do the following, and its token can't.
+    @State private var needsManage = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -227,7 +227,9 @@ private struct BlogrollRow: View {
             }
             .disabled(loading || following != nil)
             .accessibilityIdentifier("blogrollButton")
-            if let following {
+            if needsManage, let studio = model.studio?.origin {
+                ManageMissing(studio: studio)
+            } else if let following {
                 ProgressView(value: Double(following.done), total: Double(max(following.total, 1))) {
                     Text("Following \(following.done) of \(following.total)…").font(.footnote)
                 }
@@ -258,6 +260,7 @@ private struct BlogrollRow: View {
     private func read() {
         loading = true
         outcome = nil
+        needsManage = false
         Task {
             do {
                 let plan = try await model.blogrollPlan(of: origin)
@@ -267,6 +270,8 @@ private struct BlogrollRow: View {
                     self.plan = plan
                     asking = true
                 }
+            } catch FollowFailure.needsManage {
+                needsManage = true
             } catch LibraryModel.BlogrollFailure.unreadable(let status) {
                 outcome = AttributedString(status.map { "Its blogroll answered \($0). Try again later." } ?? "Couldn't reach its blogroll. Try again later.")
             } catch {

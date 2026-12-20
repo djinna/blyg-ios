@@ -10,6 +10,8 @@ enum Route: Hashable {
     /// A blyg's own page with its connect steps open: the way in for someone connecting their own blyg.
     case connect(URL)
     case settings
+    /// A followed blyg or feed in the connected Studio, by its subscription id.
+    case subscription(String)
 }
 
 /// Hands an address to the system. SwiftUI's `openURL` inside `RootView` is the app's own link handler, which keeps
@@ -35,7 +37,9 @@ struct RootView: View {
                 .navigationDestination(for: Route.self) { route in
                     switch route {
                     case .post(let entry): PostView(entry: entry)
-                    case .blygs: BlygsView(showingAdd: $showingAdd)
+                    case .blygs:
+                        if model.readsFromStudio { StudioFollowsView(showingAdd: $showingAdd, addingMine: $addingMine) } else { BlygsView(showingAdd: $showingAdd) }
+                    case .subscription(let id): StudioSubscriptionView(id: id)
                     case .blyg(let origin): BlygDetailView(origin: origin)
                     case .connect(let origin): BlygDetailView(origin: origin, startConnecting: true)
                     case .blygPosts(let origin): BlygPostsView(origin: origin)
@@ -90,9 +94,6 @@ struct RootView: View {
         if let seed = LaunchFlags.value(after: LaunchFlags.seedBlyg) {
             if let origin = try? await model.add(seed), let token = LaunchFlags.value(after: LaunchFlags.connectToken) {
                 try? await model.connect(origin, token: token)
-                if let pending = LaunchFlags.value(after: LaunchFlags.seedPendingFollow).flatMap(URL.init(string:)) {
-                    model.seedPendingFollow(pending, for: origin)
-                }
             }
         }
         // Several hosts get a token here, so only the pretend ones, with nothing kept in the Keychain.
@@ -120,6 +121,6 @@ struct RootView: View {
             path = [.blygs, .blygPosts(first.origin)]
         }
         #endif
-        await model.refreshAtLaunch() // also the one retry, per launch, of blygs a Studio follows that couldn't be reached
+        await model.refreshAtLaunch()
     }
 }

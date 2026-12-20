@@ -1,0 +1,673 @@
+import Foundation
+import Testing
+@testable import Blyg
+
+/// Studio's answers as Studio 0.80.0 gave them (2026-12-20, its own code run on a Mac, with a throwaway owner, made-up
+/// feeds and a made-up blyg, Field Book). The capabilities lists are cut to the operations the app reads, and members
+/// nothing reads are left out of the longer answers; every other value is as recorded.
+enum StudioAnswers {
+    static let api = "https://sample.example/api"
+    static let manageOperations = #""createSubscription","deleteSubscription","pollAllSubscriptions","listReading","listHoppers","listSubscriptions","getImportedItem","createItem","publishItem""#
+    static let postingOperations = #""listReading","listHoppers","listSubscriptions","getImportedItem","createItem","publishItem""#
+    static func capabilities(manage: Bool) -> String {
+        let scopes = manage ? #""owner:read","owner:draft","owner:publish","owner:manage""# : #""owner:read","owner:draft","owner:publish""#
+        return #"{"contractVersion":"7.7.0","endpoints":{"publicBase":"https://sample.example","studio":"https://sample.example/studio","api":"\#(api)","media":"https://sample.example/media"},"scopes":[\#(scopes)],"operations":[\#(manage ? manageOperations : postingOperations)]}"#
+    }
+
+    static let previewFollow = #"{"needsConfirm":true,"kind":"rss","feedUrl":"https://smallradio.example/feed.xml","title":"smallradio.example"}"#
+    static let followed = #"{"id":"2vy3v3hntwbvbqpfk5g0hsrt0g","kind":"rss","origin":"https://smallradio.example/feed.xml","feedUrl":"https://smallradio.example/feed.xml","title":"smallradio.example","status":"active","lastPollAt":null,"failCount":0,"lastIndexSyncAt":null,"inBlogroll":false,"flags":[],"created":"2026-12-20T17:57:10Z","titleFollowsSource":true,"background":false,"hopperFeedUrl":null}"#
+    static let forbidden = #"{"code":"forbidden","message":"insufficient scope"}"#
+    static let conflict = #"{"code":"conflict","message":"already subscribed to smallradio.example"}"#
+    static let unreachable = #"{"code":"unprocessable","message":"could not resolve this URL to a blyg or a feed","details":{"tried":["https://nowhere.example/feed.xml/blyg.json"]}}"#
+    static let polled = #"{"polling":2}"#
+    static let deleted = #"{"ok":true}"#
+    static let hoppers = #"{"items":[{"id":"h1h1h1h1h1h1h1h1h1h1h1h1h1","name":"Picks","slug":"picks","public":false,"created":"2026-12-01T10:00:00Z","slugFrozen":false,"description":""}],"page":{"limit":100,"nextCursor":null}}"#
+    static let subscriptions = #"{"items":[{"id":"2rnatd0jeqrmqvwdqghb98b02m","kind":"rss","origin":"https://oaknotes.example/feed.xml","feedUrl":"https://oaknotes.example/feed.xml","title":"Oak Notes","status":"active","hopperFeedUrl":null},{"id":"2vy3v3hntwbvbqpfk5g0hsrt0g","kind":"rss","origin":"https://smallradio.example/feed.xml","feedUrl":"https://smallradio.example/feed.xml","title":"Small Radio","status":"active","hopperFeedUrl":null}],"page":{"limit":100,"nextCursor":null}}"#
+
+    static func imported(_ sub: String, _ title: String, _ remote: String, _ at: String, _ page: String, _ words: String, withdrawn: Bool = false) -> String {
+        #"{"source":"imported","kind":"fragment","withdrawn":\#(withdrawn),"l0":true,"contentHtml":"<p><a href=\"\#(page)\">\#(words)</a></p>\n<p>\#(words) body</p>\n","displayAt":"\#(at)","imported":{"subscriptionId":"\#(sub)","subscriptionTitle":"\#(title)","remoteId":"\#(remote)","sourceUrl":"\#(page)","kind":"fragment","withdrawn":\#(withdrawn),"l0":true,"updated":"\#(at)","observedAt":"2026-12-20T17:57:10Z","contentHtml":"","pinnedVersionRetained":null,"version":1,"readVersion":null},"key":"imported:[\"\#(sub)\",\"\#(remote)\"]","background":{"reasons":[],"placement":null,"blyg":false}}"#
+    }
+    static let oak = imported("2rnatd0jeqrmqvwdqghb98b02m", "Oak Notes", "l0-1148833c002cc6088a5faffbdbce156e", "2026-12-16T10:00:00Z", "https://oaknotes.example/1", "Oak one")
+    static let radio2 = imported("2vy3v3hntwbvbqpfk5g0hsrt0g", "Small Radio", "l0-c465335f1fe08aba3b051bb0d0b38003", "2026-12-15T10:00:00Z", "https://smallradio.example/2", "Radio two")
+    static let radio1 = imported("2vy3v3hntwbvbqpfk5g0hsrt0g", "Small Radio", "l0-19799dd2663f534848c4341349a130f4", "2026-12-14T10:00:00Z", "https://smallradio.example/1", "Radio one")
+
+    // Field Book's posts, and the owner's own.
+    static let fieldBook = "4s763kqyqxd6mtk489sdgt2rrc"
+    static let fieldBookOrigin = URL(string: "https://fieldbook.example/blyg/")!
+    static let heronsId = "0000000000000000000000000h"
+    static let kingfisherId = "0000000000000000000000001h"
+    static let fieldBookFollowed = #"{"id":"4s763kqyqxd6mtk489sdgt2rrc","kind":"blyg","origin":"https://fieldbook.example/blyg/","feedUrl":"https://fieldbook.example/blyg/feed.xml","title":"Field Book","status":"active","lastPollAt":null,"failCount":0,"hopperFeedUrl":null}"#
+    static let herons = #"{"source":"imported","kind":"fragment","withdrawn":false,"l0":false,"contentHtml":"<p>Herons by the lock, two of them.</p>\n","displayAt":"2026-12-16T09:00:00Z","imported":{"subscriptionId":"4s763kqyqxd6mtk489sdgt2rrc","subscriptionTitle":"Field Book","remoteId":"0000000000000000000000000h","sourceUrl":"https://fieldbook.example/blyg/f/0000000000000000000000000h/","kind":"fragment","withdrawn":false,"l0":false,"updated":"2026-12-16T09:00:00Z","observedAt":"2026-12-20T19:19:32Z","pinnedVersionRetained":null,"version":2,"readVersion":null},"key":"imported:[\"4s763kqyqxd6mtk489sdgt2rrc\",\"0000000000000000000000000h\"]"}"#
+    static let kingfisher = #"{"source":"imported","kind":"thread","withdrawn":false,"l0":false,"contentHtml":"<p>And a kingfisher.</p>\n","displayAt":"2026-12-16T09:00:00Z","imported":{"subscriptionId":"4s763kqyqxd6mtk489sdgt2rrc","subscriptionTitle":"Field Book","remoteId":"0000000000000000000000001h","sourceUrl":"https://fieldbook.example/blyg/t/0000000000000000000000001h/","kind":"thread","withdrawn":false,"l0":false,"updated":"2026-12-16T09:00:00Z","observedAt":"2026-12-20T19:19:32Z","pinnedVersionRetained":null,"version":1,"readVersion":null},"key":"imported:[\"4s763kqyqxd6mtk489sdgt2rrc\",\"0000000000000000000000001h\"]","inResponseTo":{"origin":"https://fieldbook.example/blyg/","id":"0000000000000000000000000h","version":1,"url":null,"quoted":false,"label":"a fragment","excerpt":"Herons by the lock, two of them.","excerptHtml":"<p>Herons by the lock, two of them.</p>","sub":"4s763kqyqxd6mtk489sdgt2rrc"}}"#
+    static let ownId = "35rjch4byy4m4nnb9jsfee77gc"
+    static let own = #"{"source":"own","kind":"fragment","withdrawn":false,"l0":false,"contentHtml":"<p>My own <strong>post</strong>.</p>\n","displayAt":"2026-12-20T19:19:32Z","own":{"id":"35rjch4byy4m4nnb9jsfee77gc","kind":"fragment","withdrawn":false,"updated":"2026-12-20T19:19:32Z"},"key":"own:35rjch4byy4m4nnb9jsfee77gc"}"#
+    static let ownDraft = #"{"source":"own","kind":"fragment","withdrawn":false,"l0":false,"contentHtml":"<p>Still a draft.</p>\n","displayAt":"2026-12-20T19:19:32Z","own":{"id":"16fbvzsxbc5hc4mzj5pynf54qb","kind":"fragment","withdrawn":false,"updated":"2026-12-20T19:19:32Z","draft":true},"key":"own:16fbvzsxbc5hc4mzj5pynf54qb"}"#
+    static let heronsWhole = #"{"subscriptionId":"4s763kqyqxd6mtk489sdgt2rrc","remoteId":"0000000000000000000000000h","kind":"fragment","state":"current","version":2,"created":"2026-12-15T08:00:00Z","updated":"2026-12-16T09:00:00Z","observedAt":"2026-12-20T19:19:32Z","contentMd":"Herons by the lock, two of them.","contentHtml":"<p>Herons by the lock, two of them.</p>\n","l0":false,"pinnedVersionRetained":null,"page":"f/0000000000000000000000000h/","author":{"name":"Fay Field","url":"https://fieldbook.example/blyg/","sig":{"alg":"none"}},"media":[],"transclusions":null,"stubOf":null,"forkedFrom":null,"generated":null,"syndication":null}"#
+    static let heronsHistory = #"{"current":2,"withdrawn":false,"changelog":[{"version":1,"at":"2026-12-15T08:00:00Z","note":null,"pinned":false,"generated":false},{"version":2,"at":"2026-12-16T09:00:00Z","note":"counted again","pinned":false,"generated":false}]}"#
+    static let ownWhole = #"{"id":"35rjch4byy4m4nnb9jsfee77gc","revision":2,"kind":"fragment","status":"public","created":"2026-12-20T19:19:32Z","updated":"2026-12-20T19:19:32Z","version":1,"contentMd":"My own **post**.","dirty":false,"stubOf":null,"media":[],"publishedMedia":[],"published":{"kind":"fragment","itemId":"35rjch4byy4m4nnb9jsfee77gc","version":1,"contentMd":"My own **post**.","contentHtml":"<p>My own <strong>post</strong>.</p>\n","publishedAt":"2026-12-20T19:19:32Z","note":null,"transclusions":[],"pinned":false,"pinnedAt":null,"stubOf":null,"stubCite":null,"noteGenerated":false}}"#
+
+    static func list(_ subscriptions: [String]) -> String {
+        #"{"items":[\#(subscriptions.joined(separator: ","))],"page":{"limit":100,"nextCursor":null}}"#
+    }
+
+    /// The 1-based pages of a feed of `count` Oak Notes entries, 50 to a page as Studio sends them, newest first.
+    static func pages(of count: Int, path: String) -> [String: (Int, String)] {
+        let days = ISO8601DateFormatter()
+        let entries = (0..<count).map { n in
+            imported("2rnatd0jeqrmqvwdqghb98b02m", "Oak Notes", "l0-\(n)", days.string(from: Date(timeIntervalSince1970: 1_797_000_000 - Double(n) * 3600)),
+                     "https://oaknotes.example/\(n)", "Oak \(n)")
+        }
+        var answers: [String: (Int, String)] = [:]
+        for start in stride(from: 0, to: count, by: 50) {
+            let key = "GET \(api)/\(path)" + (start == 0 ? "" : "&cursor=c\(start)")
+            answers[key] = (200, page(Array(entries[start..<min(start + 50, count)]), next: start + 50 < count ? "c\(start + 50)" : nil))
+        }
+        return answers
+    }
+
+    static func page(_ items: [String], next: String? = nil) -> String {
+        #"{"items":[\#(items.joined(separator: ","))],"page":{"limit":50,"nextCursor":\#(next.map { "\"\($0)\"" } ?? "null")},"readState":true,"readStateClear":true}"#
+    }
+}
+
+/// A Studio token as a JWT whose claims end at `ends`: what Studio mints, with a signature that nothing here checks.
+func studioToken(ends: Date?) -> String {
+    func part(_ json: String) -> String {
+        Data(json.utf8).base64EncodedString().replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: "=", with: "")
+    }
+    let claims = ends.map { #"{"sub":"owner","exp":\#(Int($0.timeIntervalSince1970))}"# } ?? #"{"sub":"owner"}"#
+    return "\(part(#"{"alg":"ES256"}"#)).\(part(claims)).c2ln"
+}
+
+@MainActor @Suite("A connected Studio's feeds")
+struct StudioFeedsTests {
+    static let api = StudioAnswers.api
+    static let readingKey = "GET \(api)/reading?limit=50"
+    static let subscriptionsKey = "GET \(api)/subscriptions"
+    static let followKey = "POST \(api)/subscriptions"
+    static let capabilitiesKey = "GET \(api)/capabilities"
+    static let radio = "2vy3v3hntwbvbqpfk5g0hsrt0g"
+
+    /// What the Studio at sample.example answers, before a test's own changes.
+    static func answers(manage: Bool, _ extra: [String: (Int, String)] = [:]) -> [String: (Int, String)] {
+        [
+            capabilitiesKey: (200, StudioAnswers.capabilities(manage: manage)),
+            readingKey: (200, StudioAnswers.page([StudioAnswers.oak, StudioAnswers.radio2, StudioAnswers.radio1])),
+            "GET \(api)/hoppers": (200, StudioAnswers.hoppers),
+            subscriptionsKey: (200, StudioAnswers.subscriptions),
+        ].merging(extra) { _, new in new }
+    }
+
+    /// Reads Studio's feed once per refresh, and follows a list without the app's pause between two follows.
+    func model(_ transport: FakeTransport, fetcher: any Fetching = FakeFetcher.sample(), store: (any LibraryPersisting)? = nil,
+               tokens: any TokenStore = MemoryTokenStore(), follows: any FollowStore = MemoryFollowStore(),
+               cache: ReadingCache = ReadingCache(), pace: Duration = .zero) -> LibraryModel {
+        let model = LibraryModel(store: store, fetcher: fetcher, tokens: tokens, follows: follows, transport: transport,
+                                 buildTimeline: { $0.timeline(now: feedNow) }, readingCache: cache, studioFollowPace: pace)
+        model.reader.looksAgainAfter = []
+        return model
+    }
+
+    /// The sample blyg, connected, with its Studio's feed read.
+    func studio(manage: Bool, token: String = "secret", answers extra: [String: (Int, String)] = [:],
+                fetcher: any Fetching = FakeFetcher.sample(), cache: ReadingCache = ReadingCache()) async throws -> (LibraryModel, FakeTransport) {
+        let transport = FakeTransport(Self.answers(manage: manage, extra))
+        let model = model(transport, fetcher: fetcher, cache: cache)
+        try await model.add("sample.example")
+        try await connect(model, token: token)
+        return (model, transport)
+    }
+
+    func connect(_ model: LibraryModel, token: String = "secret") async throws {
+        try await model.connect(Fixtures.origin, token: token)
+        await model.sourceChange?.value
+    }
+
+    func titles(_ model: LibraryModel) -> [String] { model.reader.feed?.rows.map(\.blygTitle) ?? [] }
+
+    // MARK: What a token can do
+
+    @Test func aTokenWithManageCanReadFollowAndPollAndOneWithoutCannotFollow() async throws {
+        let (withManage, _) = try await studio(manage: true)
+        let access = try #require(withManage.blyg(Fixtures.origin)?.studioAccess)
+        #expect(access.canRead && access.canManage && access.canPoll && access.canDraft && access.canPublish)
+        let (without, _) = try await studio(manage: false)
+        let reading = try #require(without.blyg(Fixtures.origin)?.studioAccess)
+        #expect(reading.canRead && !reading.canManage && !reading.canPoll)
+    }
+
+    @Test func aTokenThatCanOnlyPostLeavesTheDeviceReadingOnItsOwn() async throws {
+        let transport = FakeTransport([Self.capabilitiesKey: (200, SandboxResponses.capabilities.replacingOccurrences(of: "blyg-sandbox.exe.xyz", with: "sample.example"))])
+        let model = model(transport)
+        try await model.add("sample.example")
+        try await connect(model)
+        #expect(!model.readsFromStudio)
+        #expect(transport.keys == [Self.capabilitiesKey])
+    }
+
+    // MARK: Reading
+
+    @Test func theFeedIsStudiosReadingFeedInItsOwnOrder() async throws {
+        let (model, transport) = try await studio(manage: true)
+        #expect(model.readsFromStudio)
+        let read = transport.sent.first { $0.url?.path().hasSuffix("/reading") == true }
+        #expect(read?.url?.absoluteString == "https://sample.example/api/reading?limit=50") // no `order`: Studio's own
+        #expect(titles(model) == ["Oak Notes", "Small Radio", "Small Radio"])
+        #expect(model.reader.hoppers.map(\.name) == ["Picks"])
+    }
+
+    @Test func eachFeedAsksStudioForItsOwnView() async throws {
+        let lenses: [(ReadingLens, String)] = [(.mentions, "mentions=true"), (.saved, "shelf=true"), (.background, "background=true"),
+                                               (.raw, "raw=true"), (.hopper(id: "h1"), "hopper=h1"), (.subscription(id: "s1"), "sub=s1")]
+        let (model, transport) = try await studio(manage: true, answers: Dictionary(uniqueKeysWithValues: lenses.map {
+            ("GET \(Self.api)/reading?\($0.1)&limit=50", (200, StudioAnswers.page([StudioAnswers.oak])))
+        }))
+        for (lens, query) in lenses {
+            await model.reader.show(lens)
+            #expect(transport.keys.contains("GET https://sample.example/api/reading?\(query)&limit=50"))
+            #expect(titles(model) == ["Oak Notes"], "\(lens)")
+        }
+    }
+
+    @Test func aRowTakesItsDateItsRssMarkAndItsPageFromStudiosEntry() async throws {
+        let (model, _) = try await studio(manage: true)
+        let first = try #require(model.reader.feed?.rows.first)
+        #expect(first.sortDate == ISO8601DateFormatter().date(from: "2026-12-16T10:00:00Z"))
+        #expect(first.isFeed) // l0: the rss mark, opening Safari
+        #expect(first.feedLink == URL(string: "https://oaknotes.example/1"))
+        #expect(first.excerpt.hasPrefix("Oak one"))
+    }
+
+    @Test func aWithdrawnEntryIsNotShown() async throws {
+        let gone = StudioAnswers.imported("2rnatd0jeqrmqvwdqghb98b02m", "Oak Notes", "l0-gone", "2026-12-17T10:00:00Z", "https://oaknotes.example/gone", "Gone", withdrawn: true)
+        let (model, _) = try await studio(manage: true, answers: [Self.readingKey: (200, StudioAnswers.page([gone, StudioAnswers.oak]))])
+        #expect(titles(model) == ["Oak Notes"])
+        #expect(model.reader.feed?.rows.first?.excerpt.hasPrefix("Oak one") == true)
+    }
+
+    /// Studio labels the answered post "a fragment"; the app names the blyg it's from, as its own feed does.
+    @Test func aReplyNamesTheBlygItAnswersAndAVersionedRowItsVersion() async throws {
+        let (model, _) = try await studio(manage: true, answers: [
+            Self.readingKey: (200, StudioAnswers.page([StudioAnswers.kingfisher, StudioAnswers.herons])),
+            Self.subscriptionsKey: (200, StudioAnswers.list([StudioAnswers.fieldBookFollowed])),
+        ])
+        let rows = try #require(model.reader.feed?.rows)
+        #expect(rows.map { $0.document.stubOf?.label } == ["Field Book", nil])
+        #expect(rows.map(\.document.version) == [1, 2])
+        #expect(rows.map(\.origin) == [StudioAnswers.fieldBookOrigin, StudioAnswers.fieldBookOrigin])
+    }
+
+    @Test func aThreadListsItsPartsOnItsOwnRow() async throws {
+        let parts = #","parts":[{"sub":null,"id":"01p1","label":"Part one"},{"sub":null,"id":"01p2","label":"Part two"}]}"#
+        let thread = String(StudioAnswers.kingfisher.dropLast()) + parts
+        let (model, _) = try await studio(manage: true, answers: [Self.readingKey: (200, StudioAnswers.page([thread]))])
+        #expect(model.reader.feed?.rows.map(\.partLabels) == [["Part one", "Part two"]])
+    }
+
+    @Test func theFirst200PostsAreReadAndSavedAndScrollingReadsTheRest() async throws {
+        let cache = ReadingCache()
+        let (model, _) = try await studio(manage: true, answers: StudioAnswers.pages(of: 230, path: "reading?limit=50"), cache: cache)
+        let feed = try #require(model.reader.feed)
+        #expect(feed.rows.count == 200)
+        #expect(feed.hasMore)
+        await feed.loadMore()
+        #expect(feed.rows.count == 230)
+        #expect(feed.rows.last?.excerpt.hasPrefix("Oak 229") == true)
+        #expect(!feed.hasMore)
+        #expect(await cache.kept(for: Fixtures.origin).lenses["feed"]?.entries.count == 200)
+    }
+
+    @Test func aPageThatCantBeReadLeavesTheRowsAndCanBeAskedForAgain() async throws {
+        let pages = StudioAnswers.pages(of: 230, path: "reading?limit=50")
+        let (model, transport) = try await studio(manage: true, answers: pages)
+        let feed = try #require(model.reader.feed)
+        let last = Self.readingKey + "&cursor=c200"
+        transport.set(last, (503, #"{"code":"unavailable","message":"Try again later"}"#))
+        await feed.loadMore()
+        #expect(feed.rows.count == 200 && feed.hasMore && !feed.loading)
+        #expect(feed.moreFailure == "Try again later")
+        transport.set(last, try #require(pages[last]))
+        await feed.loadMore()
+        #expect(feed.rows.count == 230 && feed.moreFailure == nil)
+    }
+
+    @Test func anExpiredCursorStartsTheFeedAgainFromItsFirstPage() async throws {
+        let (model, transport) = try await studio(manage: true, answers: StudioAnswers.pages(of: 230, path: "reading?limit=50"))
+        let feed = try #require(model.reader.feed)
+        // Studio has dropped the sequence this page belongs to; its first page now holds two posts, and is the last.
+        transport.set(Self.readingKey + "&cursor=c200", (409, #"{"code":"cursor-expired","message":"cursor expired"}"#))
+        transport.set(Self.readingKey, (200, StudioAnswers.page([StudioAnswers.oak, StudioAnswers.radio2])))
+        await feed.loadMore()
+        #expect(titles(model) == ["Oak Notes", "Small Radio"])
+        #expect(!feed.hasMore && !feed.loading && feed.failure == nil && feed.moreFailure == nil)
+    }
+
+    @Test func theRowsShowingStayWhileTheFeedIsReadAgain() async throws {
+        let (model, transport) = try await studio(manage: true, answers: StudioAnswers.pages(of: 120, path: "reading?limit=50"))
+        let feed = try #require(model.reader.feed)
+        let second = transport.delay(Self.readingKey + "&cursor=c50")
+        let reading = Task { await feed.read() }
+        await until { second.wasReached } // the first page is in, and the second on its way
+        #expect(feed.rows.count == 120)
+        second.release()
+        await reading.value
+        #expect(feed.rows.count == 120)
+    }
+
+    @Test func aReadAgainSendsTheLastETagAndANotModifiedAnswerKeepsTheRows() async throws {
+        let transport = FakeTransport(Self.answers(manage: true))
+        transport.tag(Self.readingKey, #"W/"v1""#)
+        let model = model(transport)
+        try await model.add("sample.example")
+        try await connect(model)
+        transport.set(Self.readingKey, (304, ""))
+        await model.reader.feed?.read()
+        let last = transport.sent.last { $0.url?.path().hasSuffix("/reading") == true }
+        #expect(last?.value(forHTTPHeaderField: "If-None-Match") == #"W/"v1""#)
+        #expect(titles(model).count == 3 && model.reader.feed?.failure == nil)
+    }
+
+    @Test func pullToRefreshAsksStudioToLookForNewPostsOnlyWhenTheTokenMay() async throws {
+        let poll = "POST \(Self.api)/subscriptions/poll"
+        let (model, transport) = try await studio(manage: true, answers: [poll: (200, StudioAnswers.polled)])
+        let before = transport.keys.count
+        await model.refreshAll()
+        let after = transport.keys.dropFirst(before)
+        #expect(after.first == poll)
+        #expect(after.contains(Self.readingKey))
+        let (reading, readingTransport) = try await studio(manage: false, answers: [poll: (200, StudioAnswers.polled)])
+        await reading.refreshAll()
+        #expect(!readingTransport.keys.contains(poll))
+    }
+
+    /// Studio answers the request to look for new posts before it has looked, so the feed is read again a little later.
+    @Test func postsStudioFindsAfterAnsweringARefreshStillArrive() async throws {
+        let (model, transport) = try await studio(manage: true, answers: ["POST \(Self.api)/subscriptions/poll": (200, StudioAnswers.polled)])
+        model.reader.looksAgainAfter = [.milliseconds(1)]
+        let new = StudioAnswers.imported(Self.radio, "Small Radio", "l0-new", "2026-12-20T10:00:00Z", "https://smallradio.example/3", "Radio three")
+        transport.queue(Self.readingKey, [(200, StudioAnswers.page([StudioAnswers.oak]))])
+        transport.set(Self.readingKey, (200, StudioAnswers.page([new, StudioAnswers.oak])))
+        await model.refreshAll()
+        await model.reader.lookedAgain()
+        #expect(model.reader.feed?.rows.first?.excerpt.hasPrefix("Radio three") == true)
+    }
+
+    @Test func savedPostsStayReadableWhenStudioCantBeReached() async throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: "blyg reading \(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let store = CountingStore(), tokens = MemoryTokenStore(), cache = ReadingCache(directory: folder)
+        defer { store.removeFiles() }
+        let online = model(FakeTransport(Self.answers(manage: true)), store: store, tokens: tokens, cache: cache)
+        try await online.add("sample.example")
+        try await connect(online)
+        await online.saveFinished()
+        await cache.written()
+
+        let down = FakeTransport([:])
+        for key in [Self.readingKey, Self.subscriptionsKey, Self.capabilitiesKey, "GET \(Self.api)/hoppers"] { down.set(key, (-1, "")) }
+        let offline = model(down, store: store, tokens: tokens, cache: ReadingCache(directory: folder))
+        await offline.refreshAtLaunch()
+        await offline.sourceChange?.value
+        #expect(titles(offline) == ["Oak Notes", "Small Radio", "Small Radio"])
+        #expect(offline.reader.feed?.failure != nil)
+        #expect(offline.reader.hoppers.map(\.name) == ["Picks"])
+        #expect(offline.reader.subscriptions.count == 2 && !offline.reader.listIsCurrent)
+    }
+
+    @Test func disconnectingForgetsWhatWasSavedFromTheStudio() async throws {
+        let cache = ReadingCache()
+        let (model, _) = try await studio(manage: true, cache: cache)
+        #expect(await cache.kept(for: Fixtures.origin).lenses["feed"]?.entries.count == 3)
+        model.disconnect(Fixtures.origin)
+        #expect(await cache.kept(for: Fixtures.origin).lenses.isEmpty)
+        #expect(await cache.kept(for: Fixtures.origin).subscriptions.isEmpty)
+    }
+
+    /// A hopper can hold the owner's drafts beside what they read (docs/privacy.md: they are shown, never saved).
+    @Test func aDraftInAHopperIsMarkedAndNeverSaved() async throws {
+        let cache = ReadingCache()
+        let (model, _) = try await studio(manage: true, answers: [
+            "GET \(Self.api)/reading?hopper=h1&limit=50": (200, StudioAnswers.page([StudioAnswers.herons, StudioAnswers.ownDraft, StudioAnswers.own])),
+        ], cache: cache)
+        await model.reader.show(.hopper(id: "h1"))
+        #expect(model.reader.feed?.rows.map(\.notPublic) == [nil, .draft, nil])
+        #expect(await cache.kept(for: Fixtures.origin).lenses["hopper:h1"]?.entries.map(\.key)
+            == ["imported:[\"4s763kqyqxd6mtk489sdgt2rrc\",\"0000000000000000000000000h\"]", "own:35rjch4byy4m4nnb9jsfee77gc"])
+    }
+
+    /// The tint each blyg's own color gives its rows stays, with a Studio as the source (the approved plan).
+    @Test func aBlygsOwnColorTintsItsRowsInStudiosFeed() async throws {
+        let fetcher = FakeFetcher.sample()
+        fetcher.set("https://fieldbook.example/blyg/blyg.json", .init(body: #"{"blyg":"0.4","title":"Field Book","generator":"blygger-studio/0.80.0"}"#))
+        fetcher.set("https://fieldbook.example/blyg/style.css", .init(body: "/* theme: Custom (light) */\n:root { --pencil: #c71585; }\n"))
+        let (model, _) = try await studio(manage: true, answers: [
+            Self.readingKey: (200, StudioAnswers.page([StudioAnswers.herons, StudioAnswers.oak])),
+            Self.subscriptionsKey: (200, StudioAnswers.list([StudioAnswers.fieldBookFollowed])),
+        ], fetcher: fetcher)
+        await model.reader.themesSettled()
+        #expect(model.reader.feed?.rows.map { $0.tint?.light } == [0xC71585, nil])
+        let asked = fetcher.requestCount
+        await model.reader.feed?.read()
+        await model.reader.themesSettled()
+        #expect(fetcher.requestCount == asked) // once a day
+    }
+
+    // MARK: Whole posts
+
+    @Test func aFollowedPostOpensWholeWithItsAuthorAndItsVersionNote() async throws {
+        let item = "GET \(Self.api)/imports/\(StudioAnswers.fieldBook)/\(StudioAnswers.heronsId)"
+        let (model, _) = try await studio(manage: true, answers: [
+            Self.readingKey: (200, StudioAnswers.page([StudioAnswers.herons])),
+            item: (200, StudioAnswers.heronsWhole), item + "/history": (200, StudioAnswers.heronsHistory),
+        ])
+        let row = try #require(model.reader.feed?.rows.first)
+        let whole = try #require(await model.fullDocument(for: row))
+        #expect(whole.author?.name == "Fay Field")
+        #expect(whole.created == "2026-12-15T08:00:00Z") // the row has only the date it's shown under
+        #expect(BlygURL.page(for: whole, origin: row.origin)?.absoluteString == "https://fieldbook.example/blyg/f/0000000000000000000000000h/")
+        #expect(await model.versionHistory(of: row).map(\.note) == [nil, "counted again"])
+    }
+
+    /// Studio's feed doesn't say which version the owner's own post is, and a reply has to name it.
+    @Test func theOwnersOwnPostGetsItsVersionFromStudioBeforeItCanBeAnswered() async throws {
+        let (model, _) = try await studio(manage: true, answers: [
+            Self.readingKey: (200, StudioAnswers.page([StudioAnswers.own])),
+            "GET \(Self.api)/items/\(StudioAnswers.ownId)": (200, StudioAnswers.ownWhole),
+        ])
+        let row = try #require(model.reader.feed?.rows.first)
+        #expect(row.blygTitle == "Sample Notes")
+        #expect(row.document.version == 0)
+        #expect(await model.fullDocument(for: row)?.version == 1)
+    }
+
+    // MARK: One source at a time
+
+    @Test func theDevicesOwnReadingStopsWhileAStudioIsTheSourceAndComesBackAfter() async throws {
+        let fetcher = FakeFetcher.sample()
+        let transport = FakeTransport(Self.answers(manage: false))
+        let model = model(transport, fetcher: fetcher)
+        try await model.add("elsewhere.example/blyg/")
+        try await model.add("sample.example")
+        try await connect(model)
+        let index = "https://elsewhere.example/blyg/items/index.json"
+        func asked() -> Int { fetcher.requested.filter { $0 == index }.count }
+        let before = asked()
+        await model.refreshAll()
+        await model.refresh(Fixtures.elsewhereOrigin)
+        await model.refreshStale(now: .now.addingTimeInterval(3600))
+        #expect(asked() == before)
+
+        model.disconnect(Fixtures.origin)
+        await model.sourceChange?.value
+        #expect(model.reader.feed == nil)
+        #expect(asked() == before + 1)
+        #expect(model.timeline.contains { $0.origin == Fixtures.elsewhereOrigin })
+    }
+
+    @Test func withTwoStudiosConnectedThePickedOneIsReadAndBothCanBePostedTo() async throws {
+        let other = "https://elsewhere.example/blyg/api"
+        let (model, _) = try await studio(manage: true, answers: [
+            "GET \(other)/capabilities": (200, StudioAnswers.capabilities(manage: true).replacingOccurrences(of: "https://sample.example/api", with: other)),
+            "GET \(other)/reading?limit=50": (200, StudioAnswers.page([StudioAnswers.herons])),
+            "GET \(other)/subscriptions": (200, StudioAnswers.list([StudioAnswers.fieldBookFollowed])),
+        ])
+        _ = try await model.addToConnect("elsewhere.example/blyg/")
+        try await model.connect(Fixtures.elsewhereOrigin, token: "other")
+        await model.sourceChange?.value
+        #expect(titles(model) == ["Oak Notes", "Small Radio", "Small Radio"]) // the first stays the source until another is picked
+        model.setReadingFrom(Fixtures.elsewhereOrigin)
+        await model.sourceChange?.value
+        #expect(titles(model) == ["Field Book"])
+        #expect(model.postingBlygs.map(\.origin) == [Fixtures.origin, Fixtures.elsewhereOrigin])
+    }
+
+    // MARK: Following
+
+    @Test func followingAsksFirstThenConfirmsAndNothingIsSavedOnTheDevice() async throws {
+        let (model, transport) = try await studio(manage: true, answers: [Self.followKey: (200, StudioAnswers.previewFollow)])
+        let found = try await model.studioFollowPreview("smallradio.example")
+        #expect(found.isFeed && found.title == "smallradio.example")
+        #expect(String(decoding: transport.sent.last?.httpBody ?? Data(), as: UTF8.self) == #"{"url":"smallradio.example"}"#)
+
+        transport.set(Self.followKey, (201, StudioAnswers.followed))
+        let made = try await model.studioFollow("smallradio.example")
+        #expect(made.id == Self.radio)
+        let body = try JSONSerialization.jsonObject(with: transport.sent.last?.httpBody ?? Data()) as? [String: Any]
+        #expect(body?["url"] as? String == "smallradio.example" && body?["confirm"] as? Bool == true)
+        #expect(model.library.blygs.map(\.origin) == [Fixtures.origin]) // the Studio keeps the list
+    }
+
+    @Test(arguments: [(409, StudioAnswers.conflict, FollowFailure.alreadyFollowed), (422, StudioAnswers.unreachable, .unreachable), (403, StudioAnswers.forbidden, .needsManage)])
+    func studiosRefusalsAreNamed(status: Int, body: String, expected: FollowFailure) async throws {
+        let (model, _) = try await studio(manage: true, answers: [Self.followKey: (status, body)])
+        await #expect(throws: expected) { try await model.studioFollow("smallradio.example") }
+    }
+
+    @Test func withoutManageNothingIsSentAndTheMissingBoxIsNamed() async throws {
+        let (model, transport) = try await studio(manage: false)
+        let before = transport.keys.count
+        await #expect(throws: FollowFailure.needsManage) { _ = try await model.studioFollowPreview("smallradio.example") }
+        await #expect(throws: FollowFailure.needsManage) { try await model.studioFollow("smallradio.example") }
+        await #expect(throws: FollowFailure.needsManage) { try await model.studioUnfollow(Self.radio) }
+        await #expect(throws: FollowFailure.needsManage) { _ = try await model.blogrollPlan(of: Fixtures.origin) }
+        #expect(transport.keys.count == before)
+        #expect(StudioBoxes.manage.firstWords == "Change settings")
+        #expect(StudioBoxes.sourcesPage(of: Fixtures.origin).absoluteString == "https://sample.example/studio/reading?view=sources")
+    }
+
+    @Test func unfollowingDeletesInStudioAndTakesItsPostsOutOfTheFeedAndTheSavedCopy() async throws {
+        let cache = ReadingCache()
+        let delete = "DELETE \(Self.api)/subscriptions/\(Self.radio)"
+        let (model, transport) = try await studio(manage: true, answers: [delete: (200, StudioAnswers.deleted)], cache: cache)
+        try await model.studioUnfollow(Self.radio)
+        #expect(transport.keys.last == delete)
+        #expect(titles(model) == ["Oak Notes"])
+        #expect(model.reader.subscriptions.map(\.title) == ["Oak Notes"])
+        #expect(await cache.kept(for: Fixtures.origin).lenses["feed"]?.entries.count == 1)
+        #expect(StudioFollowText.unfollow.contains("Studio keeps it in its trash for 30 days"))
+    }
+
+    @Test func aShareSheetRequestFollowsInStudioAndIsCleared() async throws {
+        let follows = MemoryFollowStore()
+        let transport = FakeTransport(Self.answers(manage: true, [Self.followKey: (201, StudioAnswers.fieldBookFollowed)]))
+        let model = model(transport, follows: follows)
+        try await model.add("sample.example")
+        try await connect(model)
+        try follows.save(FollowRequest(address: StudioAnswers.fieldBookOrigin, title: "Field Book", asked: .now))
+        await model.followRequested()
+        let body = try JSONSerialization.jsonObject(with: transport.sent.last { $0.httpMethod == "POST" }?.httpBody ?? Data()) as? [String: Any]
+        #expect(body?["url"] as? String == "https://fieldbook.example/blyg/" && body?["confirm"] as? Bool == true)
+        #expect(follows.requests().isEmpty)
+        // The sheet now says it's followed, and no longer offers the blygs only this phone once followed.
+        #expect(follows.followed() == [Fixtures.origin, StudioAnswers.fieldBookOrigin])
+    }
+
+    @Test func aShareSheetRequestWaitsForATokenThatCanFollow() async throws {
+        let follows = MemoryFollowStore()
+        let transport = FakeTransport(Self.answers(manage: false, [Self.followKey: (201, StudioAnswers.fieldBookFollowed)]))
+        let model = model(transport, follows: follows)
+        try await model.add("sample.example")
+        try await connect(model)
+        try follows.save(FollowRequest(address: StudioAnswers.fieldBookOrigin, title: "Field Book", asked: .now))
+        await model.followRequested()
+        #expect(model.waitingForManage == ["Field Book"])
+        #expect(follows.requests().count == 1 && !transport.keys.contains(Self.followKey))
+
+        transport.set(Self.capabilitiesKey, (200, StudioAnswers.capabilities(manage: true)))
+        try await connect(model, token: "stronger")
+        await until { follows.requests().isEmpty }
+        #expect(model.waitingForManage.isEmpty)
+        #expect(transport.keys.filter { $0 == Self.followKey }.count == 1)
+    }
+
+    // MARK: Blogrolls
+
+    @Test func aBlogrollIsFollowedThroughStudioOneASecondAtMostAndWithoutOldPosts() async throws {
+        let transport = FakeTransport(Self.answers(manage: true, [Self.subscriptionsKey: (200, StudioAnswers.list([]))]))
+        let model = model(transport, pace: .milliseconds(40))
+        try await model.add("sample.example")
+        try await connect(model)
+        let plan = try await model.blogrollPlan(of: Fixtures.origin)
+        #expect(plan.toFollow.map { $0.feed.host() } == ["elsewhere.example", "plain.example", "feeds.example"])
+        transport.queue(Self.followKey, [(201, StudioAnswers.fieldBookFollowed), (409, StudioAnswers.conflict), (422, StudioAnswers.unreachable)])
+        let start = ContinuousClock.now
+        let result = await model.followBlogroll(plan, of: Fixtures.origin)
+        #expect(ContinuousClock.now - start >= .milliseconds(80)) // two waits among three follows
+        #expect(result.added == 1 && result.alreadyFollowing == 1 && result.notFollowed.count == 1)
+        let posts = transport.sent.filter { $0.httpMethod == "POST" }
+        #expect(posts.count == 3)
+        for post in posts {
+            let body = try JSONSerialization.jsonObject(with: post.httpBody ?? Data()) as? [String: Any]
+            #expect(body?["backfill"] as? Bool == false && body?["confirm"] as? Bool == true)
+        }
+    }
+
+    // MARK: Moving this phone's follows
+
+    /// The sample blyg connected on a phone that already follows elsewhere.example on its own.
+    private func phoneWithItsOwnFollow(listing subscriptions: (Int, String), manage: Bool = true) async throws -> (LibraryModel, FakeTransport) {
+        let transport = FakeTransport(Self.answers(manage: manage, [Self.subscriptionsKey: subscriptions]))
+        let model = model(transport)
+        try await model.add("elsewhere.example/blyg/")
+        try await model.add("sample.example")
+        #expect(!model.readsFromStudio)
+        try await connect(model)
+        return (model, transport)
+    }
+
+    @Test func onlyTheFollowsStudioTookLeaveTheDevice() async throws {
+        let (model, transport) = try await phoneWithItsOwnFollow(listing: (200, StudioAnswers.list([])))
+        #expect(model.migrationCandidates.map(\.origin) == [Fixtures.elsewhereOrigin]) // the connected blyg is the person's own
+
+        transport.set(Self.followKey, (422, StudioAnswers.unreachable))
+        let failed = await model.moveFollowsToStudio()
+        #expect(failed.moved == 0 && failed.kept.map(\.name) == ["Elsewhere Journal"])
+        #expect(model.blyg(Fixtures.elsewhereOrigin) != nil)
+
+        transport.set(Self.followKey, (201, StudioAnswers.followed))
+        let moved = await model.moveFollowsToStudio()
+        #expect(moved.moved == 1 && moved.kept.isEmpty)
+        #expect(model.library.blygs.map(\.origin) == [Fixtures.origin])
+    }
+
+    @Test func nothingIsOfferedOrDroppedUntilStudioHasSaidWhatItFollows() async throws {
+        let (model, transport) = try await phoneWithItsOwnFollow(listing: (503, #"{"code":"unavailable","message":"Try again later"}"#))
+        #expect(model.migrationCandidates.isEmpty)
+        let moved = await model.moveFollowsToStudio()
+        #expect(moved.moved == 0 && moved.kept.map(\.name) == ["Elsewhere Journal"])
+        #expect(model.blyg(Fixtures.elsewhereOrigin) != nil)
+        // Studio turns out to follow it already: there's nothing to ask, and the device's copy goes.
+        let elsewhere = #"{"id":"s1","kind":"blyg","origin":"https://elsewhere.example/blyg/","title":"Elsewhere Journal","hopperFeedUrl":null}"#
+        transport.set(Self.subscriptionsKey, (200, StudioAnswers.list([elsewhere])))
+        try await model.reader.readSubscriptions()
+        #expect(model.migrationCandidates.isEmpty)
+        #expect(model.library.blygs.map(\.origin) == [Fixtures.origin])
+    }
+
+    @Test func aBlygAddedToBeConnectedIsNotOfferedToStudio() async throws {
+        let (model, _) = try await studio(manage: true)
+        let mine = try await model.addToConnect("elsewhere.example/blyg/")
+        try await model.reader.readSubscriptions()
+        #expect(model.migrationCandidates.isEmpty)
+        #expect(model.blyg(mine) != nil)
+    }
+
+    // MARK: Export
+
+    @Test func exportSavesTheListInUse() async throws {
+        let (model, transport) = try await studio(manage: true)
+        let fresh = try await model.followsAsOPML()
+        #expect(Blogroll.entries(in: fresh.data).map(\.title) == ["Oak Notes", "Small Radio"])
+        #expect(fresh.savedOn == nil)
+        // Studio can't be asked: the list last read, dated.
+        transport.set(Self.subscriptionsKey, (-1, ""))
+        let kept = try await model.followsAsOPML()
+        #expect(Blogroll.entries(in: kept.data).count == 2)
+        #expect(kept.savedOn != nil)
+
+        model.disconnect(Fixtures.origin)
+        let own = try await model.followsAsOPML()
+        #expect(Blogroll.entries(in: own.data).map(\.title) == ["Sample Notes"])
+    }
+
+    @Test func exportSaysSoWhenThereIsNoListToSave() async throws {
+        let (model, _) = try await studio(manage: true, answers: [Self.subscriptionsKey: (503, #"{"code":"unavailable","message":"Try again later"}"#)])
+        await #expect(throws: StudioError.self) { _ = try await model.followsAsOPML() }
+    }
+
+    // MARK: Disconnecting
+
+    @Test func disconnectingCanKeepFollowingTheSameBlygsOnTheDevice() async throws {
+        let list = StudioAnswers.list([
+            #"{"id":"s1","kind":"blyg","origin":"https://elsewhere.example/blyg/","title":"Elsewhere Journal","hopperFeedUrl":null}"#,
+            #"{"id":"s2","kind":"blyg","origin":"https://gone.example/","title":"Gone","hopperFeedUrl":null}"#,
+            // One public hopper of a blyg: the device can't follow one list, and mustn't follow the whole blyg in its place.
+            #"{"id":"s3","kind":"rss","origin":"https://fieldbook.example/blyg/","feedUrl":"https://fieldbook.example/blyg/h/picks/feed.xml","title":"Picks — Field Book","hopperFeedUrl":"https://fieldbook.example/blyg/h/picks/feed.xml"}"#,
+        ])
+        let fetcher = FakeFetcher.sample()
+        fetcher.set("https://fieldbook.example/blyg/h/picks/feed.xml", FakeFetcher.Answer(body: Fixtures.plainFeed)) // readable, so only the app's own rule leaves it out
+        let (model, _) = try await studio(manage: true, answers: [Self.subscriptionsKey: (200, list)], fetcher: fetcher)
+        let missed = try await model.disconnectKeepingFollows(Fixtures.origin)
+        #expect(missed.map(\.name) == ["Gone", "Picks — Field Book"])
+        #expect(model.library.blygs.map(\.origin) == [Fixtures.origin, Fixtures.elsewhereOrigin])
+        #expect(!model.readsFromStudio && !model.isConnected(Fixtures.origin))
+    }
+
+    @Test func aStudioWhoseListCantBeReadStaysConnected() async throws {
+        let (model, _) = try await studio(manage: true, answers: [Self.subscriptionsKey: (503, #"{"code":"unavailable","message":"Try again later"}"#)])
+        await #expect(throws: StudioError.self) { _ = try await model.disconnectKeepingFollows(Fixtures.origin) }
+        #expect(model.readsFromStudio && model.isConnected(Fixtures.origin))
+    }
+
+    @Test func aTokenThatMerelyEndedIsNotADisconnection() async throws {
+        let (model, transport) = try await studio(manage: true, token: studioToken(ends: .now.addingTimeInterval(-60)))
+        for key in [Self.readingKey, Self.subscriptionsKey] { transport.set(key, (401, #"{"code":"unauthorized","message":"unauthorized"}"#)) }
+        await model.refreshAll()
+        #expect(model.isConnected(Fixtures.origin) && model.readsFromStudio)
+        #expect(titles(model).count == 3) // the posts read before stay
+        guard case .ended = model.studioNotice() else { Issue.record("expected the ended notice"); return }
+    }
+}
+
+@MainActor @Suite("When a Studio token ends")
+struct TokenEndTests {
+    let now = Date(timeIntervalSince1970: 1_800_000_000)
+    let access = { (ends: Date?) in StudioAccess(canRead: true, canManage: true, tokenEnds: ends) }
+
+    @Test(arguments: [(6.0, "none"), (5.0, "soon"), (1.0, "soon"), (-0.5, "ended")])
+    func theWarningStartsFiveDaysBeforeTheEnd(days: Double, expected: String) {
+        let notice = access(now.addingTimeInterval(days * 86_400)).notice(now: now)
+        switch (notice, expected) {
+        case (.none, "none"), (.endsSoon, "soon"), (.ended, "ended"): break
+        default: Issue.record("\(days) days left gave \(notice)")
+        }
+        #expect(StudioAccess.warnDays == 5)
+    }
+
+    @Test func aTokenReadsItsEndDateFromItsOwnClaim() {
+        let ends = Date(timeIntervalSince1970: 1_803_000_000)
+        #expect(TokenClaims.expiry(of: studioToken(ends: ends)) == ends)
+        #expect(TokenClaims.expiry(of: studioToken(ends: nil)) == nil)
+        #expect(TokenClaims.expiry(of: "not a token") == nil)
+    }
+}
+
+@Suite("Studio's token boxes and the follow list file")
+struct StudioBoxesAndOPMLTests {
+    @Test func theSevenBoxesAreInStudiosOrder() {
+        #expect(StudioBoxes.all.map(\.scope) == ["owner:read", "owner:private", "owner:draft", "owner:publish", "owner:manage", "reading:state", "owner:editorial"])
+        #expect(StudioBoxes.all.filter(\.everyday).map(\.scope) == ["owner:read", "owner:draft", "owner:publish", "owner:manage"])
+        #expect(StudioBoxes.all.map(\.firstWords).prefix(3) == ["Read private drafts", "Read and change private items", "Create and edit drafts"])
+    }
+
+    @Test func aFollowListFileReadsBackAsTheSameBlygsAndFeeds() {
+        let blyg = URL(string: "https://sample.example/")!
+        let feed = URL(string: "https://oaknotes.example/feed.xml?format=rss")!
+        let data = OPML.make(title: "Blyglet follows", entries: [.init(title: "Sample & <Co>", address: blyg, isFeed: false),
+                                                                 .init(title: "Oak Notes", address: feed, isFeed: true)])
+        let read = Blogroll.entries(in: data)
+        #expect(read.map(\.feed) == [URL(string: "https://sample.example/feed.xml")!, feed])
+        #expect(read.map(\.title) == ["Sample & <Co>", "Oak Notes"])
+        #expect(read.first?.page == blyg)
+    }
+}

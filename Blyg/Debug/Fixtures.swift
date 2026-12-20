@@ -283,6 +283,9 @@ nonisolated enum Fixtures {
     static let postingOperations = #"["createItem","getCapabilities","listContacts","listSubscriptions","preview","publishItem","updateItem","uploadMedia"]"#
     /// The same for a token with only the read permission (`-readOnlyToken`).
     static let readOperations = #"["getCapabilities","listContacts","listSubscriptions"]"#
+    /// With `-studioFeeds`: the operations of a token that can also read Studio's feeds, and with manage, change them.
+    static let readingOperations = #"["createItem","getCapabilities","listContacts","listHoppers","listReading","listSubscriptions","preview","publishItem","updateItem","uploadMedia"]"#
+    static let manageOperations = #"["createItem","createSubscription","deleteSubscription","getCapabilities","listContacts","listHoppers","listReading","listSubscriptions","pollAllSubscriptions","preview","publishItem","updateItem","uploadMedia"]"#
     static let draftId = "6d6d6d6d6d6d6d6d6d6d6d6d6d"
     static let apiResponses: [String: Response] = [
         "GET https://sample.example/api/capabilities": Response(status: 200, contentType: "application/json", body: """
@@ -356,9 +359,61 @@ nonisolated enum Fixtures {
         }
     }
 
-    static func response(for url: URL, method: String = "GET", authorization: String? = nil) -> Response {
+    /// Studio's reading feed and subscription calls for the fixture Studio (shapes as Studio 0.80.0 answered, recorded in BlygTests).
+    static func studioFeedResponse(_ url: URL, method: String, body: String, manage: Bool) -> Response? {
+        let json = "application/json"
+        let api = "https://sample.example/api/"
+        guard url.absoluteString.hasPrefix(api) else { return nil }
+        let path = String(url.path().dropFirst("/api/".count))
+        func entry(_ sub: String, _ title: String, _ remote: String, _ at: String, _ page: String, _ words: String, l0: Bool, version: Int = 1) -> String {
+            #"{"source":"imported","kind":"fragment","withdrawn":false,"l0":\#(l0),"contentHtml":"<p>\#(words)</p>","displayAt":"\#(at)","imported":{"subscriptionId":"\#(sub)","subscriptionTitle":"\#(title)","remoteId":"\#(remote)","sourceUrl":"\#(page)","version":\#(version)},"key":"imported:\#(remote)"}"#
+        }
+        let elsewhereWords = "A post Studio holds from Elsewhere"
+        let all = [
+            entry("sub-radio", "Small Radio", "radio-2", "2026-11-22T10:00:00Z", "https://smallradio.example/2", "Radio two from the Studio's feed", l0: true),
+            entry("sub-elsewhere", "Elsewhere Journal", elsewherePost, "2026-11-21T10:00:00Z", "https://elsewhere.example/blyg/f/\(elsewherePost)/", elsewhereWords, l0: false, version: 2),
+            entry("sub-radio", "Small Radio", "radio-1", "2026-11-20T10:00:00Z", "https://smallradio.example/1", "Radio one", l0: true),
+        ]
+        let draft = #"{"source":"own","kind":"fragment","withdrawn":false,"l0":false,"contentHtml":"<p>Not published yet</p>","displayAt":"2026-11-19T10:00:00Z","own":{"id":"\#(draftId)","kind":"fragment","withdrawn":false,"updated":"2026-11-19T10:00:00Z","draft":true},"key":"own:\#(draftId)"}"#
+        func page(_ items: [String]) -> Response { Response(status: 200, contentType: json, body: #"{"items":[\#(items.joined(separator: ","))],"page":{"limit":50,"nextCursor":null},"readState":true,"readStateClear":true}"#) }
+        let denied = Response(status: 403, contentType: json, body: #"{"code":"forbidden","message":"insufficient scope"}"#)
+        switch (method, path) {
+        case ("GET", "reading"):
+            let query = url.query() ?? ""
+            if query.contains("sub=sub-radio") { return page([all[0], all[2]]) }
+            if query.contains("sub=") { return page([all[1]]) }
+            if query.contains("hopper=") { return page([all[1], draft]) }
+            if query.contains("mentions=true") || query.contains("shelf=true") || query.contains("background=true") { return page([]) }
+            return page(all)
+        case ("GET", "imports/sub-elsewhere/\(elsewherePost)"):
+            return Response(status: 200, contentType: json, body: #"{"subscriptionId":"sub-elsewhere","remoteId":"\#(elsewherePost)","kind":"fragment","state":"current","version":2,"created":"2026-11-17T14:00:00Z","updated":"2026-11-21T10:00:00Z","contentHtml":"<p>\#(elsewhereWords)</p>","page":"f/\#(elsewherePost)/","author":{"name":"Eli Elsewhere"},"media":[],"transclusions":null,"stubOf":null}"#)
+        case ("GET", "imports/sub-elsewhere/\(elsewherePost)/history"):
+            return Response(status: 200, contentType: json, body: #"{"current":2,"withdrawn":false,"changelog":[{"version":1,"at":"2026-11-17T14:00:00Z","note":null,"pinned":false,"generated":false},{"version":2,"at":"2026-11-21T10:00:00Z","note":"a clearer ending","pinned":false,"generated":false}]}"#)
+        case ("GET", "hoppers"):
+            return Response(status: 200, contentType: json, body: #"{"items":[{"id":"hop1","name":"Picks","slug":"picks","public":false}],"page":{"limit":100,"nextCursor":null}}"#)
+        case ("GET", "subscriptions"):
+            return Response(status: 200, contentType: json, body: #"{"items":[{"id":"sub-elsewhere","kind":"blyg","origin":"https://elsewhere.example/blyg/","title":"Elsewhere Journal","hopperFeedUrl":null},{"id":"sub-radio","kind":"rss","origin":"https://smallradio.example/feed.xml","feedUrl":"https://smallradio.example/feed.xml","title":"Small Radio","hopperFeedUrl":null}],"page":{"limit":100,"nextCursor":null}}"#)
+        case ("POST", "subscriptions"):
+            guard manage else { return denied }
+            if body.contains("\"confirm\"") {
+                return Response(status: 201, contentType: json, body: #"{"id":"sub-new","kind":"rss","origin":"https://oaknotes.example/feed.xml","feedUrl":"https://oaknotes.example/feed.xml","title":"Oak Notes","hopperFeedUrl":null}"#)
+            }
+            return Response(status: 200, contentType: json, body: #"{"needsConfirm":true,"kind":"rss","feedUrl":"https://oaknotes.example/feed.xml","title":"Oak Notes"}"#)
+        case ("POST", "subscriptions/poll"):
+            return manage ? Response(status: 200, contentType: json, body: #"{"polling":2}"#) : denied
+        case ("DELETE", _) where path.hasPrefix("subscriptions/"):
+            return manage ? Response(status: 200, contentType: json, body: #"{"ok":true}"#) : denied
+        case ("GET", "capabilities"):
+            let operations = manage ? manageOperations : readingOperations
+            return Response(status: 200, contentType: json, body: #"{"contractVersion":"7.7.0","endpoints":{"publicBase":"https://sample.example","studio":"https://sample.example/studio","api":"https://sample.example/api"},"scopes":["owner:read","owner:draft","owner:publish"\#(manage ? #","owner:manage""# : "")],"operations":\#(operations)}"#)
+        default: return nil
+        }
+    }
+
+    static func response(for url: URL, method: String = "GET", authorization: String? = nil, body: String = "") -> Response {
         if url.path().contains("/api/") { // a path-mounted blyg's API sits under its mount
-            guard authorization == "Bearer \(fixtureToken)" else {
+            // A token that ends is a JWT (`fixture.<claims>.signature`), so the UI tests can make one that ends soon.
+            guard authorization == "Bearer \(fixtureToken)" || authorization?.hasPrefix("Bearer fixture.") == true else {
                 return Response(status: 401, contentType: "application/json", body: #"{"code":"unauthorized","message":"unauthorized"}"#)
             }
             if let origin = LaunchFlags.value(after: LaunchFlags.readOnlyToken), url.absoluteString.hasPrefix(origin + "api/") {
@@ -369,6 +424,9 @@ nonisolated enum Fixtures {
                     return Response(status: 200, contentType: granted.contentType,
                                     body: granted.body.replacingOccurrences(of: postingOperations, with: readOperations))
                 }
+            }
+            if let feeds = LaunchFlags.value(after: LaunchFlags.studioFeeds), let answer = studioFeedResponse(url, method: method, body: body, manage: feeds == "manage") {
+                return answer
             }
             if method == "POST", url.absoluteString == "https://sample.example/api/preview" {
                 // Studio 0.78.1 bakes the width; 0.65.0 prints the braces. `-noPhotoWidth` plays the older one.
@@ -397,8 +455,22 @@ nonisolated final class FixtureURLProtocol: URLProtocol, @unchecked Sendable {
             client?.urlProtocol(self, didFailWithError: URLError(.notConnectedToInternet))
             return
         }
+        var sent = Data()
+        if let stream = request.httpBodyStream {
+            stream.open()
+            var buffer = [UInt8](repeating: 0, count: 4096)
+            while stream.hasBytesAvailable {
+                let count = stream.read(&buffer, maxLength: buffer.count)
+                if count <= 0 { break }
+                sent.append(buffer, count: count)
+            }
+            stream.close()
+        } else if let body = request.httpBody {
+            sent = body
+        }
         let fixture = Fixtures.response(for: url, method: request.httpMethod ?? "GET",
-                                        authorization: request.value(forHTTPHeaderField: "Authorization"))
+                                        authorization: request.value(forHTTPHeaderField: "Authorization"),
+                                        body: String(decoding: sent, as: UTF8.self))
         let response = HTTPURLResponse(url: url, statusCode: fixture.status, httpVersion: "HTTP/1.1",
                                        headerFields: ["Content-Type": fixture.contentType])!
         client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)

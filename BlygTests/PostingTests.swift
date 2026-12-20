@@ -432,7 +432,6 @@ struct ConnectTests {
         let transport = FakeTransport(["GET https://sample.example/api/capabilities": (200, capabilities)])
         let model = try await model(transport, tokens: tokens)
         try await model.connect(Fixtures.origin, token: "secret")
-        _ = try? await model.importSubscriptions(from: Fixtures.origin)
         return (model, tokens, transport)
     }
 
@@ -440,7 +439,8 @@ struct ConnectTests {
         let (model, tokens, transport) = try await connected(advertising: "https://sample.example/studio/api")
         #expect(model.blyg(Fixtures.origin)?.postingAPI?.absoluteString == "https://sample.example/studio/api")
         #expect(tokens.connections().first?.api.absoluteString == "https://sample.example/studio/api")
-        #expect(transport.keys.last == "GET https://sample.example/studio/api/subscriptions")
+        await model.refreshStudioAccess() // the first later call with the token
+        #expect(transport.keys.last == "GET https://sample.example/studio/api/capabilities")
     }
 
     @Test(arguments: ["https://elsewhere.example/api", "http://sample.example/studio/api"])
@@ -449,7 +449,8 @@ struct ConnectTests {
         #expect(model.blyg(Fixtures.origin)?.postingAPI?.absoluteString == "https://sample.example/api")
         #expect(tokens.connections().first?.api.absoluteString == "https://sample.example/api")
         // The token went nowhere but the blyg itself.
-        #expect(transport.keys == ["GET https://sample.example/api/capabilities", "GET https://sample.example/api/subscriptions"])
+        await model.refreshStudioAccess()
+        #expect(transport.keys == ["GET https://sample.example/api/capabilities", "GET https://sample.example/api/capabilities"])
         #expect(transport.sent.allSatisfy { $0.value(forHTTPHeaderField: "Authorization") == "Bearer secret" })
     }
 
@@ -495,7 +496,6 @@ struct ConnectTests {
         var blyg = try SavedBlyg.sample()
         blyg.origin = Self.httpOrigin
         blyg.postingAPI = URL(string: "http://sample.example/api")
-        blyg.studioFollows = []
         try store.save(Library(blygs: [blyg]))
         let tokens = MemoryTokenStore()
         try tokens.save("secret", for: Self.httpOrigin)
@@ -505,8 +505,7 @@ struct ConnectTests {
         #expect(model.blyg(Self.httpOrigin)?.postingAPI == nil)
         #expect(model.postingBlygs.isEmpty)
         #expect(model.poster(for: Self.httpOrigin) == nil)
-        await #expect(throws: LibraryModel.ConnectFailure.self) { _ = try await model.importSubscriptions(from: Self.httpOrigin) }
-        await model.followStudiosNewSubscriptions(Self.httpOrigin)
+        #expect(model.studioSource == nil)
         await model.refresh(Self.httpOrigin)
         #expect(model.blyg(Self.httpOrigin)?.lastError == nil) // still read
         #expect(transport.sent.isEmpty)
@@ -637,68 +636,6 @@ struct ReplyTests {
         // A bare {url} stub with no citation still has something to show.
         let web = try decode(ItemDocument.StubOf.self, #"{"url":"https://news.example/story"}"#)
         #expect(web.label == "news.example")
-    }
-
-    /// Blygs and plain feeds (§13.6) are followed; a hopper subscription, which Studio also calls "rss", isn't.
-    @Test func followingAStudiosSubscriptionsAddsBlygsAndFeedsButNotHoppers() async throws {
-        let tokens = MemoryTokenStore()
-        let fetcher = FakeFetcher.sample()
-        fetcher.set("https://feeds.example/x.xml?format=rss", .init(body: Fixtures.plainFeed))
-        fetcher.set("https://second.example/blyg.json", .init(body: #"{"blyg":"0.4","title":"Second"}"#))
-        fetcher.set("https://second.example/items/index.json", .init(body: #"{"items":[]}"#))
-        let transport = FakeTransport([
-            "GET https://sample.example/api/capabilities": (200, SandboxResponses.capabilities.replacingOccurrences(of: "blyg-sandbox.exe.xyz", with: "sample.example")),
-            "GET https://sample.example/api/subscriptions": (200, #"{"items":[{"kind":"blyg","origin":"https://second.example/","title":"Second"},{"kind":"blyg","origin":"https://sample.example/","title":"Sample"},{"kind":"rss","origin":"https://feeds.example/x.xml?format=rss","feedUrl":"https://feeds.example/x.xml?format=rss","title":"A feed","hopperFeedUrl":null},{"kind":"rss","origin":"https://second.example/","feedUrl":"https://second.example/h/picks/feed.xml","title":"Picks","hopperFeedUrl":"https://second.example/h/picks/feed.xml"},{"kind":"blyg","origin":"https://gone.example/","title":"Gone"}],"page":{"limit":100,"nextCursor":null}}"#),
-        ])
-        let model = LibraryModel(store: nil, fetcher: fetcher, tokens: tokens, transport: transport)
-        try await model.add("sample.example")
-        try await model.connect(Fixtures.origin, token: "secret")
-        let result = try await model.importSubscriptions(from: Fixtures.origin)
-        #expect(result.added == 1)
-        #expect(result.addedFeeds == 1)
-        #expect(result.alreadyFollowing == 1)
-        #expect(result.skippedHoppers == 1)
-        #expect(result.failed == [.init(name: "Gone", link: URL(string: "https://gone.example/")!)])
-        #expect(result.retrying == 1)
-        // The feed's address keeps its query: it's the feed's own, not a blyg's origin.
-        #expect(model.library.blygs.map(\.origin.absoluteString) == ["https://sample.example/", "https://second.example/",
-                                                                     "https://feeds.example/x.xml?format=rss"])
-        // Keeping in step from now on. The two it could reach are remembered as dealt with; the one it couldn't
-        // isn't, and waits to be tried again when the app next opens (see PendingFollowTests).
-        // (The one followed already is remembered first, at once; the next refresh puts the list in the Studio's order.)
-        #expect(model.blyg(Fixtures.origin)?.studioFollows?.map(\.absoluteString) == ["https://sample.example/", "https://second.example/",
-                                                                                     "https://feeds.example/x.xml?format=rss"])
-        #expect(model.blyg(Fixtures.origin)?.pendingFollows == [PendingFollow(origin: URL(string: "https://gone.example/")!, attempts: 1)])
-    }
-
-    @Test func keepingInStepFollowsOnlyBlygsNewToTheStudio() async throws {
-        let fetcher = FakeFetcher.sample()
-        for host in ["second", "third"] {
-            fetcher.set("https://\(host).example/blyg.json", .init(body: #"{"blyg":"0.4","title":"T"}"#))
-            fetcher.set("https://\(host).example/items/index.json", .init(body: #"{"items":[]}"#))
-        }
-        let list = { (hosts: [String]) in
-            #"{"items":["# + hosts.map { #"{"kind":"blyg","origin":"https://\#($0).example/","title":"T"}"# }.joined(separator: ",")
-                + #"],"page":{"limit":100,"nextCursor":null}}"#
-        }
-        let transport = FakeTransport([
-            "GET https://sample.example/api/capabilities": (200, SandboxResponses.capabilities.replacingOccurrences(of: "blyg-sandbox.exe.xyz", with: "sample.example")),
-            "GET https://sample.example/api/subscriptions": (200, list(["second"])),
-        ])
-        let model = LibraryModel(store: nil, fetcher: fetcher, tokens: MemoryTokenStore(), transport: transport)
-        try await model.add("sample.example")
-        try await model.connect(Fixtures.origin, token: "secret")
-        _ = try await model.importSubscriptions(from: Fixtures.origin)
-        model.remove(URL(string: "https://second.example/")!) // unfollowed here, still followed in Studio
-
-        transport.set("GET https://sample.example/api/subscriptions", (200, list(["second", "third"])))
-        await model.refresh(Fixtures.origin)
-        #expect(model.library.blygs.map(\.origin.absoluteString) == ["https://sample.example/", "https://third.example/"])
-
-        model.stopKeepingInStep(Fixtures.origin)
-        transport.set("GET https://sample.example/api/subscriptions", (200, list(["second", "third", "fourth"])))
-        await model.refresh(Fixtures.origin)
-        #expect(model.library.blygs.count == 2) // off: nothing new is followed
     }
 
     @Test func comingBackRefreshesYourOwnBlygSoonerThanOthers() async throws {

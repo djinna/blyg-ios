@@ -14,6 +14,9 @@ struct AddBlygView: View {
     @State private var nearby: (host: String, found: Resolver.Resolved)?
     /// blygger.com's directory, fetched once the first two characters are typed (`LibraryModel.directory`).
     @State private var directory = DirectoryState.idle
+    /// With a Studio as the source: what it found at the address, shown before anything is followed.
+    @State private var found: SubscriptionPreview?
+    @State private var needsManage = false
     @FocusState private var focused: Bool
 
     var body: some View {
@@ -47,6 +50,16 @@ struct AddBlygView: View {
                         .accessibilityIdentifier("addNearbyButton")
                     }
                 }
+                if let found {
+                    Section {
+                        Text("Your Studio found \(found.isFeed ? "a plain feed" : found.isHopper ? "one list of a blyg's posts" : "a blyg"): \(found.title ?? found.feedUrl ?? address).")
+                            .accessibilityIdentifier("studioFound")
+                        Button("Follow it in my Studio") { add() }.accessibilityIdentifier("studioFollowButton")
+                    } footer: {
+                        Text("Your Studio follows it on all your devices.")
+                    }
+                }
+                if needsManage, let studio = model.studio?.origin { Section { ManageMissing(studio: studio) } }
                 if address.trimmingCharacters(in: .whitespacesAndNewlines).count >= Directory.minimumQuery {
                     matches
                 }
@@ -86,6 +99,8 @@ struct AddBlygView: View {
                 #endif
             }
             .onChange(of: address) { _, text in
+                found = nil
+                needsManage = false
                 if text.trimmingCharacters(in: .whitespacesAndNewlines).count >= Directory.minimumQuery { loadDirectory() }
             }
             .interactiveDismissDisabled(busy)
@@ -102,7 +117,8 @@ struct AddBlygView: View {
     }
 
     @ViewBuilder private var matches: some View {
-        let following = Set(model.library.blygs.map(\.origin))
+        let following = model.readsFromStudio ? model.studioFollowed
+                                              : Set(model.library.blygs.map(\.origin))
         let results = self.results
         let isName = Directory.isName(address)
         if !results.isEmpty || isName {
@@ -159,9 +175,27 @@ struct AddBlygView: View {
             return
         }
         busy = true
+        if !mine && model.readsFromStudio {
+            Task {
+                do {
+                    if found == nil {
+                        found = try await model.studioFollowPreview(typed)
+                    } else {
+                        try await model.studioFollow(typed)
+                        dismiss()
+                    }
+                } catch FollowFailure.needsManage {
+                    needsManage = true
+                } catch {
+                    self.error = StudioFollowText.describe(error)
+                }
+                busy = false
+            }
+            return
+        }
         Task {
             do {
-                added(try await model.add(typed))
+                added(mine ? try await model.addToConnect(typed) : try await model.add(typed))
                 dismiss()
             } catch {
                 if let found = await model.nearby(typed, after: error) {

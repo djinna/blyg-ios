@@ -5,6 +5,8 @@ nonisolated struct Library: Codable, Sendable, Equatable {
     static let currentVersion = 1
     var version = Library.currentVersion
     var blygs: [SavedBlyg] = []
+    /// With two connected Studios that can be read from, the one this device reads (Settings). Nil: the first connected.
+    var readingFrom: URL?
 }
 
 nonisolated struct SavedBlyg: Codable, Sendable, Equatable, Identifiable {
@@ -19,13 +21,9 @@ nonisolated struct SavedBlyg: Codable, Sendable, Equatable, Identifiable {
     var items: [String: SavedItem] = [:]
     /// The owner API this phone can post to, set when the owner connects a token (kept in the Keychain, not here).
     var postingAPI: URL?
-    /// Keeping in step with this blyg's Studio: the blygs its subscriptions listed last time. Only blygs new to
-    /// that list are followed on later refreshes, so one unfollowed in the app never comes back. Nil when off.
-    var studioFollows: [URL]?
-    /// Keeping in step: blygs on the Studio's list that couldn't be reached when this app tried to follow them.
-    /// They aren't in `studioFollows` (not dealt with yet), and are tried again once each time the app opens
-    /// (see `PendingFollow`). Nil when there are none; a file saved before this existed has none.
-    var pendingFollows: [PendingFollow]?
+    /// What the connected token can do, as its Studio said when it was connected (see `StudioAccess`). A device whose
+    /// connected Studio can be read from shows that Studio's feeds, not its own follows. Nil until a Studio answers.
+    var studioAccess: StudioAccess?
     /// Set when this is a plain RSS or Atom feed, not a blyg (spec §13.6): then `origin` is the feed's own
     /// address, and `manifest` is made up here, holding only the feed's title, so a build from before feeds still
     /// reads the file (it would set aside a library with a blyg it can't decode). What a subscription is comes from
@@ -52,19 +50,6 @@ nonisolated struct FeedSource: Codable, Sendable, Equatable {
     /// For asking the feed whether it has changed: a 304 costs nothing to send (Studio asks the same way).
     var etag: String?
     var lastModified: String?
-}
-
-/// A blyg a Studio follows that this app tried to follow too, and couldn't reach: a network error, a timeout,
-/// or no blyg found at the address. It's tried again once per launch of the app, until it answers or has
-/// been tried `maxAttempts` times in all; then it's remembered as dealt with, like any other on the list.
-nonisolated struct PendingFollow: Codable, Sendable, Equatable {
-    /// How many tries a blyg gets, the first one included, before it's given up on.
-    static let maxAttempts = 3
-
-    /// The address as the Studio lists it.
-    var origin: URL
-    /// The tries so far that didn't reach it, the first one included.
-    var attempts: Int
 }
 
 nonisolated struct SavedItem: Codable, Sendable, Equatable {
@@ -102,6 +87,20 @@ nonisolated struct TimelineEntry: Sendable, Identifiable, Hashable {
     var isFeed = false
     /// The color of the blyg's own, when its Studio has one: the row's wash in the main feed.
     var tint: BlygTint?
+    /// The posts of a thread's burst that Studio lists on the thread's row (Studio's feeds only).
+    var partLabels: [String] = []
+    /// Where the post is in a connected Studio, when the row is from one of its feeds: what the whole post is asked for by.
+    var studioItem: StudioItem?
+    /// Set for a post of the owner's own that nobody else can read: it has no page, and nothing can reply to it.
+    var notPublic: NotPublic?
+
+    nonisolated struct StudioItem: Sendable, Hashable {
+        /// The subscription it came by, or `ReplyQuote.ownSubscription`.
+        var subscription: String
+        var id: String
+    }
+
+    nonisolated enum NotPublic: String, Sendable { case draft, `private` }
 
     /// Where a feed entry opens: its own page.
     var feedLink: URL? { isFeed ? document.page.flatMap { URL(string: $0) } : nil }
@@ -115,22 +114,28 @@ nonisolated extension TimelineEntry {
     /// for its text and first picture. So it's done only for posts that will be shown.
     /// `styled`: the row also shows the links, inline styles and quotes in the text, which only the main feed does.
     init(blyg: SavedBlyg, document: ItemDocument, sortDate: Date, styled: Bool = false) {
+        self.init(origin: blyg.origin, title: blyg.title, isFeed: blyg.isFeed, tint: blyg.publicTheme?.tint,
+                  document: document, sortDate: sortDate, styled: styled)
+    }
+
+    /// The same row for a post that isn't in a saved blyg: one of Studio's feeds, whose posts come with their blyg's name.
+    init(origin: URL, title: String, isFeed: Bool, tint: BlygTint?, document: ItemDocument, sortDate: Date, styled: Bool = false) {
         // Only the author's own words and pictures: quoted posts are someone else's.
         let own = HTMLText.withoutTransclusions(document.contentHTML)
         let excerpt: String
         var marked: AttributedString?
-        if styled && !blyg.isFeed {
+        if styled && !isFeed {
             let found = HTMLText.excerpt(from: own.html, length: 600)
             excerpt = found.text
             marked = HTMLText.styled(found.text, links: found.links, styles: found.styles)
         } else {
             excerpt = String(HTMLText.plainText(from: own.html).prefix(600))
         }
-        self.init(origin: blyg.origin, blygTitle: blyg.title, document: document, sortDate: sortDate,
+        self.init(origin: origin, blygTitle: title, document: document, sortDate: sortDate,
                   excerpt: excerpt,
                   styledExcerpt: marked,
-                  imageURL: HTMLText.firstImageURL(in: own.html, origin: blyg.origin),
-                  quoteCount: own.quotes, isFeed: blyg.isFeed, tint: blyg.publicTheme?.tint)
+                  imageURL: HTMLText.firstImageURL(in: own.html, origin: origin),
+                  quoteCount: own.quotes, isFeed: isFeed, tint: tint)
     }
 }
 

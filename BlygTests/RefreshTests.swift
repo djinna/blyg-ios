@@ -95,8 +95,7 @@ struct RefreshTests {
             if a.lastError != b.lastError { differences.append("\(name): error \(a.lastError ?? "none") / \(b.lastError ?? "none")") }
             if !near(a.lastRefresh, b.lastRefresh) { differences.append("\(name): last refresh") }
             if a.postingAPI != b.postingAPI { differences.append("\(name): posting API") }
-            if a.studioFollows != b.studioFollows { differences.append("\(name): Studio follows") }
-            if a.pendingFollows != b.pendingFollows { differences.append("\(name): pending follows") }
+            if a.studioAccess != b.studioAccess { differences.append("\(name): Studio access") }
             if Set(a.items.keys) != Set(b.items.keys) { differences.append("\(name): items \(a.items.keys.sorted()) / \(b.items.keys.sorted())") }
             for (id, item) in b.items {
                 guard let other = a.items[id] else { continue }
@@ -229,9 +228,10 @@ struct RefreshTests {
     }
 
     @Test func aPacedRebuildCoveredByAnotherDoesNotComeBackEarly() async throws {
-        // Two seconds, so a slow machine doesn't use up the pace before the test has looked.
-        let pace = Duration.seconds(2)
-        let f = try await following(pace: pace) // the last rebuild was just now: the next paced one is two seconds away
+        // Six seconds, so a busy machine doesn't use up the pace before the test has looked: the suites that draw photos
+        // share the main actor, and have held it for five.
+        let pace = Duration.seconds(6)
+        let f = try await following(pace: pace) // the last rebuild was just now: the next paced one is six seconds away
         defer { f.store.removeFiles() }
         f.fetcher.publish("8a8a8a8a8a8a8a8a8a8a8a8a8a", on: "second")
         f.fetcher.publish("9b9b9b9b9b9b9b9b9b9b9b9b9b", on: "third")
@@ -770,109 +770,12 @@ struct RefreshTests {
 
     // MARK: A connected Studio
 
-    @Test func switchingOffKeepingInStepStopsFollowingTheRestOfTheList() async throws {
-        let transport = FakeTransport(Self.studio("sample", follows: ["second"]))
-        let f = try await following(transport: transport)
-        defer { f.store.removeFiles() }
-        f.fetcher.set("https://sixth.example/blyg.json", .init(body: #"{"blyg":"0.4","title":"sixth"}"#))
-        f.fetcher.set("https://sixth.example/items/index.json", .init(body: #"{"items":[]}"#))
-        try await f.model.connect(Fixtures.origin, token: "secret")
-        _ = try await f.model.importSubscriptions(from: Fixtures.origin)
-        transport.set("GET https://sample.example/api/subscriptions", (200, Self.subscriptions(["second", "fifth", "sixth"])))
-        let slow = f.fetcher.delay("https://fifth.example/blyg.json")
-
-        let refresh = Task { await f.model.refresh(Fixtures.origin) }
-        await until { slow.wasReached } // "fifth" is being added
-        f.model.stopKeepingInStep(Fixtures.origin)
-        slow.release()
-        await refresh.value
-        await f.model.saveFinished()
-
-        #expect(f.model.blyg(Self.origin("fifth")) != nil)  // already under way
-        #expect(f.model.blyg(Self.origin("sixth")) == nil)  // not started after the switch went off
-        #expect(f.model.blyg(Fixtures.origin)?.studioFollows == nil)
-    }
-
-    @Test func aStudiosNewFollowsAreRememberedOneByOneAsEachIsTried() async throws {
-        let transport = FakeTransport(Self.studio("sample", follows: ["second"]))
-        let f = try await following(transport: transport)
-        defer { f.store.removeFiles() }
-        f.fetcher.set("https://sixth.example/blyg.json", .init(body: #"{"blyg":"0.4","title":"sixth"}"#))
-        f.fetcher.set("https://sixth.example/items/index.json", .init(body: #"{"items":[]}"#))
-        try await f.model.connect(Fixtures.origin, token: "secret")
-        _ = try await f.model.importSubscriptions(from: Fixtures.origin)
-        #expect(f.model.blyg(Fixtures.origin)?.studioFollows == [Self.origin("second")])
-        transport.set("GET https://sample.example/api/subscriptions", (200, Self.subscriptions(["second", "fifth", "sixth"])))
-        let slow = f.fetcher.delay("https://fifth.example/blyg.json")
-        let slower = f.fetcher.delay("https://sixth.example/blyg.json")
-        func saved() -> Library { f.store.load().0 }
-
-        let refresh = Task { await f.model.refresh(Fixtures.origin) }
-        await until { slow.wasReached } // "fifth" is being added
-        // If the app were closed here, the saved list mustn't say "fifth" or "sixth" has been seen: neither would ever be followed.
-        f.model.enteredBackground()
-        await f.model.saveFinished()
-        #expect(saved().blygs.first?.studioFollows == [Self.origin("second")])
-        #expect(saved().blygs.count == 4)
-
-        slow.release()
-        await until { slower.wasReached } // "fifth" is in, "sixth" is being added
-        await f.model.saveFinished()
-        // Closed here, "fifth" has been tried and is never taken up again, even if it's unfollowed meanwhile; "sixth" still will be.
-        #expect(saved().blygs.first?.studioFollows == [Self.origin("second"), Self.origin("fifth")])
-        #expect(saved().blygs.count == 5)
-
-        slower.release()
-        await refresh.value
-        await f.model.saveFinished()
-        #expect(saved().blygs.first?.studioFollows == [Self.origin("second"), Self.origin("fifth"), Self.origin("sixth")])
-        #expect(saved().blygs.count == 6)
-    }
-
-    @Test func aBlygFollowedByHandWhileAStudiosListIsWorkedThroughIsRememberedToo() async throws {
-        let transport = FakeTransport(Self.studio("sample", follows: ["second"]))
-        let f = try await following(transport: transport)
-        defer { f.store.removeFiles() }
-        for host in ["sixth", "seventh"] {
-            f.fetcher.set("https://\(host).example/blyg.json", .init(body: #"{"blyg":"0.4","title":"\#(host)"}"#))
-            f.fetcher.set("https://\(host).example/items/index.json", .init(body: #"{"items":[]}"#))
-        }
-        try await f.model.connect(Fixtures.origin, token: "secret")
-        _ = try await f.model.importSubscriptions(from: Fixtures.origin)
-        transport.set("GET https://sample.example/api/subscriptions", (200, Self.subscriptions(["second", "fifth", "sixth", "seventh"])))
-        let slow = f.fetcher.delay("https://fifth.example/blyg.json")
-        let slower = f.fetcher.delay("https://seventh.example/blyg.json")
-        func remembered() -> [URL]? { f.model.blyg(Fixtures.origin)?.studioFollows }
-
-        let refresh = Task { await f.model.refresh(Fixtures.origin) }
-        await until { slow.wasReached }          // "fifth" is being added...
-        try await f.model.add("sixth.example")   // ...and "sixth" is followed by hand meanwhile
-        func asked() -> Int { f.fetcher.requested.filter { $0.hasPrefix("https://sixth.example/") }.count }
-        let byHand = asked()
-        slow.release()
-        await until { slower.wasReached }        // "seventh" is being added: "sixth"'s turn has come and gone
-        #expect(remembered() == [Self.origin("second"), Self.origin("fifth"), Self.origin("sixth")])
-        // Unfollowed now and the app closed, "sixth" mustn't look new to the next refresh and come back.
-        f.model.remove(Self.origin("sixth"))
-        f.model.enteredBackground()
-        await f.model.saveFinished()
-        #expect(f.store.load().0.blygs.first?.studioFollows == [Self.origin("second"), Self.origin("fifth"), Self.origin("sixth")])
-
-        slower.release()
-        await refresh.value
-        await f.model.saveFinished()
-        #expect(f.model.blyg(Self.origin("sixth")) == nil)
-        #expect(remembered() == ["second", "fifth", "sixth", "seventh"].map(Self.origin))
-        #expect(asked() == byHand) // the Studio's list didn't follow it a second time
-    }
-
-    @Test func aConnectedBlygCostsNoKeychainReadsToDrawAndItsStudioIsReadOffTheMainActor() async throws {
+    @Test func aConnectedBlygCostsNoKeychainReadsToDraw() async throws {
         let tokens = CountingTokens()
         let transport = FakeTransport(Self.studio("sample", follows: ["second"]))
         let f = try await following(tokens: tokens, transport: transport)
         defer { f.store.removeFiles() }
         try await f.model.connect(Fixtures.origin, token: "secret")
-        _ = try await f.model.importSubscriptions(from: Fixtures.origin)
 
         // What views ask on every redraw, and what coming back to the app asks: answered from memory.
         let reads = tokens.reads
@@ -881,11 +784,6 @@ struct RefreshTests {
         #expect(!f.model.isConnected(Self.origin("second")))
         await f.model.refreshStale(now: .now) // nothing is stale yet
         #expect(tokens.reads == reads)
-
-        await f.model.refreshAll() // asks the Studio what it follows
-        await f.model.saveFinished()
-        #expect(transport.keys.filter { $0.hasSuffix("/subscriptions") }.count == 2)
-        #expect(!transport.keysSentOnMainThread.contains { $0.hasSuffix("/subscriptions") })
 
         f.model.disconnect(Fixtures.origin)
         #expect(f.model.postingBlygs.isEmpty)
