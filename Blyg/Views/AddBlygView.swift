@@ -15,7 +15,7 @@ struct AddBlygView: View {
     /// blygger.com's directory, fetched once the first two characters are typed (`LibraryModel.directory`).
     @State private var directory = DirectoryState.idle
     /// With a Studio as the source: what it found at the address, shown before anything is followed.
-    @State private var found: SubscriptionPreview?
+    @State private var match: LibraryModel.StudioMatch?
     @State private var needsManage = false
     @FocusState private var focused: Bool
 
@@ -50,11 +50,12 @@ struct AddBlygView: View {
                         .accessibilityIdentifier("addNearbyButton")
                     }
                 }
-                if let found {
+                if let match {
+                    let found = match.found
                     Section {
-                        Text("Your Studio found \(found.isFeed ? "a plain feed" : found.isHopper ? "one list of a blyg's posts" : "a blyg"): \(found.title ?? found.feedUrl ?? address).")
+                        Text("Your Studio found \(found.isFeed ? "a plain feed" : found.isHopper ? "one list of a blyg's posts" : "a blyg"): \(found.title ?? found.feedUrl ?? match.address).")
                             .accessibilityIdentifier("studioFound")
-                        Button("Follow it in my Studio") { add() }.accessibilityIdentifier("studioFollowButton")
+                        Button("Follow it in my Studio") { follow(match) }.accessibilityIdentifier("studioFollowButton").disabled(busy)
                     } footer: {
                         Text("Your Studio follows it on all your devices.")
                     }
@@ -99,7 +100,7 @@ struct AddBlygView: View {
                 #endif
             }
             .onChange(of: address) { _, text in
-                found = nil
+                match = nil
                 needsManage = false
                 if text.trimmingCharacters(in: .whitespacesAndNewlines).count >= Directory.minimumQuery { loadDirectory() }
             }
@@ -174,25 +175,8 @@ struct AddBlygView: View {
             error = results.isEmpty ? nil : "Pick a blyg from the list, or type its address, like example.com/blyg/."
             return
         }
+        if !mine && model.readsFromStudio { return lookUp(typed) }
         busy = true
-        if !mine && model.readsFromStudio {
-            Task {
-                do {
-                    if found == nil {
-                        found = try await model.studioFollowPreview(typed)
-                    } else {
-                        try await model.studioFollow(typed)
-                        dismiss()
-                    }
-                } catch FollowFailure.needsManage {
-                    needsManage = true
-                } catch {
-                    self.error = StudioFollowText.describe(error)
-                }
-                busy = false
-            }
-            return
-        }
         Task {
             do {
                 added(mine ? try await model.addToConnect(typed) : try await model.add(typed))
@@ -202,6 +186,41 @@ struct AddBlygView: View {
                     nearby = (BlygURL.candidateOrigin(from: typed)?.host() ?? BlygURL.short(typed), found)
                 }
                 self.error = LibraryModel.describe(error)
+            }
+            busy = false
+        }
+    }
+
+    /// Asks the Studio what's at `typed`. An answer for an address no longer in the field isn't shown: it would be offered beside
+    /// another.
+    private func lookUp(_ typed: String) {
+        match = nil
+        askStudio {
+            do {
+                let found = try await model.studioFollowPreview(typed)
+                if address == typed { match = found }
+            } catch where address != typed {}
+        }
+    }
+
+    /// Follows what the Studio was asked about and the person saw. The only way anything is followed there from here.
+    private func follow(_ match: LibraryModel.StudioMatch) {
+        askStudio {
+            try await model.studioFollow(match)
+            dismiss()
+        }
+    }
+
+    private func askStudio(_ ask: @escaping () async throws -> Void) {
+        busy = true
+        error = nil
+        Task {
+            do {
+                try await ask()
+            } catch FollowFailure.needsManage {
+                needsManage = true
+            } catch {
+                self.error = StudioFollowText.describe(error)
             }
             busy = false
         }

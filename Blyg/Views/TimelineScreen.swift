@@ -204,10 +204,12 @@ struct TimelineScreen: View {
                 .accessibilityIdentifier("followsWaiting")
             }
         }
-        let only = model.migrationCandidates
-        if !only.isEmpty && !model.migrationPutOff {
+        if !model.followsToSettle.isEmpty && !model.migrationPutOff {
+            let only = model.migrationCandidates
             Button { migrating = true } label: {
-                Label("This phone follows \(FollowedLine.count(only)) your Studio doesn't. Add or save \(only.count == 1 ? "it" : "them").", systemImage: "arrow.right.circle")
+                Label(only.isEmpty ? "This phone's own list is still here, and your Studio follows all of it. Delete or save the list."
+                                   : "This phone follows \(FollowedLine.count(only)) your Studio doesn't. Add or save \(only.count == 1 ? "it" : "them").",
+                      systemImage: "arrow.right.circle")
                     .font(theme.apparatus)
             }
             .accessibilityIdentifier("migrationBanner")

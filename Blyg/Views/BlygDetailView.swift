@@ -149,8 +149,9 @@ struct BlygDetailView: View {
             .navigationTitle(blyg.title)
             .navigationBarTitleDisplayMode(.inline)
             .onAppear { if startConnecting && model.isConnected(origin) { replacing = true } }
-            // Asked again once connected: right after Connect this is the answer the token was checked with.
-            .task(id: model.isConnected(origin)) {
+            // Asked again once connected, or connected with another token: right after Connect this is the answer that token
+            // was checked with.
+            .task(id: Connection(isOn: model.isConnected(origin), access: blyg.studioAccess)) {
                 access = model.isConnected(origin) ? await model.postingAccess(postingFrom: origin) : nil
             }
             .confirmationDialog("Unfollow \(blyg.title)?", isPresented: $confirmingUnfollow, titleVisibility: .visible) {
@@ -166,6 +167,8 @@ struct BlygDetailView: View {
             ContentUnavailableView("Not following this blyg", systemImage: "questionmark.folder")
         }
     }
+
+    private struct Connection: Equatable { var isOn: Bool, access: StudioAccess? }
 
     private var isSource: Bool { model.studio?.origin == origin }
 

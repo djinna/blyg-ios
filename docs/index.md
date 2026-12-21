@@ -34,9 +34,9 @@ Blyglet is for [Blygger](https://blygger.org) blygs, and reads plain RSS and Ato
 - **Share** from any app, with "Post to blyg" in the Share sheet. Share a web page that belongs to a blyg and you can follow it from there too.
 - **Reply** to any blyg post, from whichever of your blygs you choose.
 - **Read** the blygs you follow, with the posts they quote and link to, and plain feeds as summaries that open in Safari. Refreshing runs in the background, and posts come in blyg by blyg.
-- **Follow a blogroll:** when a blyg publishes the list of blygs and feeds it reads, follow them all from that blyg's page, in one go. No token needed.
-- **Catch up** on the last two weeks: the feed shows up to 200 posts, and tapping a blyg in Your blygs shows all its posts.
-- **Read your Studio's feeds** (Feed, Mentions, Saved, Background, Raw and each hopper) when you connect a Studio, with the same follows on every device. Following, unfollowing and pull to refresh go to your Studio. Without a Studio, the phone follows and reads on its own.
+- **Follow a blogroll:** when a blyg publishes the list of blygs and feeds it reads, follow them all from that blyg's page, in one go.
+- **Read without a Studio:** no account, no token. The phone keeps its own list of follows, the feed shows the last two weeks, up to 200 posts, and tapping a blyg in Your blygs shows all its posts.
+- **Or read your Studio's feeds** when you connect one: Feed, Mentions, Saved, Background, Raw and each hopper, in your Studio's order, loading older posts as you scroll. Every device you connect shows the same feeds and follows. Following, unfollowing and pull to refresh then go to your Studio, which needs a token that can manage it.
 - **Make it yours** with color themes and icons. Try them: tap a sticker at the top.
 
 <p class="apparatus icon-note">Pencil blue is the default, and the only one with dark and tinted versions.</p>
@@ -46,7 +46,7 @@ Blyglet does quick posts and replies. For editing, threads with quotes, pins and
 ## What you need
 
 - **To read:** nothing. Add any blyg, or any RSS or Atom feed, by its address; Blyglet reads its public files.
-- **To post:** a blyg run on [Blygger Studio](https://github.com/blygger/blygger-studio), at an https address. In its Studio, go to **More → Client access**, create a **REST API** token and paste it into Blyglet: tap **Connect my blyg**, or open your blyg's page from Your blygs and tap ⓘ, where each permission is explained. Read shows your Studio's feeds, draft and publish let you post, and manage lets you follow and unfollow through your Studio. The token stays in your phone's Keychain and goes only to your blyg, never in the clear. Tokens last 30 days; Blyglet warns you 5 days before one ends.
+- **To post:** a blyg run on [Blygger Studio](https://github.com/blygger/blygger-studio), at an https address. In its Studio, go to **More → Client access**, create a **REST API** token and paste it into Blyglet: tap **Connect my blyg**, or open your blyg's page from Your blygs and tap ⓘ, where each permission is explained. Read shows your Studio's feeds; draft and publish, together, let you post; manage lets you follow, unfollow and have your Studio look for new posts. The token stays in your phone's Keychain and goes only to your blyg, never in the clear. Tokens last 30 days; Blyglet warns you 5 days before one ends.
 
 Blyglet collects nothing about you and runs no servers. See the [privacy policy](privacy.html).
 

@@ -72,8 +72,28 @@ final class StudioFeedsUITests: XCTestCase {
         let found = app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "Your Studio found")).firstMatch
         XCTAssertTrue(found.waitForExistence(timeout: 10), "it shows what Studio found before following:\n\(app.debugDescription)")
         XCTAssertTrue(found.label.contains("Oak Notes"))
+        app.buttons["confirmAddButton"].tap() // looks it up again: only the button beside what was found follows it
+        XCTAssertTrue(found.waitForExistence(timeout: 10))
+        XCTAssertFalse(field.waitForNonExistence(timeout: 2), "nothing was followed:\n\(app.debugDescription)")
         app.buttons["studioFollowButton"].tap()
         XCTAssertTrue(field.waitForNonExistence(timeout: 10), "confirming follows it and closes the sheet")
+    }
+
+    /// The address changed while Studio was still looking up the one before: its answer isn't offered beside the new address.
+    @MainActor
+    func testAnAnswerForAnAddressNoLongerInTheFieldIsNotOffered() throws {
+        let app = launch("manage", extra: ["-openAdd", "-addAddress", "slow.example"])
+        let field = app.textFields["blygAddressField"]
+        XCTAssertTrue(field.waitForExistence(timeout: 10))
+        let add = app.buttons["confirmAddButton"]
+        add.tap()
+        field.typeText("x")
+        XCTAssertFalse(add.exists, "Studio is still looking")
+        let found = app.staticTexts["studioFound"]
+        XCTAssertTrue(add.waitForExistence(timeout: 15), "Studio has answered:\n\(app.debugDescription)")
+        XCTAssertFalse(found.waitForExistence(timeout: 2), "the answer was for another address:\n\(app.debugDescription)")
+        add.tap()
+        XCTAssertTrue(found.waitForExistence(timeout: 15), "the address in the field is looked up when asked:\n\(app.debugDescription)")
     }
 
     @MainActor
@@ -186,6 +206,69 @@ final class StudioFeedsUITests: XCTestCase {
         XCTAssertTrue(banner.waitForNonExistence(timeout: 10), "once moved, nothing is left to offer")
     }
 
+    /// Putting it off, or starting to save the file and cancelling, leaves the phone's list as it was. Saving the file deletes
+    /// it, once what the file holds can be read back.
+    @MainActor
+    func testTheDevicesListStaysUntilItIsSavedToAFile() throws {
+        let saved = try SavedFiles(named: "blyglet-follows")
+        saved.remove()
+        addTeardownBlock { saved.remove() }
+        let app = launch("manage", extra: ["-seedFeed", "https://feeds.example/feed.xml"])
+        let banner = app.buttons["migrationBanner"]
+        XCTAssertTrue(banner.waitForExistence(timeout: 15), app.debugDescription)
+        let offer = banner.label
+        banner.tap()
+        app.buttons["migrationSave"].tap()
+        let cancel = app.navigationBars.buttons["Cancel"].firstMatch
+        XCTAssertTrue(cancel.waitForExistence(timeout: 15), "iOS asks where to save:\n\(app.debugDescription)")
+        cancel.tap()
+        XCTAssertTrue(app.buttons["migrationSave"].waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertTrue(app.staticTexts["https://feeds.example/feed.xml"].exists, "cancelling deletes nothing:\n\(app.debugDescription)")
+        XCTAssertEqual(saved.contents.count, 0)
+
+        app.buttons["migrationSave"].tap()
+        let save = app.navigationBars.buttons["Save"].firstMatch
+        XCTAssertTrue(save.waitForExistence(timeout: 15), app.debugDescription)
+        save.tap()
+        XCTAssertTrue(banner.waitForNonExistence(timeout: 15), "saved, the phone's own list is gone:\n\(app.debugDescription)")
+        XCTAssertTrue(app.buttons["migrationSave"].waitForNonExistence(timeout: 10), app.debugDescription)
+        let file = try XCTUnwrap(saved.contents["blyglet-follows.opml"], "a file was written with the extension other readers look for: \(saved.contents.keys)")
+        XCTAssertTrue(file.contains(#"xmlUrl="https://feeds.example/feed.xml""#), "and holds the follow deleted here (it was offered as: \(offer)):\n\(file)")
+        app.terminate()
+
+        let later = launch("manage", extra: ["-seedFeed", "https://feeds.example/feed.xml"])
+        XCTAssertTrue(banner.waitForExistence(timeout: 15))
+        banner.tap()
+        later.buttons["migrationLater"].tap()
+        XCTAssertTrue(banner.waitForNonExistence(timeout: 10), "put off until the app opens again")
+        later.buttons["blygsButton"].tap()
+        later.buttons["connectedBlyg"].tap()
+        let disconnect = later.buttons["disconnectButton"]
+        XCTAssertTrue(disconnect.scrollIntoView(in: later), later.debugDescription)
+        disconnect.tap()
+        later.buttons["disconnectPlain"].firstMatch.tap()
+        later.navigationBars.buttons.element(boundBy: 0).tap()
+        later.navigationBars.buttons.element(boundBy: 0).tap()
+        XCTAssertTrue(later.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "Following 2 blygs")).firstMatch.waitForExistence(timeout: 10),
+                      "the phone's own list is as it was:\n\(later.debugDescription)")
+    }
+
+    /// Studio follows everything the phone did: nothing needs adding, and the old list still goes only when the person says so.
+    @MainActor
+    func testAListStudioAlreadyHoldsIsDeletedOnlyWhenChosen() throws {
+        let app = launch("manage", extra: ["-seedFeed", "https://elsewhere.example/blyg/"])
+        let banner = app.buttons["migrationBanner"]
+        XCTAssertTrue(banner.waitForExistence(timeout: 15), app.debugDescription)
+        XCTAssertTrue(banner.label.contains("your Studio follows all of it"), banner.label)
+        banner.tap()
+        XCTAssertTrue(app.buttons["migrationDelete"].waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertFalse(app.buttons["migrationMove"].exists, "there's nothing to add")
+        XCTAssertTrue(app.staticTexts["https://elsewhere.example/blyg/"].exists, "it names what goes")
+        app.buttons["migrationDelete"].tap()
+        XCTAssertTrue(app.buttons["migrationDelete"].waitForNonExistence(timeout: 10), app.debugDescription)
+        XCTAssertTrue(banner.waitForNonExistence(timeout: 10), app.debugDescription)
+    }
+
     @MainActor
     func testSettingsExportsTheListInUse() throws {
         let app = launch("manage", extra: ["-openSettings"])
@@ -193,4 +276,29 @@ final class StudioFeedsUITests: XCTestCase {
         for _ in 0..<6 where !export.isHittable { app.swipeUp() }
         XCTAssertTrue(export.waitForExistence(timeout: 15) && export.isHittable, "Export follows is in Settings:\n\(app.debugDescription)")
     }
+}
+
+/// Files the test saved to On My iPhone in iOS's own save sheet. The simulator keeps them in a shared folder, which only the
+/// test can read back: the app itself has no access to a file once it's saved.
+private struct SavedFiles {
+    let folder: URL
+    let name: String
+
+    init(named name: String) throws {
+        self.name = name
+        let device = try XCTUnwrap(ProcessInfo.processInfo.environment["SIMULATOR_SHARED_RESOURCES_DIRECTORY"], "runs on a simulator")
+        let groups = URL(filePath: device).appending(path: "Containers/Shared/AppGroup")
+        folder = try XCTUnwrap(try FileManager.default.contentsOfDirectory(at: groups, includingPropertiesForKeys: nil).first { group in
+            let named = NSDictionary(contentsOf: group.appending(path: ".com.apple.mobile_container_manager.metadata.plist"))
+            return named?["MCMMetadataIdentifier"] as? String == "group.com.apple.FileProvider.LocalStorage"
+        }, "this simulator has no On My iPhone storage").appending(path: "File Provider Storage")
+    }
+
+    private var files: [URL] {
+        ((try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? []).filter { $0.lastPathComponent.hasPrefix(name) }
+    }
+    var contents: [String: String] {
+        Dictionary(uniqueKeysWithValues: files.compactMap { file in (try? String(contentsOf: file, encoding: .utf8)).map { (file.lastPathComponent, $0) } })
+    }
+    func remove() { files.forEach { try? FileManager.default.removeItem(at: $0) } }
 }

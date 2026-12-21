@@ -7,9 +7,17 @@ import os
 /// back to the device's own.
 @Observable
 final class StudioReader {
+    /// A Studio and the count of its connection's changes. Whatever was asked over a connection that has since ended, been
+    /// replaced or been switched away from is dropped where its answer arrives, so it can't fill in or bring back another's.
+    nonisolated struct Connection: Hashable, Sendable {
+        var origin: URL
+        var change: Int
+    }
+
     /// What a request to the Studio needs. It holds the token, so it's made for a request and never for a view to draw from.
     struct Source {
-        var origin: URL
+        var connection: Connection
+        var origin: URL { connection.origin }
         var title: String
         var client: StudioClient
         var access: StudioAccess
@@ -22,11 +30,12 @@ final class StudioReader {
 
     /// The connected Studio being read, as the library holds it: no Keychain, so views may ask on every redraw.
     @ObservationIgnored var studio: () -> SavedBlyg? = { nil }
+    @ObservationIgnored var connection: () -> Connection? = { nil }
     /// The same with its token, nil when the Keychain doesn't hand it over.
     @ObservationIgnored var source: () -> Source? = { nil }
     @ObservationIgnored var readTheme: @Sendable (URL, PublicTheme?) async -> PublicTheme? = { _, _ in nil }
     /// Called when the Studio has said what it follows, or the app has changed it.
-    @ObservationIgnored var onListRead: () -> Void = {}
+    @ObservationIgnored var onListChanged: () -> Void = {}
 
     /// The feed in use: nil until a Studio is the source.
     private(set) var feed: StudioFeed?
@@ -39,6 +48,10 @@ final class StudioReader {
     @ObservationIgnored private var themes: [URL: PublicTheme] = [:]
     @ObservationIgnored private var themesUnderWay: Set<URL> = []
     @ObservationIgnored private var lookingAgain: Task<Void, Never>?
+    /// The feed in use and any beside it (`separateFeed`), for as long as something shows them.
+    @ObservationIgnored private let feeds = NSHashTable<StudioFeed>.weakObjects()
+    /// The public blyg posts in hand from any of the Studio's feeds, so a link to one opens here whichever feed is showing.
+    @ObservationIgnored private var posts: [TimelineEntry.StudioItem: ReadingEntry] = [:]
     @ObservationIgnored let cache: ReadingCache
 
     init(cache: ReadingCache = ReadingCache()) { self.cache = cache }
@@ -56,36 +69,43 @@ final class StudioReader {
 
     /// Opens the Studio's feed unless it's open already, and closes the one of a Studio that is no longer the source.
     func openIfNeeded() async {
-        guard let studio = studio() else { return close() }
-        if feed?.studio != studio.origin { await show(.feed) }
+        guard let connection = connection() else { return close() }
+        if feed?.connection != connection { await show(.feed) }
     }
 
     /// Opens a feed: what's saved of it shows at once, then the newest.
     func show(_ lens: ReadingLens) async {
-        guard let studio = studio() else { return close() }
-        if feed?.studio != studio.origin { close() }
-        let opened = StudioFeed(lens: lens, studio: studio.origin, reader: self)
+        guard let connection = connection() else { return close() }
+        if feed?.connection != connection { close() }
+        let opened = StudioFeed(lens: lens, connection: connection, reader: self)
+        feeds.add(opened)
         feed = opened
         await opened.open()
     }
 
+    func isCurrent(_ source: Source) -> Bool { connection() == source.connection }
+
     private func close() {
         feed = nil
         hoppers = []; subscriptions = []; listRead = nil; listIsCurrent = false
-        themes = [:]
+        themes = [:]; posts = [:]; changed = [:]; letGo = [:]
         lookingAgain?.cancel()
     }
 
     /// A feed beside the one in use: one blyg's own posts, for its page.
     func separateFeed(_ lens: ReadingLens) -> StudioFeed? {
-        studio().map { StudioFeed(lens: lens, studio: $0.origin, reader: self) }
+        connection().map { connection in
+            let opened = StudioFeed(lens: lens, connection: connection, reader: self)
+            feeds.add(opened)
+            return opened
+        }
     }
 
     /// Pull to refresh: asks Studio to look for new posts now when the token may (it waits for its own schedule
     /// otherwise), then reads the feed again, and once more when Studio has had time to look.
     func refresh() async {
         guard let feed else { return await openIfNeeded() }
-        if let source = source(), source.access.canPoll, (try? await source.client.pollAllSubscriptions()) != nil { lookAgainSoon() }
+        if let source = source(), source.access.canPoll, (try? await source.client.pollAllSubscriptions()) != nil, isCurrent(source) { lookAgainSoon() }
         await feed.read()
     }
 
@@ -105,68 +125,131 @@ final class StudioReader {
 
     // MARK: The Studio's lists
 
+    /// Numbers each question to the Studio and each change to its follow list in the order they happened. An answer can arrive
+    /// after a later change, and mustn't undo it.
+    @ObservationIgnored private var count = 0
+    func next() -> Int { count += 1; return count }
+    /// The question that the list in use answers.
+    @ObservationIgnored private var listAsked = 0
+    /// The follows made and let go (nil) through this app, by subscription.
+    @ObservationIgnored private var changed: [String: (at: Int, to: StudioSubscription?)] = [:]
+    /// When each subscription no longer on the list left it, here or on another device.
+    @ObservationIgnored private var letGo: [String: Int] = [:]
+
     /// What was saved of the Studio, taken where nothing newer has been read.
-    func adopt(_ kept: ReadingCache.Kept, of origin: URL) {
-        guard feed?.studio == origin else { return }
+    func adopt(_ kept: ReadingCache.Kept, over connection: Connection) {
+        guard self.connection() == connection else { return }
         if hoppers.isEmpty { hoppers = kept.hoppers }
         if !listIsCurrent, subscriptions.isEmpty { subscriptions = kept.subscriptions; listRead = kept.listRead }
         themes.merge(kept.themes) { read, _ in read }
+        for lens in kept.lenses.values { hold(lens.entries.filter { posts[Self.item($0, in: connection.origin)] == nil }) }
     }
 
     /// Reads the hoppers and the follow list, each kept as it was if Studio doesn't answer.
     func readLists(_ source: Source) async {
+        let asked = next()
         async let hoppersRead = try? source.client.listHoppers()
         async let subscriptionsRead = try? Self.subscriptions(of: source.client)
         let (hoppers, subscriptions) = await (hoppersRead, subscriptionsRead)
-        guard studio()?.origin == source.origin else { return }
+        guard isCurrent(source) else { return }
         if let hoppers, hoppers != self.hoppers {
             self.hoppers = hoppers
             cache.update(source.origin) { $0.hoppers = hoppers }
         }
-        if let subscriptions { take(subscriptions, from: source.origin) }
+        if let subscriptions { await take(subscriptions, asked: asked, from: source) }
     }
 
-    /// Reads the follow list alone. Throws when Studio can't be asked, or refuses.
-    func readSubscriptions() async throws {
-        guard let source = source() else { throw Self.noToken }
-        let found = try await Self.subscriptions(of: source.client)
-        guard studio()?.origin == source.origin else { return }
-        take(found, from: source.origin)
-        await feed?.rebuild()
+    /// Reads the follow list alone, over `pinned` when given. Throws when Studio can't be asked, or refuses.
+    func readSubscriptions(_ pinned: Source? = nil) async throws {
+        guard let source = pinned ?? source() else { throw Self.noToken }
+        let asked = next()
+        await take(try await Self.subscriptions(of: source.client), asked: asked, from: source)
     }
 
     @concurrent nonisolated static func subscriptions(of client: StudioClient) async throws -> [StudioSubscription] {
         try await client.listSubscriptions()
     }
 
-    private func take(_ found: [StudioSubscription], from origin: URL) {
-        let now = Date.now
-        listRead = now
+    private func take(_ answer: [StudioSubscription], asked: Int, from source: Source) async {
+        guard isCurrent(source), asked > listAsked else { return }
+        listAsked = asked
+        var list = answer
+        for (id, change) in changed where change.at > asked {
+            list.removeAll { $0.id == id }
+            if let followed = change.to { list.append(followed) }
+        }
+        listRead = .now
         listIsCurrent = true
-        if found != subscriptions { subscriptions = found }
-        cache.update(origin) { $0.subscriptions = found; $0.listRead = now }
-        onListRead()
+        await use(list, of: source.origin)
     }
 
     /// A follow Studio has just made, taken without waiting for the next read. Studio fetches its posts after answering.
-    func noteFollowed(_ subscription: StudioSubscription, fetchingPosts: Bool) {
-        subscriptions.removeAll { $0.id == subscription.id }
-        subscriptions.append(subscription)
-        onListRead()
+    func noteFollowed(_ subscription: StudioSubscription, fetchingPosts: Bool, by source: Source) async {
+        guard isCurrent(source) else { return }
+        if let id = subscription.id { changed[id] = (next(), subscription) }
+        await use(subscriptions.filter { $0.id != subscription.id } + [subscription], of: source.origin)
         if fetchingPosts { lookAgainSoon() }
     }
 
-    func noteUnfollowed(id: String) async {
-        guard let origin = studio()?.origin else { return }
-        subscriptions.removeAll { $0.id == id }
-        let left = subscriptions
-        cache.update(origin) { kept in
-            kept.subscriptions = left
-            for lens in kept.lenses.keys { kept.lenses[lens]?.entries.removeAll { $0.imported?.subscriptionId == id } }
-            kept.lenses[ReadingLens.subscription(id: id).storageKey] = nil
+    func noteUnfollowed(id: String, by source: Source) async {
+        guard isCurrent(source) else { return }
+        changed[id] = (next(), nil)
+        await use(subscriptions.filter { $0.id != id }, of: source.origin, without: [id])
+    }
+
+    /// The one way the list changes, so a blyg let go here or on another device is let go the same: its posts leave every feed
+    /// open and every one saved. Studio decides what a later read holds.
+    private func use(_ list: [StudioSubscription], of origin: URL, without: Set<String> = []) async {
+        let ids = Set(list.compactMap(\.id))
+        let gone = without.union(subscriptions.compactMap(\.id)).subtracting(ids)
+        let now = next()
+        for id in ids { letGo[id] = nil }
+        for id in gone { letGo[id] = now }
+        if !gone.isEmpty { posts = posts.filter { !gone.contains($0.key.subscription) } }
+        let isNew = list != subscriptions
+        if isNew { subscriptions = list }
+        // With no list read or saved yet, this one holds only what was followed just now: nothing to save as Studio's.
+        if let listRead {
+            cache.update(origin) { kept in
+                let gone = gone.union(kept.subscriptions.compactMap(\.id)).subtracting(ids)
+                kept.subscriptions = list
+                kept.listRead = listRead
+                guard !gone.isEmpty else { return }
+                for lens in kept.lenses.keys { kept.lenses[lens]?.entries.removeAll { gone.contains($0.imported?.subscriptionId ?? "") } }
+                for id in gone { kept.lenses[ReadingLens.subscription(id: id).storageKey] = nil }
+            }
         }
-        onListRead()
-        await feed?.drop(subscription: id)
+        onListChanged()
+        guard isNew || !gone.isEmpty else { return }
+        for feed in feeds.allObjects { await feed.listChanged(letGo: gone) }
+    }
+
+    /// The entries of a page asked for at `asked`, less those of a blyg let go since.
+    func stillFollowed(_ entries: [ReadingEntry], asked: Int) -> [ReadingEntry] {
+        entries.filter { entry in entry.imported.flatMap { letGo[$0.subscriptionId] }.map { $0 < asked } ?? true }
+    }
+
+    // MARK: Posts in hand
+
+    private static func item(_ entry: ReadingEntry, in studio: URL) -> TimelineEntry.StudioItem {
+        .init(studio: studio, subscription: entry.imported?.subscriptionId ?? ReplyQuote.ownSubscription,
+              id: entry.imported?.remoteId ?? entry.own?.id ?? "")
+    }
+
+    func hold(_ entries: [ReadingEntry]) {
+        guard let studio = connection()?.origin else { return }
+        for entry in entries where !entry.l0 && entry.isPublic { posts[Self.item(entry, in: studio)] = entry }
+    }
+
+    /// The post `id` of the blyg at `origin`, when one of the Studio's feeds has brought it.
+    func post(_ id: String, of origin: URL) -> TimelineEntry? {
+        guard let studio = studio() else { return nil }
+        let names = StudioRows.Names(studio: studio, subscriptions: subscriptions)
+        let from = names.blygs.filter { $0.value.address == origin }.map(\.key) + (origin == studio.origin ? [ReplyQuote.ownSubscription] : [])
+        for subscription in from {
+            if let entry = posts[.init(studio: studio.origin, subscription: subscription, id: id)] { return StudioRows.row(entry, names: names) }
+        }
+        return nil
     }
 
     // MARK: The blygs' own colors
@@ -175,7 +258,7 @@ final class StudioReader {
 
     /// Reads each blyg's own color from its site, at most once a day and a few at a time. Nothing waits for it.
     func readThemes(of origins: Set<URL>) {
-        guard let studio = studio()?.origin else { return }
+        guard let connection = connection() else { return }
         let due = origins.subtracting(themesUnderWay).filter { themes[$0]?.isDue(now: .now) ?? true }
         guard !due.isEmpty else { return }
         themesUnderWay.formUnion(due)
@@ -191,9 +274,9 @@ final class StudioReader {
                 for await (origin, theme) in group { found[origin] = theme; next() }
             }
             themesUnderWay.subtract(due)
-            guard self.studio()?.origin == studio else { return }
+            guard self.connection() == connection else { return }
             themes.merge(found) { _, new in new }
-            cache.update(studio) { [found] in $0.themes.merge(found) { _, new in new } }
+            cache.update(connection.origin) { [found] in $0.themes.merge(found) { _, new in new } }
             await feed?.rebuild()
         }
     }
@@ -206,9 +289,15 @@ final class StudioReader {
 
     /// Where a subscription is read: a blyg's own address, a plain feed's feed address.
     static func address(of subscription: StudioSubscription) -> URL? {
-        switch subscription.kind {
-        case "blyg": subscription.origin.flatMap { BlygURL.candidateOrigin(from: $0) ?? URL(string: $0) }
-        default: (subscription.feedUrl ?? subscription.origin).flatMap(FeedURL.normalized(from:))
+        address(kind: subscription.kind, origin: subscription.origin, feed: subscription.feedUrl)
+    }
+
+    static func address(of found: SubscriptionPreview) -> URL? { address(kind: found.kind, origin: found.origin, feed: found.feedUrl) }
+
+    private static func address(kind: String, origin: String?, feed: String?) -> URL? {
+        switch kind {
+        case "blyg": origin.flatMap { BlygURL.candidateOrigin(from: $0) ?? URL(string: $0) }
+        default: (feed ?? origin).flatMap(FeedURL.normalized(from:))
         }
     }
 
@@ -235,7 +324,8 @@ final class StudioReader {
 @Observable
 final class StudioFeed {
     let lens: ReadingLens
-    let studio: URL
+    let connection: StudioReader.Connection
+    var studio: URL { connection.origin }
     private(set) var rows: [TimelineEntry] = []
     private(set) var loading = true
     /// Why the last read from the top failed. The rows already here stay.
@@ -257,8 +347,8 @@ final class StudioFeed {
     @ObservationIgnored private var sequence = 0
     @ObservationIgnored private weak var reader: StudioReader?
 
-    init(lens: ReadingLens, studio: URL, reader: StudioReader) {
-        self.lens = lens; self.studio = studio; self.reader = reader
+    init(lens: ReadingLens, connection: StudioReader.Connection, reader: StudioReader) {
+        self.lens = lens; self.connection = connection; self.reader = reader
     }
 
     private var shown: [ReadingEntry] {
@@ -270,7 +360,7 @@ final class StudioFeed {
     func open() async {
         guard let reader else { return }
         let kept = await reader.cache.kept(for: studio)
-        reader.adopt(kept, of: studio)
+        reader.adopt(kept, over: connection)
         if let saved = kept.lenses[lens.storageKey] {
             held = saved.entries
             updated = saved.saved
@@ -279,104 +369,139 @@ final class StudioFeed {
         await read()
     }
 
-    /// Reads the feed from its top, and on until as many posts are in hand as are saved (or were showing).
+    /// Reads the feed from its top, as far as is saved for reading offline. What was showing beyond that stays below it, to be
+    /// read again as scrolling reaches it.
     func read() async {
+        guard let reader, let source = reader.source(), source.origin == studio else {
+            sequence += 1
+            loading = false
+            moreFailure = nil
+            failure = StudioReader.noToken.message
+            return
+        }
+        async let lists: Void = reader.readLists(source)
+        let answered = await readPages(from: source, reader)
+        await lists
+        guard answered, reader.isCurrent(source) else { return }
+        reader.readThemes(of: Set(rows.filter { !$0.isFeed }.map(\.origin)))
+    }
+
+    /// Whether the first page was answered, and still wanted.
+    private func readPages(from source: StudioReader.Source, _ reader: StudioReader) async -> Bool {
         sequence += 1
         let mine = sequence
         loading = true
         moreFailure = nil
         defer { if mine == sequence { loading = false } }
-        guard let reader, let source = reader.source(), source.origin == studio else {
-            failure = StudioReader.noToken.message
-            return
-        }
-        async let lists: Void = reader.readLists(source)
         var answered = false
         do {
+            let asked = reader.next()
             let first = try await source.client.listReading(lens, etag: read.isEmpty ? nil : etag)
-            await lists
-            guard mine == sequence else { return }
-            let target = max(StudioReader.savedPosts, shown.count)
-            if let first { start(with: first) }
+            guard mine == sequence, reader.isCurrent(source) else { return false }
+            if let first { start(with: first, asked: asked) }
             answered = true
             updated = .now
             failure = nil
             await rebuild()
-            try await fill(to: target, from: source, sequence: mine)
-            guard mine == sequence else { return }
+            try await fill(from: source, reader, sequence: mine)
         } catch {
-            await lists
-            guard mine == sequence else { return }
+            guard mine == sequence, reader.isCurrent(source) else { return false }
             failure = StudioReader.describe(error)
         }
-        guard answered else { return }
+        guard answered, mine == sequence, reader.isCurrent(source) else { return false }
         save()
-        reader.readThemes(of: Set(rows.filter { !$0.isFeed }.map(\.origin)))
+        return true
     }
 
-    private func fill(to target: Int, from source: StudioReader.Source, sequence mine: Int) async throws {
+    private func fill(from source: StudioReader.Source, _ reader: StudioReader, sequence mine: Int) async throws {
         var startedAgain = false
-        while let next = cursor, read.count < target {
+        while let next = cursor, read.count < StudioReader.savedPosts {
+            var asked = reader.next()
             let page: ReadingPage?
             do {
                 page = try await source.client.listReading(lens, cursor: next)
             } catch let error as StudioError where error.status == 409 && !startedAgain {
                 // The feed changed under the pages: Studio has dropped the sequence this cursor belongs to.
                 startedAgain = true
+                asked = reader.next()
                 page = try await source.client.listReading(lens)
-                guard mine == sequence, let page else { return }
-                start(with: page)
+                guard mine == sequence, reader.isCurrent(source), let page else { return }
+                start(with: page, asked: asked)
                 continue
             }
-            guard mine == sequence, let page else { return }
-            append(page, after: next)
+            guard mine == sequence, reader.isCurrent(source), let page else { return }
+            append(page, after: next, asked: asked)
             await rebuild()
         }
-        if mine == sequence, !held.isEmpty {
-            held = []
-            await rebuild()
-        }
+        guard mine == sequence, !held.isEmpty else { return }
+        // Nothing read again was showing before: what was is further down than anyone could tell from here.
+        if !dropReadAgain() { held = [] }
+        await rebuild()
     }
 
-    private func start(with page: ReadingPage) {
+    private func start(with page: ReadingPage, asked: Int) {
         held = shown
-        read = page.entries
+        read = []
         cursor = page.nextCursor
-        etag = page.etag
+        take(page, asked: asked)
+        // Its validator answers for the whole page: with a post left out of it, the page has to come again.
+        etag = read.count == page.entries.count ? page.etag : nil
     }
 
-    private func append(_ page: ReadingPage, after cursor: String) {
-        let keys = Set(read.map(\.key))
-        read += page.entries.filter { !keys.contains($0.key) }
+    private func append(_ page: ReadingPage, after cursor: String, asked: Int) {
         self.cursor = page.nextCursor == cursor ? nil : page.nextCursor
+        take(page, asked: asked)
     }
 
-    /// The posts after the last one shown, when scrolling reaches the end.
+    private func take(_ page: ReadingPage, asked: Int) {
+        let keys = Set(read.map(\.key))
+        let new = (reader?.stillFollowed(page.entries, asked: asked) ?? page.entries).filter { !keys.contains($0.key) }
+        read += new
+        reader?.hold(new)
+    }
+
+    /// Lets go of what was showing as far down as the feed has been read again: a post that has left the feed goes once its
+    /// place has been read. False when nothing read again is among it.
+    private func dropReadAgain() -> Bool {
+        guard cursor != nil else { held = []; return true }
+        let places = Dictionary(held.enumerated().map { ($1.key, $0) }, uniquingKeysWith: { first, _ in first })
+        guard let reached = read.reversed().lazy.compactMap({ places[$0.key] }).first else { return false }
+        held.removeFirst(reached + 1)
+        return true
+    }
+
+    /// The posts after the last one read, when scrolling reaches the end.
     func loadMore() async {
         guard !loading, let next = cursor else { return }
-        guard let source = reader?.source(), source.origin == studio else { return moreFailure = StudioReader.noToken.message }
+        guard let reader, let source = reader.source(), source.origin == studio else { return moreFailure = StudioReader.noToken.message }
         let mine = sequence
         loading = true
         moreFailure = nil
+        defer { if mine == sequence { loading = false } }
         do {
+            let asked = reader.next()
             let page = try await source.client.listReading(lens, cursor: next)
-            guard mine == sequence else { return }
-            if let page { append(page, after: next) }
+            guard mine == sequence, reader.isCurrent(source) else { return }
+            if let page {
+                append(page, after: next, asked: asked)
+                _ = dropReadAgain()
+            }
             await rebuild()
         } catch let error as StudioError where error.status == 409 {
-            if mine == sequence { await read() }
-            return
+            if mine == sequence, reader.isCurrent(source) { await read() }
         } catch {
-            guard mine == sequence else { return }
+            guard mine == sequence, reader.isCurrent(source) else { return }
             moreFailure = StudioReader.describe(error)
         }
-        if mine == sequence { loading = false }
     }
 
-    /// Takes out the posts of a subscription the Studio has just let go.
-    func drop(subscription id: String) async {
-        read.removeAll { $0.imported?.subscriptionId == id }
-        held.removeAll { $0.imported?.subscriptionId == id }
+    /// Takes the Studio's new list: its names, and without the posts of what it has let go.
+    func listChanged(letGo gone: Set<String>) async {
+        if !gone.isEmpty {
+            read.removeAll { gone.contains($0.imported?.subscriptionId ?? "") }
+            held.removeAll { gone.contains($0.imported?.subscriptionId ?? "") }
+            etag = nil // followed again, the page could be the one it stands for, which now lacks these posts here
+        }
         await rebuild()
     }
 
@@ -391,7 +516,7 @@ final class StudioFeed {
 
     @ObservationIgnored private var building: Task<Void, Never>?
     @ObservationIgnored private var stale = false
-    @ObservationIgnored private var built: [String: StudioRows.Built] = [:]
+    @ObservationIgnored private var built = StudioRows.Built()
 
     /// Makes the rows again, off the main actor: each post's HTML is read through for its text and first picture.
     /// Returns once rows with everything known now are showing.
@@ -441,23 +566,22 @@ nonisolated enum StudioRows {
         }
     }
 
-    /// A row with what it was made from, so reading the feed again makes only the rows that changed.
+    /// The rows with what they were made from, so reading the feed again makes only those whose entry changed.
     struct Built: Sendable {
-        var entry: ReadingEntry
-        var names: Names
-        var row: TimelineEntry?
+        var names: Names?
+        var rows: [String: (entry: ReadingEntry, row: TimelineEntry?)] = [:]
     }
 
     /// `rows` is nil when they are the ones `showing`.
-    @concurrent static func make(_ entries: [ReadingEntry], names: Names, tints: [URL: BlygTint], reusing: [String: Built],
-                                 showing: [TimelineEntry]) async -> (rows: [TimelineEntry]?, built: [String: Built]) {
-        var built: [String: Built] = [:]
+    @concurrent static func make(_ entries: [ReadingEntry], names: Names, tints: [URL: BlygTint], reusing: Built,
+                                 showing: [TimelineEntry]) async -> (rows: [TimelineEntry]?, built: Built) {
+        let made = reusing.names == names ? reusing.rows : [:]
+        var built = Built(names: names)
         var rows: [TimelineEntry] = []
-        for entry in entries where built[entry.key] == nil {
-            let made = reusing[entry.key].flatMap { $0.entry == entry && $0.names == names ? $0 : nil }
-                ?? Built(entry: entry, names: names, row: row(entry, names: names))
-            built[entry.key] = made
-            guard var row = made.row else { continue }
+        for entry in entries where built.rows[entry.key] == nil {
+            let known = made[entry.key].flatMap { $0.entry == entry ? $0 : nil } ?? (entry: entry, row: row(entry, names: names))
+            built.rows[entry.key] = known
+            guard var row = known.row else { continue }
             row.tint = row.isFeed ? nil : tints[row.origin]
             rows.append(row)
         }
@@ -477,12 +601,12 @@ nonisolated enum StudioRows {
             let address = known?.address ?? page ?? names.own.address
             from = Names.Blyg(address: address, title: title.isEmpty ? known?.title ?? address.host() ?? address.absoluteString : title)
             id = imported.remoteId
-            item = .init(subscription: imported.subscriptionId, id: id)
+            item = .init(studio: names.own.address, subscription: imported.subscriptionId, id: id)
             version = imported.version
         } else if let own = entry.own {
             from = names.own
             id = own.id
-            item = .init(subscription: ReplyQuote.ownSubscription, id: id)
+            item = .init(studio: names.own.address, subscription: ReplyQuote.ownSubscription, id: id)
             version = 0 // Studio doesn't say which version its owner's own entry is: `LibraryModel.fullDocument` asks
         } else {
             return nil

@@ -95,6 +95,8 @@ nonisolated struct TimelineEntry: Sendable, Identifiable, Hashable {
     var notPublic: NotPublic?
 
     nonisolated struct StudioItem: Sendable, Hashable {
+        /// The Studio whose feed it came in.
+        var studio: URL
         /// The subscription it came by, or `ReplyQuote.ownSubscription`.
         var subscription: String
         var id: String

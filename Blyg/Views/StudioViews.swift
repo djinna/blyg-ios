@@ -365,43 +365,51 @@ struct StudioSubscriptionView: View {
     }
 }
 
-/// Asked once the connected Studio is the source and this phone follows blygs the Studio doesn't: add them there, or save
-/// them as a file, and only then is the old list deleted. Nothing is dropped without being listed here first.
+/// Asked once the connected Studio is the source and this phone still has a list of its own: add to the Studio what it doesn't
+/// follow, or save the list as a file, and only then is the old list deleted. Nothing is dropped without being listed here first.
 struct MigrationView: View {
     @Environment(LibraryModel.self) private var model
     @Environment(\.dismiss) private var dismiss
     @State private var working: (done: Int, total: Int)?
     @State private var result: LibraryModel.MigrationResult?
+    /// The follows being added, as they were listed when that was chosen: the Studio takes them one by one.
+    @State private var moving: [SavedBlyg]?
     @State private var exporting = false
     @State private var exportFailure: String?
     @State private var file = OPMLFile(data: Data())
+    /// What `file` holds: the list can change while the file is being saved.
+    @State private var saving: [SavedBlyg] = []
 
     var body: some View {
-        let only = model.migrationCandidates
-        let one = only.count == 1
+        let all = model.followsToSettle
+        let only = moving ?? model.migrationCandidates
+        let one = only.count == 1, there = all.count - only.count
         NavigationStack {
             List {
                 if let result {
                     Section {
-                        Text("\(result.moved) added to your Studio."
-                             + (result.alreadyThere > 0 ? " \(result.alreadyThere) \(result.alreadyThere == 1 ? "was" : "were") there already." : ""))
+                        if moving?.isEmpty == false {
+                            Text("\(result.moved) added to your Studio."
+                                 + (result.alreadyThere > 0 ? " \(result.alreadyThere) \(result.alreadyThere == 1 ? "was" : "were") there already." : ""))
+                        }
                         if !result.kept.isEmpty {
-                            Text("Left on this phone, because your Studio didn't take them: \(result.kept.map(\.name).joined(separator: ", ")).")
+                            Text("Still on this phone's list, because your Studio doesn't follow them: \(result.kept.map(\.name).joined(separator: ", ")).")
                                 .foregroundStyle(.red).accessibilityIdentifier("migrationKept")
                         }
                     }
                     Section { Button("Done") { dismiss() }.accessibilityIdentifier("migrationDone") }
                 } else {
                     Section {
-                        Text("Blyglet now shows what your Studio follows. This phone also follows \(FollowedLine.count(only)) your Studio doesn't:")
-                        ForEach(only) { blyg in
+                        Text(only.isEmpty ? "Blyglet now shows what your Studio follows, and that includes everything on this phone's own list:"
+                                          : "Blyglet now shows what your Studio follows. This phone also follows \(FollowedLine.count(only)) your Studio doesn't:")
+                        ForEach(only.isEmpty ? all : only) { blyg in
                             VStack(alignment: .leading) {
                                 Text(blyg.title)
                                 Text(blyg.origin.absoluteString).font(.footnote).foregroundStyle(.secondary)
                             }
                         }
                     }
-                    if model.studio?.studioAccess?.canManage == false, let studio = model.studio?.origin {
+                    if !only.isEmpty, model.studio?.studioAccess?.canManage == false, let studio = model.studio?.origin {
                         Section { ManageMissing(studio: studio) }
                     }
                     Section {
@@ -410,11 +418,14 @@ struct MigrationView: View {
                                 Text("Adding \(working.done) of \(working.total)…").font(.footnote)
                             }
                         } else {
-                            if model.studio?.studioAccess?.canManage == true {
-                                Button(one ? "Add it to my Studio" : "Add them to my Studio", action: move).accessibilityIdentifier("migrationMove")
+                            if only.isEmpty {
+                                Button("Delete this phone's list", role: .destructive) { move(adding: []) }.accessibilityIdentifier("migrationDelete")
+                            } else if model.studio?.studioAccess?.canManage == true {
+                                Button(one ? "Add it to my Studio" : "Add them to my Studio") { move(adding: only) }.accessibilityIdentifier("migrationMove")
                             }
-                            Button(one ? "Save it as a file" : "Save them as a file") {
-                                file = OPMLFile(data: LibraryModel.opml(of: model.deviceFollows))
+                            Button(there > 0 ? "Save the whole list as a file" : one ? "Save it as a file" : "Save them as a file") {
+                                saving = all
+                                file = OPMLFile(data: LibraryModel.opml(of: all))
                                 exporting = true
                             }
                             .accessibilityIdentifier("migrationSave")
@@ -422,7 +433,12 @@ struct MigrationView: View {
                         }
                         if let exportFailure { Text(exportFailure).font(.footnote).foregroundStyle(.red) }
                     } footer: {
-                        Text("Once \(one ? "it's" : "they're") in your Studio or in a file, this phone's own list is deleted. Until then it stays.")
+                        if only.isEmpty {
+                            Text("Your Studio goes on following \(there == 1 ? "it" : "them"). This phone's own list stays until you choose.")
+                        } else {
+                            Text("Once \(one ? "it's" : "they're") in your Studio or in a file, this phone's own list is deleted. Until then it stays."
+                                 + (there > 0 ? " Your Studio already follows the other \(there) on it." : ""))
+                        }
                     }
                 }
             }
@@ -430,7 +446,7 @@ struct MigrationView: View {
             .navigationBarTitleDisplayMode(.inline)
             .fileExporter(isPresented: $exporting, document: file, contentType: .opml, defaultFilename: "blyglet-follows") { outcome in
                 switch outcome {
-                case .success: model.finishSavingFollows(); dismiss()
+                case .success: model.finishSavingFollows(saving); dismiss()
                 case .failure(let error): exportFailure = "The file wasn't saved, so nothing was deleted. \(error.localizedDescription)"
                 }
             }
@@ -438,17 +454,20 @@ struct MigrationView: View {
         .interactiveDismissDisabled(working != nil)
     }
 
-    private func move() {
-        working = (0, model.migrationCandidates.count)
+    private func move(adding: [SavedBlyg]) {
+        moving = adding
+        working = (0, adding.count)
         Task {
-            result = await model.moveFollowsToStudio { done, total in working = (done, total) }
+            let moved = await model.moveFollowsToStudio(adding: adding) { done, total in working = (done, total) }
             working = nil
+            if adding.isEmpty && moved.kept.isEmpty { dismiss() } else { result = moved }
         }
     }
 }
 
 extension UTType {
-    nonisolated static var opml: UTType { UTType("public.opml") ?? UTType(importedAs: "org.opml.opml", conformingTo: .xml) }
+    /// iOS declares no type for OPML. A type made from the extension puts it on the saved file; one named by an identifier nothing declares doesn't.
+    nonisolated static var opml: UTType { UTType(filenameExtension: "opml", conformingTo: .xml) ?? .xml }
 }
 
 struct OPMLFile: FileDocument {

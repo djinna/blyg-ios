@@ -36,6 +36,7 @@ enum StudioAnswers {
     static let fieldBookOrigin = URL(string: "https://fieldbook.example/blyg/")!
     static let heronsId = "0000000000000000000000000h"
     static let kingfisherId = "0000000000000000000000001h"
+    static let previewFieldBook = #"{"needsConfirm":true,"kind":"blyg","origin":"https://fieldbook.example/blyg/","title":"Field Book"}"#
     static let fieldBookFollowed = #"{"id":"4s763kqyqxd6mtk489sdgt2rrc","kind":"blyg","origin":"https://fieldbook.example/blyg/","feedUrl":"https://fieldbook.example/blyg/feed.xml","title":"Field Book","status":"active","lastPollAt":null,"failCount":0,"hopperFeedUrl":null}"#
     static let herons = #"{"source":"imported","kind":"fragment","withdrawn":false,"l0":false,"contentHtml":"<p>Herons by the lock, two of them.</p>\n","displayAt":"2026-12-16T09:00:00Z","imported":{"subscriptionId":"4s763kqyqxd6mtk489sdgt2rrc","subscriptionTitle":"Field Book","remoteId":"0000000000000000000000000h","sourceUrl":"https://fieldbook.example/blyg/f/0000000000000000000000000h/","kind":"fragment","withdrawn":false,"l0":false,"updated":"2026-12-16T09:00:00Z","observedAt":"2026-12-20T19:19:32Z","pinnedVersionRetained":null,"version":2,"readVersion":null},"key":"imported:[\"4s763kqyqxd6mtk489sdgt2rrc\",\"0000000000000000000000000h\"]"}"#
     static let kingfisher = #"{"source":"imported","kind":"thread","withdrawn":false,"l0":false,"contentHtml":"<p>And a kingfisher.</p>\n","displayAt":"2026-12-16T09:00:00Z","imported":{"subscriptionId":"4s763kqyqxd6mtk489sdgt2rrc","subscriptionTitle":"Field Book","remoteId":"0000000000000000000000001h","sourceUrl":"https://fieldbook.example/blyg/t/0000000000000000000000001h/","kind":"thread","withdrawn":false,"l0":false,"updated":"2026-12-16T09:00:00Z","observedAt":"2026-12-20T19:19:32Z","pinnedVersionRetained":null,"version":1,"readVersion":null},"key":"imported:[\"4s763kqyqxd6mtk489sdgt2rrc\",\"0000000000000000000000001h\"]","inResponseTo":{"origin":"https://fieldbook.example/blyg/","id":"0000000000000000000000000h","version":1,"url":null,"quoted":false,"label":"a fragment","excerpt":"Herons by the lock, two of them.","excerptHtml":"<p>Herons by the lock, two of them.</p>","sub":"4s763kqyqxd6mtk489sdgt2rrc"}}"#
@@ -45,6 +46,8 @@ enum StudioAnswers {
     static let heronsWhole = #"{"subscriptionId":"4s763kqyqxd6mtk489sdgt2rrc","remoteId":"0000000000000000000000000h","kind":"fragment","state":"current","version":2,"created":"2026-12-15T08:00:00Z","updated":"2026-12-16T09:00:00Z","observedAt":"2026-12-20T19:19:32Z","contentMd":"Herons by the lock, two of them.","contentHtml":"<p>Herons by the lock, two of them.</p>\n","l0":false,"pinnedVersionRetained":null,"page":"f/0000000000000000000000000h/","author":{"name":"Fay Field","url":"https://fieldbook.example/blyg/","sig":{"alg":"none"}},"media":[],"transclusions":null,"stubOf":null,"forkedFrom":null,"generated":null,"syndication":null}"#
     static let heronsHistory = #"{"current":2,"withdrawn":false,"changelog":[{"version":1,"at":"2026-12-15T08:00:00Z","note":null,"pinned":false,"generated":false},{"version":2,"at":"2026-12-16T09:00:00Z","note":"counted again","pinned":false,"generated":false}]}"#
     static let ownWhole = #"{"id":"35rjch4byy4m4nnb9jsfee77gc","revision":2,"kind":"fragment","status":"public","created":"2026-12-20T19:19:32Z","updated":"2026-12-20T19:19:32Z","version":1,"contentMd":"My own **post**.","dirty":false,"stubOf":null,"media":[],"publishedMedia":[],"published":{"kind":"fragment","itemId":"35rjch4byy4m4nnb9jsfee77gc","version":1,"contentMd":"My own **post**.","contentHtml":"<p>My own <strong>post</strong>.</p>\n","publishedAt":"2026-12-20T19:19:32Z","note":null,"transclusions":[],"pinned":false,"pinnedAt":null,"stubOf":null,"stubCite":null,"noteGenerated":false}}"#
+
+    static let elsewhereFollowed = #"{"id":"s1","kind":"blyg","origin":"https://elsewhere.example/blyg/","title":"Elsewhere Journal","hopperFeedUrl":null}"#
 
     static func list(_ subscriptions: [String]) -> String {
         #"{"items":[\#(subscriptions.joined(separator: ","))],"page":{"limit":100,"nextCursor":null}}"#
@@ -215,6 +218,77 @@ struct StudioFeedsTests {
         #expect(feed.rows.last?.excerpt.hasPrefix("Oak 229") == true)
         #expect(!feed.hasMore)
         #expect(await cache.kept(for: Fixtures.origin).lenses["feed"]?.entries.count == 200)
+    }
+
+    /// Reading again stops at the posts saved for offline reading, however far scrolling had got.
+    @Test func aRefreshAfterScrollingFarReadsOnlyTheSavedPartAgainAndKeepsTheRest() async throws {
+        let (model, transport) = try await studio(manage: true, answers: StudioAnswers.pages(of: 330, path: "reading?limit=50"))
+        let feed = try #require(model.reader.feed)
+        while feed.hasMore { await feed.loadMore() }
+        #expect(feed.rows.count == 330)
+        let before = transport.keys.count
+        await feed.read()
+        #expect(transport.keys.dropFirst(before).filter { $0.contains("/reading") }.count == 4)
+        #expect(feed.rows.count == 330 && feed.hasMore)
+        // Post 220 has left the feed: it goes when its page is read again, and the ones further down stay.
+        transport.set(Self.readingKey + "&cursor=c200", (200, StudioAnswers.page(
+            (200..<250).filter { $0 != 220 }.map { StudioAnswers.imported("2rnatd0jeqrmqvwdqghb98b02m", "Oak Notes", "l0-\($0)", "2026-12-11T10:00:00Z", "https://oaknotes.example/\($0)", "Oak \($0)") }, next: "c250")))
+        await feed.loadMore()
+        #expect(feed.rows.count == 329)
+        #expect(!feed.rows.contains { $0.excerpt.hasPrefix("Oak 220") } && feed.rows.last?.excerpt.hasPrefix("Oak 329") == true)
+    }
+
+    @Test func theFirstPostsShowWithoutWaitingForTheFollowListOrTheHoppers() async throws {
+        let transport = FakeTransport(Self.answers(manage: true))
+        let lists = [transport.delay(Self.subscriptionsKey), transport.delay("GET \(Self.api)/hoppers")]
+        let model = model(transport)
+        try await model.add("sample.example")
+        try await model.connect(Fixtures.origin, token: "secret")
+        await until { model.reader.feed?.rows.count == 3 }
+        #expect(model.reader.subscriptions.isEmpty && model.reader.hoppers.isEmpty)
+        lists.forEach { $0.release() }
+        await model.sourceChange?.value
+        #expect(model.reader.subscriptions.count == 2 && model.reader.hoppers.count == 1)
+    }
+
+    @Test func everyHopperIsListedHoweverManyPagesStudioSendsThemIn() async throws {
+        func hoppers(_ names: [String], next: String?) -> String {
+            #"{"items":[\#(names.map { #"{"id":"h-\#($0)","name":"\#($0)"}"# }.joined(separator: ","))],"page":{"limit":100,"nextCursor":\#(next.map { "\"\($0)\"" } ?? "null")}}"#
+        }
+        let (model, _) = try await studio(manage: true, answers: [
+            "GET \(Self.api)/hoppers": (200, hoppers(["Picks", "Birds"], next: "p2")),
+            "GET \(Self.api)/hoppers?cursor=p2": (200, hoppers(["Recipes"], next: nil)),
+        ])
+        #expect(model.reader.hoppers.map(\.name) == ["Picks", "Birds", "Recipes"])
+    }
+
+    /// A post links to one that came in another of the Studio's feeds: it opens here, whichever feed is showing.
+    @Test func aLinkToAPostFromAnotherFeedOpensInTheAppUntilItsBlygIsLetGo() async throws {
+        let cache = ReadingCache(), tokens = MemoryTokenStore(), store = CountingStore()
+        defer { store.removeFiles() }
+        let transport = FakeTransport(Self.answers(manage: true, [
+            "GET \(Self.api)/reading?shelf=true&limit=50": (200, StudioAnswers.page([StudioAnswers.herons])),
+            Self.subscriptionsKey: (200, StudioAnswers.list([StudioAnswers.fieldBookFollowed])),
+            "DELETE \(Self.api)/subscriptions/\(StudioAnswers.fieldBook)": (200, StudioAnswers.deleted),
+        ]))
+        let first = model(transport, store: store, tokens: tokens, cache: cache)
+        try await first.add("sample.example")
+        try await connect(first)
+        let link = StudioAnswers.fieldBookOrigin.appending(path: "f/\(StudioAnswers.heronsId)/")
+        #expect(first.entry(forPage: link) == nil)
+        await first.reader.show(.saved)
+        await first.reader.show(.feed)
+        #expect(first.reader.feed?.rows.contains { $0.document.id == StudioAnswers.heronsId } == false)
+        #expect(first.entry(forPage: link)?.blygTitle == "Field Book")
+        await first.saveFinished()
+
+        // Opened again, it's in the copy saved of the other feed.
+        let again = model(transport, store: store, tokens: tokens, cache: cache)
+        await again.refreshAtLaunch()
+        await again.sourceChange?.value
+        #expect(again.entry(forPage: link)?.document.id == StudioAnswers.heronsId)
+        try await again.studioUnfollow(StudioAnswers.fieldBook)
+        #expect(again.entry(forPage: link) == nil)
     }
 
     @Test func aPageThatCantBeReadLeavesTheRowsAndCanBeAskedForAgain() async throws {
@@ -421,33 +495,106 @@ struct StudioFeedsTests {
         #expect(model.postingBlygs.map(\.origin) == [Fixtures.origin, Fixtures.elsewhereOrigin])
     }
 
+    // MARK: Answers that arrive after the connection they were asked over
+
+    @Test func whatWasOnItsWayWhenAStudioIsDisconnectedDoesntBringItsFeedBack() async throws {
+        let cache = ReadingCache()
+        let (model, transport) = try await studio(manage: true, answers: [Self.followKey: (201, StudioAnswers.fieldBookFollowed)], cache: cache)
+        let feed = try #require(model.reader.feed)
+        let source = try #require(model.studioSource)
+        let gates = [Self.readingKey, Self.subscriptionsKey, "GET \(Self.api)/hoppers"].map { transport.delay($0) }
+        transport.set("GET \(Self.api)/hoppers", (200, StudioAnswers.hoppers.replacingOccurrences(of: "Picks", with: "Birds")))
+        let reading = Task { await feed.read() }
+        await until { gates.allSatisfy(\.wasReached) }
+        model.disconnect(Fixtures.origin)
+        gates.forEach { $0.release() }
+        await reading.value
+        await model.sourceChange?.value
+        // A follow Studio made just as it was disconnected isn't written back either.
+        await model.reader.noteFollowed(try #require(model.reader.subscriptions.first ?? StudioSubscription(kind: "blyg")), fetchingPosts: false, by: source)
+        let kept = await cache.kept(for: Fixtures.origin)
+        #expect(kept.lenses.isEmpty && kept.subscriptions.isEmpty && kept.hoppers.isEmpty)
+        #expect(model.reader.subscriptions.isEmpty && model.reader.hoppers.isEmpty)
+    }
+
+    /// Two Studios connected: a post opened from the first one's feed after the other was picked is still the first one's.
+    @Test func aPostIsReadWholeFromTheStudioItsRowCameFrom() async throws {
+        let other = "https://elsewhere.example/blyg/api"
+        let item = "/imports/\(StudioAnswers.fieldBook)/\(StudioAnswers.heronsId)"
+        let (model, transport) = try await studio(manage: true, answers: [
+            Self.readingKey: (200, StudioAnswers.page([StudioAnswers.herons])),
+            "GET \(Self.api)\(item)": (200, StudioAnswers.heronsWhole), "GET \(Self.api)\(item)/history": (200, StudioAnswers.heronsHistory),
+            "GET \(other)/capabilities": (200, StudioAnswers.capabilities(manage: true).replacingOccurrences(of: "https://sample.example/api", with: other)),
+            "GET \(other)/reading?limit=50": (200, StudioAnswers.page([])),
+            "GET \(other)/subscriptions": (200, StudioAnswers.list([])),
+        ])
+        let row = try #require(model.reader.feed?.rows.first)
+        _ = try await model.addToConnect("elsewhere.example/blyg/")
+        try await model.connect(Fixtures.elsewhereOrigin, token: "other")
+        model.setReadingFrom(Fixtures.elsewhereOrigin)
+        await model.sourceChange?.value
+        #expect(await model.fullDocument(for: row)?.author?.name == "Fay Field")
+        #expect(await model.versionHistory(of: row).count == 2)
+        #expect(!transport.keys.contains { $0.contains(other + "/imports") })
+    }
+
+    @Test func aBlogrollStopsWhenItsStudioIsDisconnected() async throws {
+        let transport = FakeTransport(Self.answers(manage: true, [Self.subscriptionsKey: (200, StudioAnswers.list([])),
+                                                                  Self.followKey: (201, StudioAnswers.fieldBookFollowed)]))
+        let model = model(transport)
+        try await model.add("sample.example")
+        try await connect(model)
+        let plan = try await model.blogrollPlan(of: Fixtures.origin)
+        let first = transport.delay(Self.followKey)
+        let following = Task { await model.followBlogroll(plan, of: Fixtures.origin) }
+        await until { first.wasReached }
+        model.disconnect(Fixtures.origin)
+        first.release()
+        let result = await following.value
+        #expect(transport.keys.filter { $0 == Self.followKey }.count == 1)
+        #expect(result.added == 1 && result.notFollowed.count == 2)
+        #expect(model.library.blygs.map(\.origin) == [Fixtures.origin])
+    }
+
     // MARK: Following
 
     @Test func followingAsksFirstThenConfirmsAndNothingIsSavedOnTheDevice() async throws {
         let (model, transport) = try await studio(manage: true, answers: [Self.followKey: (200, StudioAnswers.previewFollow)])
         let found = try await model.studioFollowPreview("smallradio.example")
-        #expect(found.isFeed && found.title == "smallradio.example")
+        #expect(found.found.isFeed && found.found.title == "smallradio.example")
         #expect(String(decoding: transport.sent.last?.httpBody ?? Data(), as: UTF8.self) == #"{"url":"smallradio.example"}"#)
 
         transport.set(Self.followKey, (201, StudioAnswers.followed))
-        let made = try await model.studioFollow("smallradio.example")
+        let made = try await model.studioFollow(found)
         #expect(made.id == Self.radio)
         let body = try JSONSerialization.jsonObject(with: transport.sent.last?.httpBody ?? Data()) as? [String: Any]
         #expect(body?["url"] as? String == "smallradio.example" && body?["confirm"] as? Bool == true)
         #expect(model.library.blygs.map(\.origin) == [Fixtures.origin]) // the Studio keeps the list
     }
 
+    /// The person confirmed what one Studio found: connecting again, or picking another Studio, asks for it afresh.
+    @Test func aMatchIsConfirmedOnlyOverTheConnectionItWasShownFrom() async throws {
+        let (model, transport) = try await studio(manage: true, answers: [Self.followKey: (200, StudioAnswers.previewFollow)])
+        let found = try await model.studioFollowPreview("smallradio.example")
+        try await connect(model, token: "another")
+        let before = transport.keys.count
+        await #expect(throws: LibraryModel.studioChanged) { try await model.studioFollow(found) }
+        #expect(transport.keys.count == before)
+    }
+
     @Test(arguments: [(409, StudioAnswers.conflict, FollowFailure.alreadyFollowed), (422, StudioAnswers.unreachable, .unreachable), (403, StudioAnswers.forbidden, .needsManage)])
     func studiosRefusalsAreNamed(status: Int, body: String, expected: FollowFailure) async throws {
-        let (model, _) = try await studio(manage: true, answers: [Self.followKey: (status, body)])
-        await #expect(throws: expected) { try await model.studioFollow("smallradio.example") }
+        let (model, transport) = try await studio(manage: true, answers: [Self.followKey: (200, StudioAnswers.previewFollow)])
+        let found = try await model.studioFollowPreview("smallradio.example")
+        transport.set(Self.followKey, (status, body))
+        await #expect(throws: expected) { try await model.studioFollow(found) }
+        await #expect(throws: expected) { _ = try await model.studioFollowPreview("smallradio.example") }
     }
 
     @Test func withoutManageNothingIsSentAndTheMissingBoxIsNamed() async throws {
         let (model, transport) = try await studio(manage: false)
         let before = transport.keys.count
         await #expect(throws: FollowFailure.needsManage) { _ = try await model.studioFollowPreview("smallradio.example") }
-        await #expect(throws: FollowFailure.needsManage) { try await model.studioFollow("smallradio.example") }
         await #expect(throws: FollowFailure.needsManage) { try await model.studioUnfollow(Self.radio) }
         await #expect(throws: FollowFailure.needsManage) { _ = try await model.blogrollPlan(of: Fixtures.origin) }
         #expect(transport.keys.count == before)
@@ -467,9 +614,53 @@ struct StudioFeedsTests {
         #expect(StudioFollowText.unfollow.contains("Studio keeps it in its trash for 30 days"))
     }
 
+    /// Another device unfollowed Small Radio: its posts leave the feed, its own page and every saved feed, as they do for an
+    /// unfollow here, and not a page asked for before the list said so brings them back.
+    @Test func aBlygLetGoOnAnotherDeviceLeavesEveryFeedHereToo() async throws {
+        let cache = ReadingCache()
+        let all = StudioAnswers.page([StudioAnswers.oak, StudioAnswers.radio2, StudioAnswers.radio1])
+        let radioPage = "GET \(Self.api)/reading?sub=\(Self.radio)&limit=50"
+        let (model, transport) = try await studio(manage: true, answers: [
+            "GET \(Self.api)/reading?raw=true&limit=50": (200, all), radioPage: (200, StudioAnswers.page([StudioAnswers.radio2])),
+        ], cache: cache)
+        await model.reader.show(.raw)
+        await model.reader.show(.feed)
+        let page = try #require(model.reader.separateFeed(.subscription(id: Self.radio)))
+        await page.open()
+        #expect(page.rows.count == 1)
+
+        let late = transport.delay(Self.readingKey)
+        let reading = Task { await model.reader.feed?.read() }
+        await until { late.wasReached }
+        let oakAlone = StudioAnswers.list([#"{"id":"2rnatd0jeqrmqvwdqghb98b02m","kind":"rss","origin":"https://oaknotes.example/feed.xml","feedUrl":"https://oaknotes.example/feed.xml","title":"Oak Notes","hopperFeedUrl":null}"#])
+        transport.set(Self.subscriptionsKey, (200, oakAlone))
+        try await model.reader.readSubscriptions()
+        #expect(titles(model) == ["Oak Notes"] && page.rows.isEmpty)
+        late.release() // Studio wrote this page before the unfollow
+        await reading.value
+        #expect(titles(model) == ["Oak Notes"])
+        let kept = await cache.kept(for: Fixtures.origin)
+        #expect(kept.lenses["feed"]?.entries.count == 1 && kept.lenses["raw"]?.entries.count == 1)
+        #expect(kept.lenses["sub:\(Self.radio)"] == nil)
+    }
+
+    @Test func aListAskedForBeforeAFollowDoesntTakeTheFollowAway() async throws {
+        let (model, transport) = try await studio(manage: true, answers: [Self.followKey: (200, StudioAnswers.previewFieldBook)])
+        let found = try await model.studioFollowPreview("fieldbook.example/blyg/")
+        transport.set(Self.followKey, (201, StudioAnswers.fieldBookFollowed))
+        let late = transport.delay(Self.subscriptionsKey)
+        let listing = Task { try await model.reader.readSubscriptions() }
+        await until { late.wasReached }
+        try await model.studioFollow(found)
+        late.release()
+        try await listing.value
+        #expect(model.reader.subscriptions.map(\.title) == ["Oak Notes", "Small Radio", "Field Book"])
+    }
+
     @Test func aShareSheetRequestFollowsInStudioAndIsCleared() async throws {
         let follows = MemoryFollowStore()
         let transport = FakeTransport(Self.answers(manage: true, [Self.followKey: (201, StudioAnswers.fieldBookFollowed)]))
+        transport.queue(Self.followKey, [(200, StudioAnswers.previewFieldBook)])
         let model = model(transport, follows: follows)
         try await model.add("sample.example")
         try await connect(model)
@@ -494,10 +685,75 @@ struct StudioFeedsTests {
         #expect(follows.requests().count == 1 && !transport.keys.contains(Self.followKey))
 
         transport.set(Self.capabilitiesKey, (200, StudioAnswers.capabilities(manage: true)))
+        transport.queue(Self.followKey, [(200, StudioAnswers.previewFieldBook)])
         try await connect(model, token: "stronger")
         await until { follows.requests().isEmpty }
         #expect(model.waitingForManage.isEmpty)
-        #expect(transport.keys.filter { $0 == Self.followKey }.count == 1)
+        #expect(confirmed(transport) == ["https://fieldbook.example/blyg/"])
+    }
+
+    /// The addresses the Studio was told to follow, not only asked about.
+    func confirmed(_ transport: FakeTransport) -> [String] {
+        transport.sent.filter { $0.httpMethod == "POST" }.compactMap { request in
+            let body = try? JSONSerialization.jsonObject(with: request.httpBody ?? Data()) as? [String: Any]
+            return body?["confirm"] as? Bool == true ? body?["url"] as? String : nil
+        }
+    }
+
+    /// The person tapped Follow on Field Book in the share sheet. Its address now leads to another blyg, which nobody approved.
+    @Test func aShareSheetRequestFollowsOnlyTheBlygTheSheetShowed() async throws {
+        let follows = MemoryFollowStore()
+        let (moved, request) = (StudioAnswers.previewFieldBook.replacingOccurrences(of: "fieldbook", with: "someoneelse"),
+                                FollowRequest(address: StudioAnswers.fieldBookOrigin, title: "Field Book", asked: .now))
+        let transport = FakeTransport(Self.answers(manage: true, [Self.followKey: (200, moved)]))
+        let model = model(transport, follows: follows)
+        try await model.add("sample.example")
+        try await connect(model)
+        try follows.save(request)
+        await model.followRequested()
+        #expect(confirmed(transport).isEmpty)
+        #expect(follows.requests().map(\.tries) == [1]) // tried again at the next launch, as without a Studio
+    }
+
+    /// A request still waiting when its blyg is unfollowed would follow it again at the next launch.
+    @Test func unfollowingInStudioClearsAShareSheetRequestForTheSameBlyg() async throws {
+        let follows = MemoryFollowStore()
+        let delete = "DELETE \(Self.api)/subscriptions/\(StudioAnswers.fieldBook)"
+        let transport = FakeTransport(Self.answers(manage: true, [Self.subscriptionsKey: (200, StudioAnswers.list([StudioAnswers.fieldBookFollowed])),
+                                                                  delete: (200, StudioAnswers.deleted), Self.followKey: (200, StudioAnswers.previewFieldBook)]))
+        let model = model(transport, follows: follows)
+        try await model.add("sample.example")
+        try await connect(model)
+        try follows.save(FollowRequest(address: StudioAnswers.fieldBookOrigin, title: "Field Book", asked: .now))
+        let asking = transport.delay(Self.followKey)
+        let requested = Task { await model.followRequested() }
+        await until { asking.wasReached }
+        try await model.studioUnfollow(StudioAnswers.fieldBook) // while Studio is still looking the address up
+        asking.release()
+        await requested.value
+        #expect(follows.requests().isEmpty && confirmed(transport).isEmpty)
+    }
+
+    /// A blyg connected with an earlier version of the app hasn't said whether its feeds can be read: until it has, nobody knows
+    /// whose list a request belongs on.
+    @Test func aShareSheetRequestWaitsUntilTheSourceIsKnown() async throws {
+        let store = CountingStore(), tokens = MemoryTokenStore(), follows = MemoryFollowStore()
+        defer { store.removeFiles() }
+        let fetcher = FakeFetcher.sample()
+        let transport = FakeTransport(Self.answers(manage: true, [Self.followKey: (201, StudioAnswers.elsewhereFollowed)]))
+        let before = model(transport, fetcher: fetcher, store: store, tokens: tokens, follows: follows)
+        try await before.add("sample.example")
+        try await connect(before)
+        before.setStudioAccess(nil, for: Fixtures.origin)
+        await before.saveFinished()
+
+        try follows.save(FollowRequest(address: Fixtures.elsewhereOrigin, title: "Elsewhere Journal", asked: .now))
+        transport.queue(Self.followKey, [(200, #"{"needsConfirm":true,"kind":"blyg","origin":"https://elsewhere.example/blyg/","title":"Elsewhere Journal"}"#)])
+        let updated = model(transport, fetcher: fetcher, store: store, tokens: tokens, follows: follows)
+        #expect(!updated.readsFromStudio)
+        await updated.followRequested()
+        #expect(confirmed(transport) == ["https://elsewhere.example/blyg/"])
+        #expect(updated.library.blygs.map(\.origin) == [Fixtures.origin])
     }
 
     // MARK: Blogrolls
@@ -522,6 +778,38 @@ struct StudioFeedsTests {
         }
     }
 
+    /// The rule a blogroll keeps without a Studio: what the person unfollows while it runs, it doesn't follow again, by the
+    /// address it lists or by one that leads to the same blyg.
+    @Test func aBlogrollThroughStudioDoesntBringBackWhatIsUnfollowedMeanwhile() async throws {
+        let plain = #"{"id":"s-plain","kind":"rss","origin":"https://feeds.example/feed.xml","feedUrl":"https://feeds.example/feed.xml","title":"Plain","hopperFeedUrl":null}"#
+        let transport = FakeTransport(Self.answers(manage: true, [
+            Self.subscriptionsKey: (200, StudioAnswers.list([])),
+            "DELETE \(Self.api)/subscriptions/s-plain": (200, StudioAnswers.deleted), "DELETE \(Self.api)/subscriptions/\(StudioAnswers.fieldBook)": (200, StudioAnswers.deleted),
+        ]))
+        let model = model(transport)
+        try await model.add("sample.example")
+        try await connect(model)
+        let plan = try await model.blogrollPlan(of: Fixtures.origin)
+        #expect(plan.toFollow.map { $0.feed.host() } == ["elsewhere.example", "plain.example", "feeds.example"])
+        // The second entry's address leads to Field Book.
+        transport.queue(Self.followKey, [(201, StudioAnswers.elsewhereFollowed), (200, StudioAnswers.previewFieldBook)])
+        let first = transport.delay(Self.followKey)
+        let following = Task { await model.followBlogroll(plan, of: Fixtures.origin) }
+        await until { first.wasReached }
+        // Meanwhile, by hand: both followed, and unfollowed again.
+        let source = try #require(model.studioSource)
+        for made in [plain, StudioAnswers.fieldBookFollowed] {
+            let subscription = try JSONDecoder().decode(StudioSubscription.self, from: Data(made.utf8))
+            await model.reader.noteFollowed(subscription, fetchingPosts: false, by: source)
+            try await model.studioUnfollow(try #require(subscription.id))
+        }
+        first.release()
+        let result = await following.value
+        #expect(confirmed(transport).count == 1)
+        #expect(result.added == 1 && result.notFollowed.isEmpty)
+        #expect(model.reader.subscriptions.map(\.title) == ["Elsewhere Journal"])
+    }
+
     // MARK: Moving this phone's follows
 
     /// The sample blyg connected on a phone that already follows elsewhere.example on its own.
@@ -540,28 +828,59 @@ struct StudioFeedsTests {
         #expect(model.migrationCandidates.map(\.origin) == [Fixtures.elsewhereOrigin]) // the connected blyg is the person's own
 
         transport.set(Self.followKey, (422, StudioAnswers.unreachable))
-        let failed = await model.moveFollowsToStudio()
+        let failed = await model.moveFollowsToStudio(adding: model.migrationCandidates)
         #expect(failed.moved == 0 && failed.kept.map(\.name) == ["Elsewhere Journal"])
         #expect(model.blyg(Fixtures.elsewhereOrigin) != nil)
 
         transport.set(Self.followKey, (201, StudioAnswers.followed))
-        let moved = await model.moveFollowsToStudio()
+        let moved = await model.moveFollowsToStudio(adding: model.migrationCandidates)
         #expect(moved.moved == 1 && moved.kept.isEmpty)
         #expect(model.library.blygs.map(\.origin) == [Fixtures.origin])
     }
 
-    @Test func nothingIsOfferedOrDroppedUntilStudioHasSaidWhatItFollows() async throws {
+    /// The approved plan: "The device's old list is deleted only after you choose. Nothing is dropped silently."
+    @Test func theDevicesListStaysUntilThePersonChoosesEvenWhenStudioFollowsAllOfIt() async throws {
         let (model, transport) = try await phoneWithItsOwnFollow(listing: (503, #"{"code":"unavailable","message":"Try again later"}"#))
-        #expect(model.migrationCandidates.isEmpty)
-        let moved = await model.moveFollowsToStudio()
-        #expect(moved.moved == 0 && moved.kept.map(\.name) == ["Elsewhere Journal"])
-        #expect(model.blyg(Fixtures.elsewhereOrigin) != nil)
-        // Studio turns out to follow it already: there's nothing to ask, and the device's copy goes.
-        let elsewhere = #"{"id":"s1","kind":"blyg","origin":"https://elsewhere.example/blyg/","title":"Elsewhere Journal","hopperFeedUrl":null}"#
-        transport.set(Self.subscriptionsKey, (200, StudioAnswers.list([elsewhere])))
+        #expect(model.followsToSettle.isEmpty) // Studio hasn't said what it follows: nothing is offered yet
+        transport.set(Self.subscriptionsKey, (200, StudioAnswers.list([StudioAnswers.elsewhereFollowed])))
         try await model.reader.readSubscriptions()
-        #expect(model.migrationCandidates.isEmpty)
-        #expect(model.library.blygs.map(\.origin) == [Fixtures.origin])
+        #expect(model.followsToSettle.map(\.origin) == [Fixtures.elsewhereOrigin] && model.migrationCandidates.isEmpty)
+        #expect(model.blyg(Fixtures.elsewhereOrigin) != nil)
+
+        let chosen = await model.moveFollowsToStudio(adding: [])
+        #expect(chosen == LibraryModel.MigrationResult())
+        #expect(model.library.blygs.map(\.origin) == [Fixtures.origin] && !transport.keys.contains(Self.followKey))
+    }
+
+    /// Between the question and the answer, Studio stopped following it, or can't be asked. Then nothing says it's safe there.
+    @Test(arguments: [(200, StudioAnswers.list([])), (503, #"{"code":"unavailable","message":"Try again later"}"#)])
+    func aFollowStudioNoLongerVouchesForStaysOnTheDevice(status: Int, body: String) async throws {
+        let (model, transport) = try await phoneWithItsOwnFollow(listing: (200, StudioAnswers.list([StudioAnswers.elsewhereFollowed])))
+        transport.set(Self.subscriptionsKey, (status, body))
+        let result = await model.moveFollowsToStudio(adding: [])
+        #expect(result.kept.map(\.name) == ["Elsewhere Journal"] && result.moved == 0)
+        #expect(model.blyg(Fixtures.elsewhereOrigin) != nil && !transport.keys.contains(Self.followKey))
+    }
+
+    @Test func aMoveCutShortByDisconnectingLeavesTheDevicesListWhole() async throws {
+        let (model, transport) = try await phoneWithItsOwnFollow(listing: (200, StudioAnswers.list([])))
+        transport.set(Self.followKey, (201, StudioAnswers.elsewhereFollowed))
+        let adding = transport.delay(Self.followKey)
+        let moving = Task { await model.moveFollowsToStudio(adding: model.migrationCandidates) }
+        await until { adding.wasReached }
+        model.disconnect(Fixtures.origin)
+        adding.release()
+        _ = await moving.value
+        #expect(model.blyg(Fixtures.elsewhereOrigin) != nil)
+    }
+
+    @Test func savingToAFileDeletesOnlyWhatTheFileHolds() async throws {
+        let (model, _) = try await phoneWithItsOwnFollow(listing: (200, StudioAnswers.list([])))
+        let saved = model.followsToSettle
+        try await model.add("https://feeds.example/feed.xml") // after the file was made
+        #expect(Blogroll.entries(in: LibraryModel.opml(of: saved)).map(\.title) == ["Elsewhere Journal"])
+        model.finishSavingFollows(saved)
+        #expect(model.library.blygs.map(\.origin.host) == ["sample.example", "feeds.example"])
     }
 
     @Test func aBlygAddedToBeConnectedIsNotOfferedToStudio() async throws {
@@ -617,6 +936,16 @@ struct StudioFeedsTests {
         let (model, _) = try await studio(manage: true, answers: [Self.subscriptionsKey: (503, #"{"code":"unavailable","message":"Try again later"}"#)])
         await #expect(throws: StudioError.self) { _ = try await model.disconnectKeepingFollows(Fixtures.origin) }
         #expect(model.readsFromStudio && model.isConnected(Fixtures.origin))
+    }
+
+    /// The page of a connected blyg warns when its token can't post. The boxes can change in Studio, or with a new token.
+    @Test func whatATokenCanPostIsKnownAnewWithEachAnswerFromItsStudio() async throws {
+        let (model, transport) = try await studio(manage: true)
+        #expect(await model.postingAccess(postingFrom: Fixtures.origin)?.canDraft == true)
+        transport.set(Self.capabilitiesKey, (200, StudioAnswers.capabilities(manage: true).replacingOccurrences(of: #""createItem","publishItem""#, with: #""getItem""#)))
+        await model.refreshStudioAccess()
+        #expect(model.blyg(Fixtures.origin)?.studioAccess?.canDraft == false)
+        #expect(await model.postingAccess(postingFrom: Fixtures.origin)?.canDraft == false)
     }
 
     @Test func aTokenThatMerelyEndedIsNotADisconnection() async throws {

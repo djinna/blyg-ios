@@ -55,8 +55,8 @@ final class LibraryModel {
     var waitingForManage: [String] = []
     /// The person's own blygs added to be connected, whose token is still to come.
     var addedToConnect: Set<URL> = []
-    /// This device is taking over a Studio's follows (`disconnectKeepingFollows`).
-    @ObservationIgnored var keepingFollows = false
+    /// Connected Studios being asked, for the first time, what their token can do (`sourceSettled`).
+    @ObservationIgnored var settlingSource: Task<Void, Never>?
     /// The time between two of the follows the app asks a Studio for in a row: a blogroll, or this device's own list.
     @ObservationIgnored let studioFollowPace: Duration
     private let buildTimeline: @Sendable (Library) -> [TimelineEntry]
@@ -70,8 +70,8 @@ final class LibraryModel {
     /// Called after a token is saved or removed, so the Apple Watch app hears which blygs it can post to.
     @ObservationIgnored var onConnectionsChanged: (@MainActor () -> Void)?
     /// Blogrolls being followed (`followBlogroll`), and the blygs unfollowed meanwhile, which they skip.
-    @ObservationIgnored private var blogrollsUnderWay = 0
-    @ObservationIgnored private var unfollowedDuringBlogroll: Set<URL> = []
+    @ObservationIgnored var blogrollsUnderWay = 0
+    @ObservationIgnored var unfollowedDuringBlogroll: Set<URL> = []
     /// Each posting blyg's Studio address book, kept while the app runs and never saved.
     @ObservationIgnored private var contactBooks: [URL: ContactBook] = [:]
     /// Whether each posting blyg's token can post, as its Studio said, kept while the app runs and never saved.
@@ -116,12 +116,10 @@ final class LibraryModel {
         rows = buildTimeline(library)
         lastRebuild = .now // the first blygs to answer wait out the pace like any others, and share a rebuild
         reader.studio = { [weak self] in self?.studio }
+        reader.connection = { [weak self] in self?.studioConnection }
         reader.source = { [weak self] in self?.studioSource }
         reader.readTheme = { origin, known in await Syncer(fetcher: fetcher).readTheme(ofStudioAt: origin, known: known, now: .now) }
-        reader.onListRead = { [weak self] in
-            self?.dropFollowsStudioHolds()
-            self?.publishFollows()
-        }
+        reader.onListChanged = { [weak self] in self?.publishFollows() }
         readingStudio = studio?.origin
         publishFollows()
     }
@@ -140,11 +138,6 @@ final class LibraryModel {
         guard let index = library.blygs.firstIndex(where: { $0.origin == origin }), library.blygs[index].studioAccess != access else { return }
         library.blygs[index].studioAccess = access
         save()
-    }
-
-    /// Takes these blygs out of the device's own list, once their follows are safe elsewhere (`moveFollowsToStudio`).
-    func removeFromDevice(_ blygs: [SavedBlyg]) {
-        for blyg in blygs { remove(blyg.origin) }
     }
 
     func blyg(_ origin: URL) -> SavedBlyg? { library.blygs.first { $0.origin == origin } }
@@ -290,6 +283,7 @@ final class LibraryModel {
     /// after `maxFollowTries`; one whose blyg is in the saved library is cleared (`acknowledge`).
     func followRequested() async {
         let waiting = follows.requests().filter { triedRequests.insert($0.id).inserted }
+        if !waiting.isEmpty { await sourceSettled() }
         for request in waiting { await follow(request) }
         await saveFinished()
     }
@@ -394,10 +388,8 @@ final class LibraryModel {
     /// The refresh as the app opens: this device's own blygs, or a connected Studio's feed.
     func refreshAtLaunch() async {
         openStudioFeed()
-        // A blyg connected before the app knew Studio's feeds has never said whether it can be read: asked first, since
-        // the answer decides the source.
         if postingBlygs.contains(where: { $0.studioAccess == nil }) {
-            await refreshStudioAccess()
+            await sourceSettled()
         } else {
             Task { await refreshStudioAccess() }
         }
@@ -829,12 +821,11 @@ final class LibraryModel {
         return reader.subscriptions.first { StudioReader.address(of: $0) == origin }.map(StudioReader.name(of:))
     }
 
-    /// A post this phone holds now: in the Studio's feed being read, else in the library. While a Studio is the source the
+    /// A post this phone holds now: from any of the Studio's feeds, else in the library. While a Studio is the source the
     /// library isn't kept up to date, so it isn't asked.
     private func heldPost(_ candidate: LinkedPosts.Candidate) -> (document: ItemDocument, blygTitle: String)? {
         if readsFromStudio {
-            return reader.feed?.rows.first { $0.document.id == candidate.id && $0.origin == candidate.origin && !$0.isFeed && $0.notPublic == nil }
-                .map { ($0.document, $0.blygTitle) }
+            return reader.post(candidate.id, of: candidate.origin).map { ($0.document, $0.blygTitle) }
         }
         guard let blyg = blyg(candidate.origin), let document = blyg.items[candidate.id]?.document else { return nil }
         return (document, blyg.title)
@@ -864,12 +855,13 @@ final class LibraryModel {
     /// The saved post a link points to, so links to posts on blygs you follow open in the app. Looked up in the
     /// library, not the timeline: a post too old for the main feed is still saved, and still opens here.
     func entry(forPage url: URL) -> TimelineEntry? {
+        guard let (origin, id) = LinkedPosts.itemPage(url) else { return nil }
         if readsFromStudio {
-            return reader.feed?.rows.first { row in
-                !row.isFeed && row.notPublic == nil && BlygURL.page(for: row.document, origin: row.origin).map { LinkedPosts.samePage($0, url) } == true
-            }
+            guard let held = reader.post(id, of: origin),
+                  BlygURL.page(for: held.document, origin: origin).map({ LinkedPosts.samePage($0, url) }) == true else { return nil }
+            return held
         }
-        guard let (origin, id) = LinkedPosts.itemPage(url), let blyg = blyg(origin), let item = blyg.items[id],
+        guard let blyg = blyg(origin), let item = blyg.items[id],
               item.isShowable, let document = item.document,
               BlygURL.page(for: document, origin: origin).map({ LinkedPosts.samePage($0, url) }) == true else { return nil }
         return TimelineEntry(blyg: blyg, document: document, sortDate: item.sortDate(of: document))
@@ -960,6 +952,8 @@ final class LibraryModel {
         /// The entries to try, in the blogroll's order: not this blyg itself, nor one followed already.
         var toFollow: [Blogroll.Entry] = []
         var alreadyFollowing = 0
+        /// The Studio it was compared with and will be followed through, nil for this device's own list.
+        var studio: StudioReader.Connection?
     }
 
     /// Something that couldn't be followed, named for the person to read, with a page to open instead.
@@ -1013,7 +1007,7 @@ final class LibraryModel {
     /// and add-only: nothing about the blogroll is remembered, and later changes to it aren't followed. A blyg
     /// unfollowed while this runs isn't followed again by it.
     func followBlogroll(_ plan: BlogrollPlan, of origin: URL, progress: (Int, Int) -> Void = { _, _ in }) async -> BlogrollResult {
-        if readsFromStudio { return await followBlogrollInStudio(plan, progress: progress) }
+        if readsFromStudio || plan.studio != nil { return await followBlogrollInStudio(plan, progress: progress) }
         var result = BlogrollResult(alreadyFollowing: plan.alreadyFollowing)
         blogrollsUnderWay += 1
         defer {

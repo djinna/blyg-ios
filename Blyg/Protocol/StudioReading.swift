@@ -219,10 +219,17 @@ nonisolated extension StudioClient {
                            etag: response.value(forHTTPHeaderField: "ETag"))
     }
 
+    /// Every hopper, following the cursor through each page as `listSubscriptions` does.
     func listHoppers() async throws -> [StudioHopper] {
-        struct Answer: Decodable { var items: [Lossy<StudioHopper>] }
-        let answer: Answer = try await send(Requests.listHoppers(api: api, token: token))
-        return answer.items.compactMap(\.value)
+        struct Answer: Decodable { var items: [Lossy<StudioHopper>]; var page: StudioSubscriptionPage.Page? }
+        var all: [StudioHopper] = []
+        var cursor: String?
+        repeat {
+            let answer: Answer = try await send(Requests.listHoppers(api: api, token: token, cursor: cursor))
+            all += answer.items.compactMap(\.value)
+            cursor = answer.page?.nextCursor
+        } while cursor != nil && all.count < 2000
+        return all
     }
 
     /// One post of a followed blyg, whole, as the copy Studio holds. `origin` is the blyg's address. Studio's answer has no
@@ -332,8 +339,10 @@ nonisolated extension Requests {
         api.appending(path: "imports").appending(path: subscription).appending(path: id)
     }
 
-    static func listHoppers(api: URL, token: String) -> URLRequest {
-        request("GET", api.appending(path: "hoppers"), token: token)
+    static func listHoppers(api: URL, token: String, cursor: String?) -> URLRequest {
+        var url = api.appending(path: "hoppers")
+        if let cursor { url.append(queryItems: [URLQueryItem(name: "cursor", value: cursor)]) }
+        return request("GET", url, token: token)
     }
 
     static func createSubscription(api: URL, token: String, url: String, confirm: Bool, backfill: Bool) -> URLRequest {

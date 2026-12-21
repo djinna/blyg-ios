@@ -14,12 +14,16 @@ extension LibraryModel {
 
     var readsFromStudio: Bool { studio != nil }
 
+    var studioConnection: StudioReader.Connection? { studio.map { connection(to: $0.origin) } }
+
+    private func connection(to origin: URL) -> StudioReader.Connection { .init(origin: origin, change: connectionChanges[origin] ?? 0) }
+
     /// The same with its token from the Keychain, for a request. Views ask `studio`: a Keychain read blocks.
     var studioSource: StudioReader.Source? { studio.flatMap { source(of: $0) } }
 
     private func source(of blyg: SavedBlyg) -> StudioReader.Source? {
         guard let access = blyg.studioAccess, let client = poster(for: blyg.origin)?.client else { return nil }
-        return StudioReader.Source(origin: blyg.origin, title: blyg.title, client: client, access: access)
+        return StudioReader.Source(connection: connection(to: blyg.origin), title: blyg.title, client: client, access: access)
     }
 
     /// For a follow or an unfollow: the Studio in use, once its token is known to allow one.
@@ -54,6 +58,16 @@ extension LibraryModel {
         sourceChange = Task { await reader.openIfNeeded() }
     }
 
+    /// A blyg connected before the app knew Studio's feeds has never said whether it can be read. Its answer decides the
+    /// source, so this returns once it has been asked.
+    func sourceSettled() async {
+        guard postingBlygs.contains(where: { $0.studioAccess == nil }) else { return }
+        let asking = settlingSource ?? Task { await refreshStudioAccess() }
+        settlingSource = asking
+        await asking.value
+        settlingSource = nil
+    }
+
     /// Asks each connected Studio again what its token can do, so a token changed in Studio shows its new boxes. A Studio
     /// that can't be asked keeps what it last said.
     func refreshStudioAccess() async {
@@ -63,6 +77,7 @@ extension LibraryModel {
             let client = StudioClient(api: api, token: token, transport: transport)
             guard let capabilities = try? await client.getCapabilities(), let access = StudioAccess(capabilities, token: token),
                   connectionChanges[blyg.origin] == connection else { continue }
+            tokenAccess[blyg.origin] = PostingAccess(capabilities)
             setStudioAccess(access, for: blyg.origin)
         }
         reconsiderSource()
@@ -79,7 +94,7 @@ extension LibraryModel {
     /// The whole of a post in Studio's feed, whose row carries only what the feed shows: its author, its first date, its
     /// own citation and, for the owner's own, its version. Nil for a row that isn't Studio's, and when Studio can't be asked.
     func fullDocument(for entry: TimelineEntry) async -> ItemDocument? {
-        guard let item = entry.studioItem, let source = studioSource else { return nil }
+        guard let item = entry.studioItem, let source = source(for: item) else { return nil }
         if item.subscription == ReplyQuote.ownSubscription {
             guard var document = try? await source.client.getPublishedItem(id: item.id, origin: source.origin) else { return nil }
             document.author = blyg(source.origin)?.manifest.author
@@ -90,35 +105,79 @@ extension LibraryModel {
 
     /// The versions of a followed post, with their notes. Studio asks the post's own blyg, so this can take longer than the post.
     func versionHistory(of entry: TimelineEntry) async -> [ItemDocument.ChangelogEntry] {
-        guard let item = entry.studioItem, item.subscription != ReplyQuote.ownSubscription, let source = studioSource else { return [] }
+        guard let item = entry.studioItem, item.subscription != ReplyQuote.ownSubscription, let source = source(for: item) else { return [] }
         return (try? await source.client.getImportedHistory(subscription: item.subscription, id: item.id)) ?? []
     }
 
+    /// The Studio a row came from, which needn't be the one being read by the time the row is opened.
+    private func source(for item: TimelineEntry.StudioItem) -> StudioReader.Source? { blyg(item.studio).flatMap { source(of: $0) } }
+
     // MARK: Following through the Studio
 
-    /// What Studio found at an address, before anything is followed: the person confirms it.
-    func studioFollowPreview(_ input: String) async throws -> SubscriptionPreview {
-        try await managedSource().client.previewSubscription(input)
+    /// What a Studio found at an address, shown before anything is followed. Confirming it follows that address on that Studio,
+    /// whatever has been typed or connected since.
+    struct StudioMatch {
+        var address: String
+        var found: SubscriptionPreview
+        var studio: StudioReader.Connection
     }
 
-    /// `backfill`: Studio fetches the blyg's earlier posts at once, rather than at its next look round.
+    static let studioChanged = FollowFailure.other("The Studio this phone reads from has changed. Look the address up again.")
+
+    func studioFollowPreview(_ address: String) async throws -> StudioMatch {
+        let source = try managedSource()
+        return StudioMatch(address: address, found: try await source.client.previewSubscription(address), studio: source.connection)
+    }
+
+    /// Follows what the person was shown and confirmed.
     @discardableResult
-    func studioFollow(_ address: String, backfill: Bool = true) async throws -> StudioSubscription {
-        let made = try await managedSource().client.createSubscription(address, backfill: backfill)
-        reader.noteFollowed(made, fetchingPosts: backfill)
+    func studioFollow(_ match: StudioMatch) async throws -> StudioSubscription {
+        let source = try managedSource()
+        guard source.connection == match.studio else { throw Self.studioChanged }
+        return try await follow(match.address, through: source)
+    }
+
+    /// Every follow through a Studio. `backfill`: Studio fetches the blyg's earlier posts at once, rather than at its next look round.
+    private func follow(_ address: String, through source: StudioReader.Source, backfill: Bool = true) async throws -> StudioSubscription {
+        guard reader.isCurrent(source) else { throw Self.studioChanged }
+        let made = try await source.client.createSubscription(address, backfill: backfill)
+        guard reader.isCurrent(source) else { return made }
+        // Asked for from the share sheet too: left waiting, that request would follow it again after an unfollow.
+        if let followed = StudioReader.address(of: made) { follows.removeRequest(followed) }
+        await reader.noteFollowed(made, fetchingPosts: backfill, by: source)
         return made
     }
 
     func studioUnfollow(_ id: String) async throws {
-        try await managedSource().client.deleteSubscription(id: id)
-        await reader.noteUnfollowed(id: id)
+        let source = try managedSource()
+        let address = reader.subscriptions.first { $0.id == id }.flatMap(StudioReader.address(of:))
+        // Before Studio is asked: neither a blogroll under way nor a share sheet request may follow it again meanwhile.
+        if let address {
+            follows.removeRequest(address)
+            if blogrollsUnderWay > 0 { unfollowedDuringBlogroll.insert(address) }
+        }
+        do {
+            try await source.client.deleteSubscription(id: id)
+        } catch {
+            if let address { unfollowedDuringBlogroll.remove(address) }
+            throw error
+        }
+        await reader.noteUnfollowed(id: id, by: source)
     }
 
-    /// A share sheet request, followed in the Studio. Nothing here asks again: the sheet already showed the blyg.
+    /// A share sheet request, followed in the Studio. Nothing here asks again: the sheet already showed the blyg, so only that
+    /// blyg is followed, not whatever its address leads to by now.
     func followInStudio(_ request: FollowRequest) async {
-        guard follows.requests().contains(where: { $0.id == request.id }) else { return }
+        func isWaiting() -> Bool { follows.requests().contains { $0.id == request.id } }
+        guard isWaiting() else { return }
         do {
-            try await studioFollow(request.address.absoluteString)
+            let source = try managedSource()
+            let address = request.address.absoluteString
+            let found = try await source.client.previewSubscription(address)
+            guard found.kind == "blyg", found.origin.flatMap({ BlygURL.candidateOrigin(from: $0) }) == request.address else { return countFailure(of: request) }
+            // Unfollowed or followed by hand while Studio looked: this request is gone.
+            guard isWaiting() else { return }
+            _ = try await follow(address, through: source)
             follows.remove(request)
         } catch FollowFailure.alreadyFollowed {
             follows.remove(request)
@@ -133,7 +192,8 @@ extension LibraryModel {
     // MARK: Blogrolls through the Studio
 
     func studioBlogrollPlan(of origin: URL) async throws -> BlogrollPlan {
-        guard studio?.studioAccess?.canManage == true else { throw FollowFailure.needsManage }
+        guard let studio, studio.studioAccess?.canManage == true else { throw FollowFailure.needsManage }
+        let connection = connection(to: studio.origin)
         let manifest: Manifest
         if let known = blyg(origin) {
             manifest = known.manifest
@@ -147,20 +207,32 @@ extension LibraryModel {
         do { fetched = try await fetcher.get(url) } catch { throw BlogrollFailure.unreadable(status: nil) }
         guard fetched.isOK else { throw BlogrollFailure.unreadable(status: fetched.status) }
         if !reader.listIsCurrent { try? await reader.readSubscriptions() }
-        return await plan(Self.readBlogroll(fetched.data), of: origin, followed: studioFollowed)
+        var plan = await plan(Self.readBlogroll(fetched.data), of: origin, followed: studioFollowed)
+        plan.studio = connection
+        return plan
     }
 
     /// The addresses the Studio follows, as it last said.
     var studioFollowed: Set<URL> { Set(reader.subscriptions.compactMap(StudioReader.address(of:))) }
 
-    /// One follow a second, with no backfill of old posts, so a long blogroll doesn't ask Studio to fetch whole archives.
+    /// One follow a second, with no backfill of old posts, so a long blogroll doesn't ask Studio to fetch whole archives. A
+    /// blyg unfollowed while this runs isn't followed again by it, and nothing more is followed once the Studio is no longer
+    /// the one the plan was made for.
     func followBlogrollInStudio(_ plan: BlogrollPlan, progress: (Int, Int) -> Void) async -> BlogrollResult {
         var result = BlogrollResult(alreadyFollowing: plan.alreadyFollowing)
+        blogrollsUnderWay += 1
+        defer {
+            blogrollsUnderWay -= 1
+            if blogrollsUnderWay == 0 { unfollowedDuringBlogroll = [] }
+        }
+        let source = (try? managedSource()).flatMap { $0.connection == plan.studio ? $0 : nil }
         for (index, entry) in plan.toFollow.enumerated() {
             progress(index, plan.toFollow.count)
-            if index > 0 { try? await Task.sleep(for: studioFollowPace) }
             do {
-                let made = try await studioFollow(entry.feed.absoluteString, backfill: false)
+                guard let source, reader.isCurrent(source) else { throw Self.studioChanged }
+                if index > 0 { try? await Task.sleep(for: studioFollowPace) }
+                if await isUnfollowed(entry, asking: source) { continue }
+                let made = try await follow(entry.feed.absoluteString, through: source, backfill: false)
                 if made.kind == "blyg" { result.added += 1 } else { result.addedFeeds += 1 }
             } catch FollowFailure.alreadyFollowed {
                 result.alreadyFollowing += 1
@@ -171,6 +243,15 @@ extension LibraryModel {
         }
         progress(plan.toFollow.count, plan.toFollow.count)
         return result
+    }
+
+    /// Whether the person unfollowed what this entry leads to since the blogroll began. An address can lead to a blyg it doesn't
+    /// name, so once something has been unfollowed Studio is asked where each one goes before it is followed.
+    private func isUnfollowed(_ entry: Blogroll.Entry, asking source: StudioReader.Source) async -> Bool {
+        guard !unfollowedDuringBlogroll.isEmpty else { return false }
+        guard entry.likelyOrigins.isDisjoint(with: unfollowedDuringBlogroll) else { return true }
+        guard let found = try? await source.client.previewSubscription(entry.feed.absoluteString), let address = StudioReader.address(of: found) else { return false }
+        return unfollowedDuringBlogroll.contains(address)
     }
 
     // MARK: Follow lists
@@ -219,19 +300,18 @@ extension LibraryModel {
         return origin
     }
 
-    /// Those the Studio doesn't follow, for the person to move or save. None until the Studio has said what it follows:
-    /// a saved or missing list would name blygs that are there already.
+    /// The device's own list as the person is asked about it. Empty until the Studio has said what it follows: a saved or
+    /// missing list would name blygs that are there already.
+    var followsToSettle: [SavedBlyg] { reader.listIsCurrent ? deviceFollows : [] }
+
+    /// Those of them the Studio doesn't follow.
     var migrationCandidates: [SavedBlyg] {
-        guard reader.listIsCurrent else { return [] }
         let followed = studioFollowed
-        return deviceFollows.filter { !followed.contains($0.origin) && !followed.contains(FeedURL.normalized($0.origin)) }
+        return followsToSettle.filter { !Self.isFollowed($0, in: followed) }
     }
 
-    /// With everything the device follows on the Studio's list too, there's nothing to ask about: the device's own list has
-    /// moved. Left here, a blyg unfollowed in Studio later would be offered as one to add again.
-    func dropFollowsStudioHolds() {
-        guard reader.listIsCurrent, !keepingFollows, migrationCandidates.isEmpty else { return }
-        removeFromDevice(deviceFollows)
+    private static func isFollowed(_ blyg: SavedBlyg, in followed: Set<URL>) -> Bool {
+        followed.contains(blyg.origin) || followed.contains(FeedURL.normalized(blyg.origin))
     }
 
     struct MigrationResult: Equatable {
@@ -241,47 +321,58 @@ extension LibraryModel {
         var kept: [NotFollowed] = []
     }
 
-    /// Adds each of the device's follows to the Studio, and takes off the device's list only those the Studio holds
-    /// now. One that failed stays on the device's list, named, so nothing is lost without the person seeing it.
-    func moveFollowsToStudio(progress: (Int, Int) -> Void = { _, _ in }) async -> MigrationResult {
+    /// Adds the follows the person was shown to the Studio, and takes off the device's list only those the Studio has just
+    /// said it holds: in the list it gives now, or as its answer to adding one. The rest stay on the device's list, named, so
+    /// nothing is lost without the person seeing it.
+    func moveFollowsToStudio(adding shown: [SavedBlyg], progress: (Int, Int) -> Void = { _, _ in }) async -> MigrationResult {
         var result = MigrationResult()
-        try? await reader.readSubscriptions()
         func leave(_ blyg: SavedBlyg) {
             result.kept.append(NotFollowed(name: blyg.title, link: blyg.isFeed ? FeedURL.site(of: blyg.origin) : blyg.origin))
         }
-        // Without the Studio's list nothing is known to be safe there, so nothing is taken off this one.
-        guard reader.listIsCurrent else { deviceFollows.forEach(leave); return result }
-        let candidates = migrationCandidates
-        var failed: Set<URL> = []
-        for (index, blyg) in candidates.enumerated() {
-            progress(index, candidates.count)
+        guard let source = studioSource, (try? await reader.readSubscriptions(source)) != nil, reader.isCurrent(source) else {
+            deviceFollows.forEach(leave)
+            return result
+        }
+        let followed = studioFollowed, asked = Set(shown.map(\.origin))
+        var there = Set(deviceFollows.filter { Self.isFollowed($0, in: followed) }.map(\.origin))
+        let rest = deviceFollows.filter { !there.contains($0.origin) }
+        let adding = rest.filter { asked.contains($0.origin) }
+        rest.filter { !asked.contains($0.origin) }.forEach(leave)
+        for (index, blyg) in adding.enumerated() {
+            progress(index, adding.count)
             if index > 0 { try? await Task.sleep(for: studioFollowPace) }
+            guard self.blyg(blyg.origin) != nil else { continue } // unfollowed on this phone meanwhile
             do {
-                try await studioFollow(blyg.origin.absoluteString, backfill: false)
+                _ = try await follow(blyg.origin.absoluteString, through: source, backfill: false)
                 result.moved += 1
+                there.insert(blyg.origin)
             } catch FollowFailure.alreadyFollowed {
                 result.alreadyThere += 1
+                there.insert(blyg.origin)
             } catch {
-                failed.insert(blyg.origin)
                 leave(blyg)
             }
         }
-        progress(candidates.count, candidates.count)
-        removeFromDevice(deviceFollows.filter { !failed.contains($0.origin) })
+        progress(adding.count, adding.count)
+        if reader.isCurrent(source) { removeFromDevice(there) }
         return result
     }
 
-    /// After the device's list is saved as a file: it is no longer needed here.
-    func finishSavingFollows() { removeFromDevice(deviceFollows) }
+    /// After these were saved in a file: they are no longer needed on the device's own list.
+    func finishSavingFollows(_ saved: [SavedBlyg]) { removeFromDevice(Set(saved.map(\.origin))) }
+
+    /// Takes these off the device's own list, never a blyg connected since: removing that would remove its token.
+    private func removeFromDevice(_ origins: Set<URL>) {
+        for blyg in deviceFollows where origins.contains(blyg.origin) { remove(blyg.origin) }
+    }
 
     // MARK: Disconnecting
 
     /// Disconnects a Studio once this device follows the same blygs by itself, so reading goes on. Returns what it couldn't
     /// follow. Throws, still connected and having followed nothing, when the Studio's list can't be read and none is saved.
     func disconnectKeepingFollows(_ origin: URL, progress: (Int, Int) -> Void = { _, _ in }) async throws -> [NotFollowed] {
+        let connection = connection(to: origin)
         let list = try await studioList(of: origin).subscriptions
-        keepingFollows = true
-        defer { keepingFollows = false }
         var missed: [NotFollowed] = []
         for (index, subscription) in list.enumerated() {
             progress(index, list.count)
@@ -293,7 +384,7 @@ extension LibraryModel {
             }
         }
         progress(list.count, list.count)
-        disconnect(origin)
+        if connection == self.connection(to: origin) { disconnect(origin) }
         return missed
     }
 }

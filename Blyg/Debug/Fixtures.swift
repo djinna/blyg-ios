@@ -416,7 +416,7 @@ nonisolated enum Fixtures {
             guard authorization == "Bearer \(fixtureToken)" || authorization?.hasPrefix("Bearer fixture.") == true else {
                 return Response(status: 401, contentType: "application/json", body: #"{"code":"unauthorized","message":"unauthorized"}"#)
             }
-            if let origin = LaunchFlags.value(after: LaunchFlags.readOnlyToken), url.absoluteString.hasPrefix(origin + "api/") {
+            if authorization == "Bearer \(fixtureToken)", let origin = LaunchFlags.value(after: LaunchFlags.readOnlyToken), url.absoluteString.hasPrefix(origin + "api/") {
                 if method != "GET" {
                     return Response(status: 403, contentType: "application/json", body: #"{"code":"forbidden","message":"forbidden"}"#)
                 }
@@ -468,6 +468,8 @@ nonisolated final class FixtureURLProtocol: URLProtocol, @unchecked Sendable {
         } else if let body = request.httpBody {
             sent = body
         }
+        // An address Studio takes a while to look up, so a UI test can change the field meanwhile.
+        if String(decoding: sent, as: UTF8.self).contains("slow.example") { Thread.sleep(forTimeInterval: 4) }
         let fixture = Fixtures.response(for: url, method: request.httpMethod ?? "GET",
                                         authorization: request.value(forHTTPHeaderField: "Authorization"),
                                         body: String(decoding: sent, as: UTF8.self))
