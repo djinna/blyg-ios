@@ -475,11 +475,15 @@ struct StudioFeedsTests {
     @Test func aFollowFinishingAsAnotherStudioIsPickedStartsNoLaterReadThere() async throws {
         let (model, transport, _) = try await twoStudios()
         transport.set(Self.followKey, (200, StudioAnswers.previewFollow))
+        transport.set("GET \(Self.api)/reading?sub=\(Self.radio)&limit=50", (200, StudioAnswers.page([StudioAnswers.radio1])))
+        let page = try #require(model.reader.separateFeed(.subscription(id: Self.radio)))
+        await page.open()
         model.reader.looksAgainAfter = [.milliseconds(1)]
         let found = try await model.studioFollowPreview("smallradio.example")
         transport.set(Self.followKey, (201, StudioAnswers.followed))
-        // The list update tells the app the list changed, then waits for the open feeds' rows: the person picks the other
-        // Studio there, after the follow's own check that its session is current.
+        // The list update tells the app the list changed, then waits for the rows of the blyg page still open: the person
+        // picks the other Studio there, after the follow's own check that its session is current, and that Studio opens
+        // during the wait.
         let listChanged = model.reader.onListChanged
         var picked = false
         model.reader.onListChanged = { [weak model] in
@@ -493,6 +497,7 @@ struct StudioFeedsTests {
         await model.reader.lookedAgain()
         #expect(picked)
         #expect(transport.keys.filter { $0 == otherFeed }.count == before + 1, "the other Studio's feed is read only as it opens")
+        withExtendedLifetime(page) {}
     }
 
     /// Studio answers the request to look for new posts before it has looked, so the feed is read again a little later.
