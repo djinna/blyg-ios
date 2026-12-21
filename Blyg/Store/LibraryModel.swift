@@ -153,6 +153,9 @@ final class LibraryModel {
     @discardableResult
     func add(_ input: String) async throws -> URL { try await add(input, in: nil) }
 
+    /// The same, unless `wanted` has stopped being so by the time the address is looked up.
+    func add(_ input: String, if wanted: () -> Bool) async throws -> URL { try await add(input, in: nil, if: wanted) }
+
     /// blygger.com's directory of blygs (`Directory`): fetched when a search first needs it, never at launch, and
     /// kept in memory for `Directory.freshFor`. A failure isn't kept, so the next search asks again.
     func directory() async throws -> [Directory.Listing] {
@@ -205,7 +208,8 @@ final class LibraryModel {
 
     /// `asker`: who asked for this follow.
     @discardableResult
-    private func add(_ input: String, in batch: Batch?, by asker: Asker = .person, for request: FollowRequest? = nil) async throws -> URL {
+    private func add(_ input: String, in batch: Batch?, by asker: Asker = .person, for request: FollowRequest? = nil,
+                     if wanted: () -> Bool = { true }) async throws -> URL {
         // A share sheet request's lookups are shared (`lookUp`); the person's own are never (`lookUpAlone`).
         // A first try at a request is the person's tap, which is looked up anew.
         let resolved: Resolver.Resolved = if request != nil, let address = URL(string: input) {
@@ -213,6 +217,7 @@ final class LibraryModel {
         } else {
             try await lookUpAlone(input)
         }
+        guard wanted() else { throw CancellationError() }
         if let request {
             // Follow approved the blyg the sheet showed, not whatever its address leads to by now. A plain feed
             // already saved at that address stays as it is, so the blyg can't be added beside it.
@@ -296,7 +301,13 @@ final class LibraryModel {
     }
 
     private func follow(_ request: FollowRequest) async {
-        if readsFromStudio { return await followInStudio(request) }
+        let connection = studioConnection
+        if readsFromStudio { await followInStudio(request) } else { await followHere(request) }
+        // Its answer belongs to a source no longer in use and settled nothing, so it can be asked again this launch.
+        if studioConnection != connection { triedRequests.remove(request.id) }
+    }
+
+    private func followHere(_ request: FollowRequest) async {
         let address = request.address
         // Gone if it was unfollowed, or added by hand, while the ones before it were followed.
         guard follows.requests().contains(where: { $0.id == request.id }) else { return }
@@ -304,9 +315,10 @@ final class LibraryModel {
         // A retry is one of the app's own lookups, and an address gets one of those per launch.
         if request.tries > 0, unreachableThisLaunch[address] != nil { return countFailure(of: request) }
         do {
-            try await add(address.absoluteString, in: nil, for: request)
+            try await add(address.absoluteString, in: nil, for: request, if: { !self.readsFromStudio })
             save() // also when nothing changed: the write is what clears the request
         } catch {
+            guard !readsFromStudio else { return }
             if case Resolver.Failure.notFound = error { unreachableThisLaunch[address] = 1 }
             countFailure(of: request)
         }

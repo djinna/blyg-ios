@@ -148,6 +148,9 @@ extension LibraryModel {
     private func follow(_ address: String, through source: StudioReader.Source, backfill: Bool = true) async throws -> StudioSubscription {
         guard reader.isCurrent(source) else { throw Self.studioChanged }
         let made = try await source.client.createSubscription(address, backfill: backfill)
+        #if DEBUG
+        LaunchFlags.keepReceipt(made.id)
+        #endif
         guard reader.isCurrent(source) else { return made }
         // Asked for from the share sheet too: left waiting, that request would follow it again after an unfollow.
         if let followed = StudioReader.address(of: made) { follows.removeRequest(followed) }
@@ -177,24 +180,27 @@ extension LibraryModel {
     /// A share sheet request, followed in the Studio. Nothing here asks again: the sheet already showed the blyg, so only that
     /// blyg is followed, not whatever its address leads to by now.
     func followInStudio(_ request: FollowRequest) async {
-        func isWaiting() -> Bool { follows.requests().contains { $0.id == request.id } }
-        guard isWaiting() else { return }
+        let connection = studioConnection
+        /// Whether an answer still settles this request: it doesn't once the connection asked over has ended, nor when the blyg
+        /// was unfollowed or followed by hand while Studio looked.
+        func counts() -> Bool { studioConnection == connection && follows.requests().contains { $0.id == request.id } }
+        guard counts() else { return }
         do {
             let source = try managedSource()
             let address = request.address.absoluteString
             let found = try await source.client.previewSubscription(address)
+            guard counts() else { return }
             guard found.kind == "blyg", found.origin.flatMap({ BlygURL.candidateOrigin(from: $0) }) == request.address else { return countFailure(of: request) }
-            // Unfollowed or followed by hand while Studio looked: this request is gone.
-            guard isWaiting() else { return }
             _ = try await follow(address, through: source)
-            follows.remove(request)
-        } catch FollowFailure.alreadyFollowed {
-            follows.remove(request)
-        } catch FollowFailure.needsManage {
-            // Kept, and said in the feed: connecting a token that can follow brings it through (`connect`).
-            waitingForManage.append(request.title)
+            if counts() { follows.remove(request) }
         } catch {
-            countFailure(of: request)
+            guard counts() else { return }
+            switch error {
+            case FollowFailure.alreadyFollowed: follows.remove(request)
+            // Kept, and said in the feed: connecting a token that can follow brings it through (`connect`).
+            case FollowFailure.needsManage: waitingForManage.append(request.title)
+            default: countFailure(of: request)
+            }
         }
     }
 
@@ -265,7 +271,10 @@ extension LibraryModel {
 
     // MARK: Follow lists
 
-    /// What a Studio follows, and when it said so if it couldn't be asked just now.
+    static let connectionChanged = FollowFailure.other("The connection to your Studio changed meanwhile, so this stopped. Try again.")
+
+    /// What a Studio follows, and when it said so if it couldn't be asked just now. The connection can end while it's asked: the
+    /// caller checks before using the answer.
     private func studioList(of origin: URL) async throws -> (subscriptions: [StudioSubscription], savedOn: Date?) {
         do {
             guard let blyg = blyg(origin), let source = source(of: blyg) else { throw StudioReader.noToken }
@@ -281,7 +290,9 @@ extension LibraryModel {
     /// Studio couldn't be asked and the list is the one last read from it; with none saved, this throws.
     func followsAsOPML() async throws -> (data: Data, savedOn: Date?) {
         guard let studio else { return (Self.opml(of: library.blygs), nil) }
+        let connection = studioConnection
         let list = try await studioList(of: studio.origin)
+        guard studioConnection == connection else { throw Self.connectionChanged }
         let entries = list.subscriptions.compactMap { subscription in
             StudioReader.address(of: subscription).map {
                 OPML.Entry(title: subscription.title ?? "", address: $0, isFeed: subscription.kind != "blyg")
@@ -337,22 +348,26 @@ extension LibraryModel {
     // MARK: Disconnecting
 
     /// Disconnects a Studio once this device follows the same blygs by itself, so reading goes on. Returns what it couldn't
-    /// follow. Throws, still connected and having followed nothing, when the Studio's list can't be read and none is saved.
+    /// follow. Throws, still connected and having followed nothing, when the Studio's list can't be read and none is saved. Throws
+    /// too, following nothing more, once its token is replaced or it's disconnected some other way.
     func disconnectKeepingFollows(_ origin: URL, progress: (Int, Int) -> Void = { _, _ in }) async throws -> [NotFollowed] {
-        let connection = connectionChanges[origin]
+        let change = connectionChanges[origin]
+        func isSame() -> Bool { connectionChanges[origin] == change }
         let list = try await studioList(of: origin).subscriptions
         var missed: [NotFollowed] = []
         for (index, subscription) in list.enumerated() {
+            guard isSame() else { throw Self.connectionChanged }
             progress(index, list.count)
             guard let address = StudioReader.address(of: subscription), blyg(address) == nil else { continue }
             // One list of a blyg's posts: followed here, its address would bring the whole blyg.
-            let followed = subscription.isHopper ? nil : try? await add(address.absoluteString)
+            let followed = subscription.isHopper ? nil : try? await add(address.absoluteString, if: isSame)
             if followed == nil {
                 missed.append(NotFollowed(name: StudioReader.name(of: subscription), link: subscription.kind == "blyg" ? address : FeedURL.site(of: address)))
             }
         }
+        guard isSame() else { throw Self.connectionChanged }
         progress(list.count, list.count)
-        if connection == connectionChanges[origin] { disconnect(origin) }
+        disconnect(origin)
         return missed
     }
 }

@@ -27,6 +27,14 @@ nonisolated enum LaunchFlags {
     /// `-namedRows` (DEBUG): a row of a Studio's feed is identified as `<identifier> <subscription>/<post id>`, for a live test
     /// that compares the posts on screen with the Studio's own answer.
     static let namedRows = "-namedRows"
+    /// `-followReceipts <file>` (DEBUG): the id in each answer that says a Studio made a follow this app asked for goes in this
+    /// file, so that a live test deletes no other.
+    static let followReceipts = "-followReceipts"
+    static func keepReceipt(_ id: String?) {
+        guard let id, let path = value(after: followReceipts), let file = FileHandle(forWritingAtPath: path) else { return }
+        file.seekToEndOfFile()
+        file.write(Data("\(id)\n".utf8))
+    }
     /// Open the seeded blyg's own page at launch.
     static let openBlyg = "-openBlyg"
     /// Open Settings at launch, from the feed's gear.

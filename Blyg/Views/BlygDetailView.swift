@@ -181,6 +181,8 @@ struct BlygDetailView: View {
                 if !missed.isEmpty {
                     keptNote = AttributedString("This phone couldn't follow: ") + FollowedLine.links(missed) + AttributedString(". Your Studio still does.")
                 }
+            } catch FollowFailure.other(let message) {
+                keptNote = AttributedString(message)
             } catch {
                 keptNote = AttributedString("Nothing changed: your Studio's list couldn't be read. \(StudioReader.describe(error))")
             }

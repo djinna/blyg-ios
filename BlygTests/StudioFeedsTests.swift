@@ -127,6 +127,25 @@ struct StudioFeedsTests {
         await model.sourceChange?.value
     }
 
+    static let other = "https://elsewhere.example/blyg/api"
+
+    /// The sample blyg's Studio, being read, and a second one connected beside it, which follows Field Book.
+    func twoStudios() async throws -> (LibraryModel, FakeTransport, MemoryFollowStore) {
+        let follows = MemoryFollowStore()
+        let transport = FakeTransport(Self.answers(manage: true, [
+            "GET \(Self.other)/capabilities": (200, StudioAnswers.capabilities(manage: true).replacingOccurrences(of: Self.api, with: Self.other)),
+            "GET \(Self.other)/reading?limit=50": (200, StudioAnswers.page([StudioAnswers.herons])),
+            "GET \(Self.other)/subscriptions": (200, StudioAnswers.list([StudioAnswers.fieldBookFollowed])),
+        ]))
+        let model = model(transport, follows: follows)
+        try await model.add("sample.example")
+        try await connect(model)
+        _ = try await model.addToConnect("elsewhere.example/blyg/")
+        try await model.connect(Fixtures.elsewhereOrigin, token: "other")
+        await model.sourceChange?.value
+        return (model, transport, follows)
+    }
+
     func titles(_ model: LibraryModel) -> [String] { model.reader.feed?.rows.map(\.blygTitle) ?? [] }
 
     // MARK: What a token can do
@@ -418,14 +437,21 @@ struct StudioFeedsTests {
         #expect(await cache.kept(for: Fixtures.origin).subscriptions.isEmpty)
     }
 
-    /// A hopper can hold the owner's drafts beside what they read (docs/privacy.md: they are shown, never saved).
-    @Test func aDraftInAHopperIsMarkedAndNeverSaved() async throws {
+    /// A feed can hold the owner's drafts and private posts beside what they read (docs/privacy.md: they are shown, never saved).
+    /// Nor is one saved whose mark, or whole entry, this app can't read: it may be either.
+    @Test func onlyWhatIsKnownToBePublicIsSaved() async throws {
+        func own(_ id: String, _ fields: String) -> String {
+            StudioAnswers.ownDraft.replacingOccurrences(of: "16fbvzsxbc5hc4mzj5pynf54qb", with: id).replacingOccurrences(of: #""draft":true"#, with: fields)
+        }
+        let unknown = own("unknown", #""private":true"#).replacingOccurrences(of: #""own":{"id":"unknown""#, with: #""own":{"id":7"#)
         let cache = ReadingCache()
         let (model, _) = try await studio(manage: true, answers: [
-            "GET \(Self.api)/reading?hopper=h1&limit=50": (200, StudioAnswers.page([StudioAnswers.herons, StudioAnswers.ownDraft, StudioAnswers.own])),
+            "GET \(Self.api)/reading?hopper=h1&limit=50": (200, StudioAnswers.page([
+                StudioAnswers.herons, StudioAnswers.ownDraft, own("private", #""private":true"#), own("odd", #""private":"yes""#),
+                own("oddDraft", #""draft":{}"#), unknown, StudioAnswers.own])),
         ], cache: cache)
         await model.reader.show(.hopper(id: "h1"))
-        #expect(model.reader.feed?.rows.map(\.notPublic) == [nil, .draft, nil])
+        #expect(model.reader.feed?.rows.map(\.notPublic) == [nil, .draft, .private, .private, .draft, nil])
         #expect(await cache.kept(for: Fixtures.origin).lenses["hopper:h1"]?.entries.map(\.key)
             == ["imported:[\"4s763kqyqxd6mtk489sdgt2rrc\",\"0000000000000000000000000h\"]", "own:35rjch4byy4m4nnb9jsfee77gc"])
     }
@@ -500,15 +526,7 @@ struct StudioFeedsTests {
     }
 
     @Test func withTwoStudiosConnectedThePickedOneIsReadAndBothCanBePostedTo() async throws {
-        let other = "https://elsewhere.example/blyg/api"
-        let (model, _) = try await studio(manage: true, answers: [
-            "GET \(other)/capabilities": (200, StudioAnswers.capabilities(manage: true).replacingOccurrences(of: "https://sample.example/api", with: other)),
-            "GET \(other)/reading?limit=50": (200, StudioAnswers.page([StudioAnswers.herons])),
-            "GET \(other)/subscriptions": (200, StudioAnswers.list([StudioAnswers.fieldBookFollowed])),
-        ])
-        _ = try await model.addToConnect("elsewhere.example/blyg/")
-        try await model.connect(Fixtures.elsewhereOrigin, token: "other")
-        await model.sourceChange?.value
+        let (model, _, _) = try await twoStudios()
         #expect(titles(model) == ["Oak Notes", "Small Radio", "Small Radio"]) // the first stays the source until another is picked
         model.setReadingFrom(Fixtures.elsewhereOrigin)
         await model.sourceChange?.value
@@ -587,7 +605,9 @@ struct StudioFeedsTests {
         let (model, transport) = try await studio(manage: true, answers: [key: (200, StudioAnswers.page([StudioAnswers.radio1]))], cache: cache)
         func asked() -> [URLRequest] { transport.sent.filter { "GET \($0.url!.absoluteString)" == key } }
         let old = transport.delay(key)
-        let window = UIWindow(windowScene: try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first))
+        func scene() -> UIWindowScene? { UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first }
+        await until { scene() != nil } // the tests can start before iOS has given the app one
+        let window = UIWindow(windowScene: try #require(scene()))
         window.rootViewController = UIHostingController(rootView: StudioSubscriptionView(id: Self.radio).environment(model))
         window.isHidden = false
         defer { window.isHidden = true }
@@ -828,6 +848,56 @@ struct StudioFeedsTests {
         #expect(follows.requests().map(\.tries) == [1]) // tried again at the next launch, as without a Studio
     }
 
+    /// The third review of 2026-12-21: on its last try, a request is asked of the Studio, and before the answer comes its token is
+    /// replaced or another Studio is picked. That answer neither clears the request nor uses up the try, and it's asked again.
+    @Test(arguments: [(0, (200, StudioAnswers.previewFieldBook)), (0, (-1, "")), (1, (201, StudioAnswers.fieldBookFollowed)),
+                      (1, (409, StudioAnswers.conflict)), (1, (422, StudioAnswers.unreachable))], [true, false])
+    func aShareSheetRequestOutlivesTheConnectionItWasAskedOver(late: (answered: Int, with: (Int, String)), byANewToken: Bool) async throws {
+        let (model, transport, follows) = try await twoStudios()
+        let request = FollowRequest(address: StudioAnswers.fieldBookOrigin, title: "Field Book", asked: .now, tries: LibraryModel.maxFollowTries - 1)
+        try follows.save(request)
+        transport.queue(Self.followKey, Array(repeating: (200, StudioAnswers.previewFieldBook), count: late.answered) + [late.with])
+        let preview = transport.delay(Self.followKey)
+        let asking = Task { await model.followRequested() }
+        await until { preview.wasReached }
+        let create = transport.delay(Self.followKey)
+        if late.answered == 1 {
+            preview.release()
+            await until { create.wasReached }
+        }
+        if byANewToken { try await connect(model, token: "newer") } else { model.setReadingFrom(Fixtures.elsewhereOrigin) }
+        [preview, create].forEach { $0.release() }
+        await asking.value
+        #expect(follows.requests() == [request])
+
+        let key = byANewToken ? Self.followKey : "POST \(Self.other)/subscriptions"
+        transport.queue(key, [(200, StudioAnswers.previewFieldBook), (201, StudioAnswers.fieldBookFollowed)])
+        await model.followRequested()
+        #expect(follows.requests().isEmpty)
+        #expect(transport.keys.last { $0.hasPrefix("POST") } == key)
+    }
+
+    /// The same, asked of the phone itself just before a Studio is connected: the Studio is where it's followed.
+    @Test func aShareSheetRequestLookedUpAsAStudioIsConnectedIsFollowedThere() async throws {
+        let follows = MemoryFollowStore(), fetcher = FakeFetcher.sample()
+        let transport = FakeTransport(Self.answers(manage: true, [Self.followKey: (201, StudioAnswers.elsewhereFollowed)]))
+        let model = model(transport, fetcher: fetcher, follows: follows)
+        try await model.add("sample.example")
+        let request = FollowRequest(address: Fixtures.elsewhereOrigin, title: "Elsewhere Journal", asked: .now, tries: LibraryModel.maxFollowTries - 1)
+        try follows.save(request)
+        let lookup = fetcher.delayNext("https://elsewhere.example/blyg/blyg.json")
+        let asking = Task { await model.followRequested() }
+        await until { lookup.wasReached }
+        try await connect(model)
+        lookup.release()
+        await asking.value
+        #expect(model.library.blygs.map(\.origin) == [Fixtures.origin] && follows.requests() == [request])
+
+        transport.queue(Self.followKey, [(200, StudioAnswers.previewFieldBook.replacingOccurrences(of: "fieldbook", with: "elsewhere"))])
+        await model.followRequested()
+        #expect(confirmed(transport) == ["https://elsewhere.example/blyg/"] && follows.requests().isEmpty)
+    }
+
     /// A request still waiting when its blyg is unfollowed would follow it again at the next launch.
     @Test func unfollowingInStudioClearsAShareSheetRequestForTheSameBlyg() async throws {
         let follows = MemoryFollowStore()
@@ -1034,6 +1104,21 @@ struct StudioFeedsTests {
         #expect(Blogroll.entries(in: own.data).map(\.title) == ["Sample Notes"])
     }
 
+    /// The third review of 2026-12-21: another Studio is picked while the first one's list is being asked for. Neither that list
+    /// nor the saved copy of it is handed over as the list in use.
+    @Test(arguments: [(200, StudioAnswers.subscriptions), (-1, "")])
+    func aListAskedForBeforeASwitchIsNotExported(status: Int, body: String) async throws {
+        let (model, transport, _) = try await twoStudios()
+        transport.set(Self.subscriptionsKey, (status, body))
+        let list = transport.delay(Self.subscriptionsKey)
+        let exporting = Task { try await model.followsAsOPML() }
+        await until { list.wasReached }
+        model.setReadingFrom(Fixtures.elsewhereOrigin)
+        list.release()
+        await #expect(throws: LibraryModel.connectionChanged) { _ = try await exporting.value }
+        #expect(Blogroll.entries(in: try await model.followsAsOPML().data).map(\.title) == ["Field Book"])
+    }
+
     @Test func exportSaysSoWhenThereIsNoListToSave() async throws {
         let (model, _) = try await studio(manage: true, answers: [Self.subscriptionsKey: (503, #"{"code":"unavailable","message":"Try again later"}"#)])
         await #expect(throws: StudioError.self) { _ = try await model.followsAsOPML() }
@@ -1055,6 +1140,22 @@ struct StudioFeedsTests {
         #expect(missed.map(\.name) == ["Gone", "Picks — Field Book"])
         #expect(model.library.blygs.map(\.origin) == [Fixtures.origin, Fixtures.elsewhereOrigin])
         #expect(!model.readsFromStudio && !model.isConnected(Fixtures.origin))
+    }
+
+    /// The third review of 2026-12-21: the token is replaced while the list is asked for, or while a blyg on it is looked up. What
+    /// arrives after that is followed by nobody, and the Studio stays connected with its new token.
+    @Test(arguments: [true, false])
+    func keepingTheSameBlygsStopsWhenTheTokenIsReplaced(whileReadingTheList: Bool) async throws {
+        let fetcher = FakeFetcher.sample()
+        let (model, transport) = try await studio(manage: true, answers: [Self.subscriptionsKey: (200, StudioAnswers.list([StudioAnswers.elsewhereFollowed]))], fetcher: fetcher)
+        let wait = whileReadingTheList ? transport.delay(Self.subscriptionsKey) : fetcher.delayNext("https://elsewhere.example/blyg/blyg.json")
+        let keeping = Task { try await model.disconnectKeepingFollows(Fixtures.origin) }
+        await until { wait.wasReached }
+        try await model.connect(Fixtures.origin, token: "newer")
+        wait.release()
+        await #expect(throws: LibraryModel.connectionChanged) { _ = try await keeping.value }
+        #expect(model.library.blygs.map(\.origin) == [Fixtures.origin])
+        #expect(model.isConnected(Fixtures.origin))
     }
 
     @Test func aStudioWhoseListCantBeReadStaysConnected() async throws {

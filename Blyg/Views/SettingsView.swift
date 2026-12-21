@@ -151,6 +151,8 @@ struct SettingsView: View {
                 }
                 exportFile = OPMLFile(data: data)
                 exporting = true
+            } catch FollowFailure.other(let message) {
+                exportNote = message
             } catch {
                 exportNote = "Couldn't read your Studio's list, so there's nothing to save. \(StudioReader.describe(error))"
             }

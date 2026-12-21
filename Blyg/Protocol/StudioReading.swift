@@ -116,8 +116,9 @@ nonisolated struct ReadingEntry: Codable, Sendable, Equatable {
 
     var isPrivate: Bool { own?.private == true }
 
-    /// Whether the app may keep it for reading offline: only what anyone could read at its address.
-    var isPublic: Bool { !isPrivate && own?.draft != true }
+    /// Whether the app may keep it for reading offline: only what anyone could read at its address, which can't be said of one
+    /// of the owner's own that couldn't be read.
+    var isPublic: Bool { own.map { !$0.private && !$0.draft } ?? (source == "imported") }
 
     init(key: String, source: String, kind: String = "fragment", withdrawn: Bool = false, l0: Bool = false,
          contentHtml: String, displayAt: String, imported: Imported? = nil, own: Own? = nil,
@@ -162,8 +163,9 @@ nonisolated extension ReadingEntry.Own {
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         id = try c.decode(String.self, forKey: .id)
-        `private` = (try? c.decode(Bool.self, forKey: .private)) ?? false
-        draft = (try? c.decode(Bool.self, forKey: .draft)) ?? false
+        // Studio sends these two only when they're true, so one that's there and can't be read counts as true.
+        `private` = (try? c.decodeIfPresent(Bool.self, forKey: .private) ?? false) ?? true
+        draft = (try? c.decodeIfPresent(Bool.self, forKey: .draft) ?? false) ?? true
     }
 }
 

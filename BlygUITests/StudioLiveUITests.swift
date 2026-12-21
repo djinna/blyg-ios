@@ -12,8 +12,7 @@ final class StudioLiveUITests: XCTestCase {
     /// The local Studio has a post in each of its feeds, and a hopper. The sandbox may have empty ones, which this run then
     /// can't compare by their posts.
     private var isRehearsal: Bool { studio.host() == "studio.localtest.me" }
-    /// NASA's public feed at an address no one else would follow. A Studio keeps feeds apart by their whole address, so a
-    /// follow found at this one is this test's own, and only that is ever deleted.
+    /// NASA's public feed at an address no one else would follow: a Studio keeps feeds apart by their whole address.
     private let feed = "https://www.nasa.gov/feed/?blyglet=\(UUID().uuidString.prefix(8).lowercased())"
 
     override func setUpWithError() throws {
@@ -105,6 +104,17 @@ final class StudioLiveUITests: XCTestCase {
 
     /// What the Studio followed before the test did anything.
     private var before: Set<String>?
+    /// The follows the Studio answered this test's own calls that it made.
+    private var madeHere: Set<String> = []
+    /// Where the app writes the same for its own (`-followReceipts`).
+    private let receipts = FileManager.default.temporaryDirectory.appending(path: "follows-\(UUID().uuidString)")
+
+    private func madeByTheApp() -> [String] {
+        ((try? String(contentsOf: receipts, encoding: .utf8)) ?? "").split(separator: "\n").map(String.init)
+    }
+
+    /// Whether this test made the follow, by the Studio's answer to it. No other is ever deleted, whatever its address.
+    private func isOurs(_ id: String) -> Bool { before?.contains(id) == false && (madeHere.contains(id) || madeByTheApp().contains(id)) }
 
     /// Checks whose token it is and what it may do, and that Your blygs can only show NASA for the test's own follow.
     private func begin() async throws {
@@ -113,9 +123,13 @@ final class StudioLiveUITests: XCTestCase {
         let there: [Subscription] = try await all("subscriptions")
         XCTAssertFalse(there.contains { $0.feedUrl?.contains("nasa.gov") == true }, "the Studio already follows a feed of NASA's")
         before = Set(there.map(\.id))
+        try Data().write(to: receipts)
     }
 
+    private struct NotOurs: Error { let id: String }
+
     private func remove(_ id: String) async throws {
+        guard isOurs(id) else { throw NotOurs(id: id) }
         let (status, _) = try await call("DELETE", "subscriptions/\(id)")
         guard (200...204).contains(status) || status == 404 else { throw Refused(path: "DELETE subscriptions/\(id)", status: status) }
     }
@@ -126,15 +140,17 @@ final class StudioLiveUITests: XCTestCase {
         for attempt in 0..<5 where after == nil {
             do {
                 if attempt > 0 { try await Task.sleep(for: .seconds(2)) }
-                if let mine = try await followed() { try await remove(mine.id) }
-                after = Set(try await (all("subscriptions") as [Subscription]).map(\.id))
+                for id in try await list() where isOurs(id) { try await remove(id) }
+                after = try await list()
             } catch { problem = error }
         }
         guard let after else { return uncleaned("the test's own follow may still be there, at \(feed): \(problem)") }
         let unknown = after.subtracting(before).sorted(), gone = before.subtracting(after).sorted()
-        if !unknown.isEmpty { uncleaned("left alone, since this test didn't make them: \(unknown)") }
+        if !unknown.isEmpty { uncleaned("left alone, since no answer said this test made them: \(unknown) (it followed \(feed))") }
         if !gone.isEmpty { uncleaned("followed before the test and gone now: \(gone)") }
     }
+
+    private func list() async throws -> Set<String> { Set(try await (all("subscriptions") as [Subscription]).map(\.id)) }
 
     /// Printed as well as failed: XCTest drops a failure that comes after a test's first, and a hop to the main actor for an
     /// activity never returns by then.
@@ -149,7 +165,7 @@ final class StudioLiveUITests: XCTestCase {
     @MainActor
     private func newDevice(_ extra: [String] = [], token: String? = nil) -> XCUIApplication {
         let app = XCUIApplication()
-        app.launchArguments = ["-inMemoryLibrary", "-seedBlyg", studio.absoluteString, "-openBlyg", "-namedRows"] + extra
+        app.launchArguments = ["-inMemoryLibrary", "-seedBlyg", studio.absoluteString, "-openBlyg", "-namedRows", "-followReceipts", receipts.path(percentEncoded: false)] + extra
         app.launchEnvironment = ["BLYG_SANDBOX_TOKEN": token ?? env["BLYG_SANDBOX_TOKEN"] ?? ""]
         app.launch()
         return app
@@ -339,8 +355,8 @@ final class StudioLiveUITests: XCTestCase {
         let onlyAsked = try await followed()
         XCTAssertNil(onlyAsked, "asking what's there follows nothing")
         second.buttons["studioFollowButton"].tap()
-        let made = try await eventually("the Studio follows what was added") { try await followed()?.id }
         XCTAssertTrue(field.waitForNonExistence(timeout: 60), second.debugDescription)
+        let made = try await madeAndFollowed()
         XCTAssertTrue(lists(second, true), second.debugDescription)
         second.terminate()
 
@@ -353,6 +369,7 @@ final class StudioLiveUITests: XCTestCase {
         feedRow(again).tap()
         XCTAssertTrue(again.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "blygPostRow \(made)/")).firstMatch.waitForExistence(timeout: 30),
                       "with its posts:\n\(again.debugDescription)")
+        XCTAssertTrue(isOurs(made), "the follow whose page this is")
         again.buttons["unfollowButton"].tap()
         again.sheets.buttons["Unfollow"].firstMatch.tap()
         XCTAssertTrue(lists(again, false), again.debugDescription)
@@ -362,6 +379,14 @@ final class StudioLiveUITests: XCTestCase {
         try await followAndUnfollowElsewhere(seenOn: again)
     }
 
+    /// The follow the app has just been told was made, once the Studio is seen to have it at the test's address.
+    private func madeAndFollowed() async throws -> String {
+        let made = try XCTUnwrap(madeByTheApp().last, "the Studio told the app it made the follow")
+        let there = try await followed()
+        XCTAssertEqual(there?.id, made, "the Studio follows what was added")
+        return made
+    }
+
     /// Another device, played by the test's own calls, follows the feed and later unfollows it. `app` is on Your blygs.
     @MainActor
     private func followAndUnfollowElsewhere(seenOn app: XCUIApplication) async throws {
@@ -369,6 +394,7 @@ final class StudioLiveUITests: XCTestCase {
         let (status, answer) = try await call("POST", "subscriptions", body: ["url": feed, "confirm": true, "backfill": true])
         XCTAssertEqual(status, 201, "another device follows it")
         let made = try JSONDecoder().decode(Made.self, from: answer).id
+        madeHere.insert(made)
         let post = try await eventually("the Studio has its posts") { try await newest(1, ["sub": made]).first }
         XCTAssertFalse(feedRow(app).exists, "the app hasn't asked yet")
         pull(app)
@@ -408,8 +434,8 @@ final class StudioLiveUITests: XCTestCase {
         XCTAssertTrue(app.buttons["offerAdd"].waitForExistence(timeout: 10), app.debugDescription)
         keep(app, "own-follow-offered")
         app.buttons["offerAdd"].tap()
-        let made = try await eventually("the Studio follows what the phone did") { try await followed()?.id }
         XCTAssertTrue(app.buttons["offerDone"].waitForExistence(timeout: 60), app.debugDescription)
+        let made = try await madeAndFollowed()
         keep(app, "own-follow-added")
         app.buttons["offerDone"].tap()
         XCTAssertTrue(banner.waitForNonExistence(timeout: 10))
