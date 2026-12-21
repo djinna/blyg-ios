@@ -276,6 +276,7 @@ final class StudioFeedsUITests: XCTestCase {
         banner.tap()
         later.buttons["offerLater"].tap()
         XCTAssertTrue(banner.waitForNonExistence(timeout: 10), "put off until the app opens again")
+        XCTAssertTrue(phoneHasItsOwnListAfterDisconnecting(later), "the phone's own list is as it was:\n\(later.debugDescription)")
     }
 
     /// Export follows, saved through iOS's own sheet and read back: the Studio's follows while one is connected, though the
