@@ -277,6 +277,7 @@ struct StudioFeedsTests {
         let link = StudioAnswers.fieldBookOrigin.appending(path: "f/\(StudioAnswers.heronsId)/")
         #expect(first.entry(forPage: link) == nil)
         await first.reader.show(.saved)
+        #expect(first.entry(forPage: link)?.blygTitle == "Field Book")
         await first.reader.show(.feed)
         #expect(first.reader.feed?.rows.contains { $0.document.id == StudioAnswers.heronsId } == false)
         #expect(first.entry(forPage: link)?.blygTitle == "Field Book")
