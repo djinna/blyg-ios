@@ -24,6 +24,9 @@ nonisolated enum LaunchFlags {
     /// `-alsoConnect <url,url>`, with -useFixtures and -inMemoryLibrary: add and connect these fixture blygs too, for a
     /// choice of where to post.
     static let alsoConnect = "-alsoConnect"
+    /// `-namedRows` (DEBUG): a row of a Studio's feed is identified as `<identifier> <subscription>/<post id>`, for a live test
+    /// that compares the posts on screen with the Studio's own answer.
+    static let namedRows = "-namedRows"
     /// Open the seeded blyg's own page at launch.
     static let openBlyg = "-openBlyg"
     /// Open Settings at launch, from the feed's gear.

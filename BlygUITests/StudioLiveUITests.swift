@@ -9,8 +9,12 @@ import XCTest
 final class StudioLiveUITests: XCTestCase {
     private let env = ProcessInfo.processInfo.environment
     private var studio: URL { URL(string: env["BLYG_LIVE_STUDIO"] ?? "https://blyg-sandbox.exe.xyz/")! }
-    /// A feed the Studio doesn't follow: the test fails before touching anything if it does.
-    private let feed = "https://www.nasa.gov/feed/"
+    /// The local Studio has a post in each of its feeds, and a hopper. The sandbox may have empty ones, which this run then
+    /// can't compare by their posts.
+    private var isRehearsal: Bool { studio.host() == "studio.localtest.me" }
+    /// NASA's public feed at an address no one else would follow. A Studio keeps feeds apart by their whole address, so a
+    /// follow found at this one is this test's own, and only that is ever deleted.
+    private let feed = "https://www.nasa.gov/feed/?blyglet=\(UUID().uuidString.prefix(8).lowercased())"
 
     override func setUpWithError() throws {
         continueAfterFailure = false
@@ -22,7 +26,12 @@ final class StudioLiveUITests: XCTestCase {
 
     private struct Subscription: Decodable { let id, status: String; let origin, feedUrl, lastPollAt: String? }
     private struct Hopper: Decodable { let id, name: String }
-    private struct Items<Item: Decodable>: Decodable { let items: [Item] }
+    private struct Page<Item: Decodable>: Decodable {
+        struct Next: Decodable { let nextCursor: String? }
+        let items: [Item]
+        let page: Next?
+    }
+    private struct Refused: Error { let path: String, status: Int }
 
     private func call(_ method: String, _ path: String, query: [String: String] = [:], body: [String: Any]? = nil, token: String? = nil) async throws -> (Int, Data) {
         let url = studio.appending(path: "api/\(path)").appending(queryItems: query.map { URLQueryItem(name: $0.key, value: $0.value) })
@@ -37,10 +46,21 @@ final class StudioLiveUITests: XCTestCase {
         return ((response as? HTTPURLResponse)?.statusCode ?? 0, data)
     }
 
-    private func items<Item: Decodable>(_ path: String, query: [String: String] = [:]) async throws -> [Item] {
+    private func page<Item: Decodable>(_ path: String, query: [String: String]) async throws -> Page<Item> {
         let (status, data) = try await call("GET", path, query: query)
-        XCTAssertEqual(status, 200, path)
-        return try JSONDecoder().decode(Items<Item>.self, from: data).items
+        guard status == 200 else { throw Refused(path: path, status: status) }
+        return try JSONDecoder().decode(Page<Item>.self, from: data)
+    }
+
+    /// A whole list, through all its pages.
+    private func all<Item: Decodable>(_ path: String) async throws -> [Item] {
+        var found: [Item] = [], cursor: String?
+        repeat {
+            let next: Page<Item> = try await page(path, query: cursor.map { ["cursor": $0] } ?? [:])
+            found += next.items
+            cursor = next.page?.nextCursor
+        } while cursor != nil
+        return found
     }
 
     private func scopes(of token: String?) async throws -> Set<String> {
@@ -52,64 +72,75 @@ final class StudioLiveUITests: XCTestCase {
 
     /// The Studio's own answer to whether it follows the test's feed.
     private func followed() async throws -> Subscription? {
-        let all: [Subscription] = try await items("subscriptions")
-        return all.first { $0.feedUrl == feed || $0.origin == feed }
+        let list: [Subscription] = try await all("subscriptions")
+        return list.first { $0.feedUrl == feed || $0.origin == feed }
     }
 
-    /// The first words of the newest posts of one of the Studio's feeds, in the order the Studio itself answers; empty
-    /// for a post without text.
-    private func newest(_ lens: [String: String] = [:]) async throws -> [String] {
-        struct Entry: Decodable { let contentHtml: String }
-        let entries: [Entry] = try await items("reading", query: lens)
-        return entries.prefix(6).map { entry in
-            let runs = entry.contentHtml.replacing(/<[^>]*>/, with: "\n").split(whereSeparator: \.isNewline)
-            let first = runs.map { $0.trimmingCharacters(in: .whitespaces) }.first { !$0.isEmpty } ?? ""
-            return String(first.prefix { $0 != "&" }.prefix(40))
+    /// The newest posts of one of the Studio's feeds, in the order the Studio itself answers, named as `-namedRows` has the
+    /// app name its rows.
+    private func newest(_ count: Int, _ lens: [String: String] = [:]) async throws -> [String] {
+        struct Entry: Decodable {
+            struct Imported: Decodable { let subscriptionId, remoteId: String }
+            struct Own: Decodable { let id: String }
+            let imported: Imported?, own: Own?
+        }
+        let first: Page<Entry> = try await page("reading", query: lens)
+        return first.items.prefix(count).map { entry in
+            entry.imported.map { "\($0.subscriptionId)/\($0.remoteId)" } ?? "~own/\(entry.own?.id ?? "")"
         }
     }
 
     /// Asks again until the answer is there, for `seconds` at most.
     @MainActor
-    private func eventually<Answer>(_ what: String, within seconds: TimeInterval = 60, _ answer: () async throws -> Answer?) async throws -> Answer {
+    private func eventually<Answer>(_ what: @autoclosure () -> String, within seconds: TimeInterval = 60, _ answer: () async throws -> Answer?) async throws -> Answer {
         let end = Date.now.addingTimeInterval(seconds)
         repeat {
             if let found = try await answer() { return found }
             try await Task.sleep(for: .milliseconds(500))
         } while Date.now < end
-        return try XCTUnwrap(nil as Answer?, what)
+        return try XCTUnwrap(nil as Answer?, what())
     }
 
     // MARK: Leaving the Studio as it was found
 
     /// What the Studio followed before the test did anything.
     private var before: Set<String>?
-    /// The follows this test is known to have made. Nothing else is ever deleted.
-    private var mine: Set<String> = []
 
-    /// Checks whose token it is and what it may do, and that the test's feed is free to use.
+    /// Checks whose token it is and what it may do, and that Your blygs can only show NASA for the test's own follow.
     private func begin() async throws {
         let can = try await scopes(of: nil)
         XCTAssertTrue(can.isSuperset(of: ["owner:read", "owner:draft", "owner:publish", "owner:manage"]), "\(can)")
-        let there: [Subscription] = try await items("subscriptions")
-        XCTAssertFalse(there.contains { $0.feedUrl == feed || $0.origin == feed }, "the Studio already follows the test's feed")
+        let there: [Subscription] = try await all("subscriptions")
+        XCTAssertFalse(there.contains { $0.feedUrl?.contains("nasa.gov") == true }, "the Studio already follows a feed of NASA's")
         before = Set(there.map(\.id))
     }
 
-    /// The follow that the tap just made, claimed at once so that it is removed however the test goes on.
-    @MainActor
-    private func claimFollow() async throws {
-        let made = try await eventually("the Studio follows it") { try await followed() }
-        XCTAssertFalse(before?.contains(made.id) ?? true)
-        mine.insert(made.id)
+    private func remove(_ id: String) async throws {
+        let (status, _) = try await call("DELETE", "subscriptions/\(id)")
+        guard (200...204).contains(status) || status == 404 else { throw Refused(path: "DELETE subscriptions/\(id)", status: status) }
     }
 
     override func tearDown() async throws {
         guard let before else { return }
-        let left: [Subscription] = try await items("subscriptions")
-        for id in left.map(\.id) where mine.contains(id) { _ = try await call("DELETE", "subscriptions/\(id)") }
-        let after = Set(try await (items("subscriptions") as [Subscription]).map(\.id))
-        XCTAssertTrue(after.isDisjoint(with: mine), "the test's follows are gone from the Studio")
-        XCTAssertEqual(after, before, "the Studio follows what it did before; a follow this test didn't make is left alone")
+        var after: Set<String>?, problem: any Error = Refused(path: "", status: 0)
+        for attempt in 0..<5 where after == nil {
+            do {
+                if attempt > 0 { try await Task.sleep(for: .seconds(2)) }
+                if let mine = try await followed() { try await remove(mine.id) }
+                after = Set(try await (all("subscriptions") as [Subscription]).map(\.id))
+            } catch { problem = error }
+        }
+        guard let after else { return uncleaned("the test's own follow may still be there, at \(feed): \(problem)") }
+        let unknown = after.subtracting(before).sorted(), gone = before.subtracting(after).sorted()
+        if !unknown.isEmpty { uncleaned("left alone, since this test didn't make them: \(unknown)") }
+        if !gone.isEmpty { uncleaned("followed before the test and gone now: \(gone)") }
+    }
+
+    /// Printed as well as failed: XCTest drops a failure that comes after a test's first, and a hop to the main actor for an
+    /// activity never returns by then.
+    private func uncleaned(_ problem: String) {
+        print("The Studio isn't as it was found: \(problem)")
+        XCTFail(problem)
     }
 
     // MARK: The app
@@ -118,7 +149,7 @@ final class StudioLiveUITests: XCTestCase {
     @MainActor
     private func newDevice(_ extra: [String] = [], token: String? = nil) -> XCUIApplication {
         let app = XCUIApplication()
-        app.launchArguments = ["-inMemoryLibrary", "-seedBlyg", studio.absoluteString, "-openBlyg"] + extra
+        app.launchArguments = ["-inMemoryLibrary", "-seedBlyg", studio.absoluteString, "-openBlyg", "-namedRows"] + extra
         app.launchEnvironment = ["BLYG_SANDBOX_TOKEN": token ?? env["BLYG_SANDBOX_TOKEN"] ?? ""]
         app.launch()
         return app
@@ -150,25 +181,66 @@ final class StudioLiveUITests: XCTestCase {
         XCTAssertTrue(app.buttons["feedPicker"].waitForExistence(timeout: 15), app.debugDescription)
     }
 
+    /// The first `count` posts of the feed on screen from its top down, or all of them when it ends before that, by the names
+    /// `-namedRows` gives them. Leaves the feed at its top.
     @MainActor
-    private func rows(_ app: XCUIApplication) -> [String] {
-        app.buttons.matching(identifier: "timelineRow").allElementsBoundByIndex.prefix(6).map(\.label)
+    private func top(_ count: Int, _ app: XCUIApplication) throws -> [String] {
+        let list = app.collectionViews.firstMatch
+        var posts: [String] = []
+        for drags in 0..<10 {
+            for row in try rows(in: list) where !posts.contains(row.name) { posts.append(row.name) }
+            let ended = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "That's everything your Studio has in")).firstMatch.exists
+            if posts.isEmpty || posts.count >= count || ended {
+                if drags > 0 { try backToTop(list, first: posts[0]) }
+                return Array(posts.prefix(count))
+            }
+            // Slow, and held at the end, so that the list doesn't run on past a post.
+            list.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.7))
+                .press(forDuration: 0.05, thenDragTo: list.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.35)), withVelocity: .slow, thenHoldForDuration: 0.2)
+        }
+        return posts
     }
 
-    /// Waits until the feed on screen shows what the Studio answers for it: its newest posts in the Studio's order, or
-    /// that there are none. The Studio is asked each time, because it can fetch posts nobody had before while this waits.
+    /// A tap on the status bar, which never pulls to refresh as a drag down can. The list has to stop before it's tapped again.
     @MainActor
-    private func showsStudios(_ name: String, _ lens: [String: String] = [:], on app: XCUIApplication) async throws {
+    private func backToTop(_ list: XCUIElement, first: String) throws {
+        XCUIApplication(bundleIdentifier: "com.apple.springboard").statusBars.firstMatch.tap()
+        var last: CGFloat?
+        for _ in 0..<40 {
+            let now = try rows(in: list).first { $0.name == first }?.top
+            if now != nil && now == last { return }
+            last = now
+            RunLoop.current.run(until: .now + 0.2)
+        }
+        XCTFail("the feed didn't go back to its top")
+    }
+
+    @MainActor
+    private func rows(in list: XCUIElement) throws -> [(name: String, top: CGFloat)] {
+        var rows: [(name: String, top: CGFloat)] = [], left: [any XCUIElementSnapshot] = [try list.snapshot()]
+        while let next = left.popLast() {
+            if next.identifier.hasPrefix("timelineRow ") { rows.append((String(next.identifier.dropFirst("timelineRow ".count)), next.frame.minY)) }
+            left += next.children
+        }
+        return rows.sorted { $0.top < $1.top }
+    }
+
+    /// Waits until the feed on screen shows what the Studio answers for it: its six newest posts in the Studio's order, or
+    /// every post when it has fewer. The Studio is asked each time, because it can fetch posts nobody had before meanwhile.
+    @MainActor @discardableResult
+    private func showsStudios(_ name: String, _ lens: [String: String] = [:], on app: XCUIApplication) async throws -> [String] {
         XCTAssertTrue(app.buttons.matching(NSPredicate(format: "identifier == 'feedPicker' AND label == %@", "Feed: \(name)")).firstMatch.waitForExistence(timeout: 10),
                       app.debugDescription)
-        let compared = try await eventually("\(name) as the Studio has it, and not:\n\(rows(app))", within: 40) { () -> String? in
-            let newest = try await newest(lens)
-            if newest.isEmpty { return app.staticTexts["Nothing in \(name) yet."].exists ? "no posts, as the Studio says" : nil }
-            let pairs = zip(rows(app), newest).filter { !$1.isEmpty }
-            return !pairs.isEmpty && pairs.allSatisfy { $0.contains($1) } ? "the same \(pairs.count) newest posts as the Studio" : nil
+        var shown: [String] = [], studios: [String] = []
+        let posts = try await eventually("\(name) is \(studios) on the Studio, and here \(shown):\n\(app.debugDescription)", within: 40) { () -> [String]? in
+            studios = try await newest(6, lens)
+            shown = try top(6, app)
+            return shown == studios && (!studios.isEmpty || app.staticTexts["Nothing in \(name) yet."].exists) ? shown : nil
         }
-        XCTContext.runActivity(named: "\(name): \(compared)") { _ in }
+        XCTAssertFalse(posts.isEmpty && isRehearsal, "the local Studio has a post in \(name) to compare")
+        XCTContext.runActivity(named: "\(name): \(posts.isEmpty ? "no posts, as the Studio says" : "the same \(posts.count) newest posts as the Studio")") { _ in }
         XCTAssertFalse(app.descendants(matching: .any)["studioFailure"].exists)
+        return posts
     }
 
     @MainActor
@@ -203,16 +275,17 @@ final class StudioLiveUITests: XCTestCase {
         add(shot)
     }
 
-    /// Pulls down, and waits until the Studio has looked at everything it follows because of it.
+    /// Pulls down, and waits until the Studio has looked again at everything it follows because of it.
     @MainActor
     private func pullAndStudioLooks(_ app: XCUIApplication) async throws {
-        let earlier: [Subscription] = try await items("subscriptions")
+        let earlier: [Subscription] = try await all("subscriptions").filter { $0.status != "paused" }
+        XCTAssertFalse(earlier.isEmpty, "the Studio follows something to look at")
         pull(app)
-        let waiting = Dictionary(uniqueKeysWithValues: earlier.filter { $0.status != "paused" }.map { ($0.id, $0.lastPollAt) })
-        XCTAssertFalse(waiting.isEmpty, "the Studio follows something to look at")
-        _ = try await eventually("the pull had the Studio look for new posts") { () -> Bool? in
-            let now: [Subscription] = try await items("subscriptions")
-            return now.allSatisfy { sub in waiting[sub.id].map { $0 != sub.lastPollAt } ?? true } ? true : nil
+        var waiting = earlier.map(\.id)
+        _ = try await eventually("the pull had the Studio look again at all \(earlier.count) of its follows, and not at \(waiting)") { () -> Bool? in
+            let now = Dictionary(uniqueKeysWithValues: try await (all("subscriptions") as [Subscription]).map { ($0.id, $0.lastPollAt ?? "") })
+            waiting = earlier.filter { now[$0.id, default: ""] <= $0.lastPollAt ?? "" }.map(\.id)
+            return waiting.isEmpty ? true : nil
         }
     }
 
@@ -226,16 +299,15 @@ final class StudioLiveUITests: XCTestCase {
         let first = newDevice()
         connect(first, keeping: "first-device")
         openFeed(first)
-        try await showsStudios("Feed", on: first)
-        let onFirst = rows(first)
+        let onFirst = try await showsStudios("Feed", on: first)
         keep(first, "first-device-feed")
         first.terminate()
 
         let second = newDevice()
         connect(second)
         openFeed(second)
-        try await showsStudios("Feed", on: second)
-        XCTAssertEqual(rows(second), onFirst, "the same posts in the same order")
+        let onSecond = try await showsStudios("Feed", on: second)
+        XCTAssertEqual(onSecond, onFirst, "the same posts in the same order")
         keep(second, "second-device-feed")
         try await pullAndStudioLooks(second)
         try await showsStudios("Feed", on: second)
@@ -243,12 +315,13 @@ final class StudioLiveUITests: XCTestCase {
             pick(name, second)
             try await showsStudios(name, [lens: "true"], on: second)
         }
-        let hoppers: [Hopper] = try await items("hoppers")
+        let hoppers: [Hopper] = try await all("hoppers")
         if let hopper = hoppers.first {
             pick(hopper.name, second)
             try await showsStudios(hopper.name, ["hopper": hopper.id], on: second)
             keep(second, "second-device-hopper")
         } else {
+            XCTAssertFalse(isRehearsal, "the local Studio has a hopper to open")
             XCTContext.runActivity(named: "The Studio has no hopper to open") { _ in }
         }
         pick("Feed", second)
@@ -266,7 +339,7 @@ final class StudioLiveUITests: XCTestCase {
         let onlyAsked = try await followed()
         XCTAssertNil(onlyAsked, "asking what's there follows nothing")
         second.buttons["studioFollowButton"].tap()
-        try await claimFollow()
+        let made = try await eventually("the Studio follows what was added") { try await followed()?.id }
         XCTAssertTrue(field.waitForNonExistence(timeout: 60), second.debugDescription)
         XCTAssertTrue(lists(second, true), second.debugDescription)
         second.terminate()
@@ -278,7 +351,8 @@ final class StudioLiveUITests: XCTestCase {
         XCTAssertTrue(lists(again, true), "the follow made on the other device:\n\(again.debugDescription)")
         keep(again, "first-device-has-the-follow")
         feedRow(again).tap()
-        XCTAssertTrue(again.buttons.matching(identifier: "blygPostRow").firstMatch.waitForExistence(timeout: 30), "with its posts:\n\(again.debugDescription)")
+        XCTAssertTrue(again.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "blygPostRow \(made)/")).firstMatch.waitForExistence(timeout: 30),
+                      "with its posts:\n\(again.debugDescription)")
         again.buttons["unfollowButton"].tap()
         again.sheets.buttons["Unfollow"].firstMatch.tap()
         XCTAssertTrue(lists(again, false), again.debugDescription)
@@ -293,29 +367,23 @@ final class StudioLiveUITests: XCTestCase {
     private func followAndUnfollowElsewhere(seenOn app: XCUIApplication) async throws {
         struct Made: Decodable { let id: String }
         let (status, answer) = try await call("POST", "subscriptions", body: ["url": feed, "confirm": true, "backfill": true])
-        XCTAssertTrue((200...201).contains(status), "another device follows it: \(status)")
+        XCTAssertEqual(status, 201, "another device follows it")
         let made = try JSONDecoder().decode(Made.self, from: answer).id
-        mine.insert(made)
-        let posts = try await eventually("the Studio has its posts") { () -> [String]? in
-            let words = try await newest(["sub": made]).filter { !$0.isEmpty }
-            return words.isEmpty ? nil : words
-        }
+        let post = try await eventually("the Studio has its posts") { try await newest(1, ["sub": made]).first }
         XCTAssertFalse(feedRow(app).exists, "the app hasn't asked yet")
         pull(app)
         XCTAssertTrue(lists(app, true), "what another device followed arrives:\n\(app.debugDescription)")
         feedRow(app).tap()
-        let onItsPage = app.buttons.matching(NSPredicate(format: "identifier == 'blygPostRow' AND label CONTAINS %@", posts[0])).firstMatch
-        XCTAssertTrue(onItsPage.waitForExistence(timeout: 30), "its page has \(posts[0]):\n\(app.debugDescription)")
+        XCTAssertTrue(app.buttons["blygPostRow \(post)"].waitForExistence(timeout: 30), "its page has \(post):\n\(app.debugDescription)")
         openFeed(app)
         try await pullAndStudioLooks(app)
         try await showsStudios("Feed", on: app)
-        let inTheFeed = app.buttons.matching(NSPredicate(format: "identifier == 'timelineRow' AND label CONTAINS %@", posts[0])).firstMatch
-        XCTAssertTrue(inTheFeed.scrollIntoView(in: app), "the feed has \(posts[0]):\n\(app.debugDescription)")
+        let inTheFeed = app.buttons["timelineRow \(post)"]
+        XCTAssertTrue(inTheFeed.scrollIntoView(in: app), "the feed has \(post):\n\(app.debugDescription)")
         keep(app, "followed-elsewhere")
 
         app.buttons["blygsButton"].tap()
-        let (gone, _) = try await call("DELETE", "subscriptions/\(made)")
-        XCTAssertTrue((200...204).contains(gone), "another device unfollows it: \(gone)")
+        try await remove(made) // another device unfollows it
         XCTAssertTrue(feedRow(app).exists, "the app hasn't asked yet")
         pull(app)
         XCTAssertTrue(lists(app, false), "what another device unfollowed goes:\n\(app.debugDescription)")
@@ -340,7 +408,7 @@ final class StudioLiveUITests: XCTestCase {
         XCTAssertTrue(app.buttons["migrationMove"].waitForExistence(timeout: 10), app.debugDescription)
         keep(app, "own-follow-offered")
         app.buttons["migrationMove"].tap()
-        try await claimFollow()
+        _ = try await eventually("the Studio follows what the phone did") { try await followed() }
         XCTAssertTrue(app.buttons["migrationDone"].waitForExistence(timeout: 60), app.debugDescription)
         keep(app, "own-follow-moved")
         app.buttons["migrationDone"].tap()

@@ -292,6 +292,12 @@ struct PostLink: View {
     @Environment(\.openURL) private var openURL
 
     private var wash: BlygTint? { tinted && tintPosts ? entry.tint : nil }
+    private var name: String {
+        #if DEBUG
+        if LaunchFlags.has(LaunchFlags.namedRows), let item = entry.studioItem { return "\(identifier) \(item.subscription)/\(item.id)" }
+        #endif
+        return identifier
+    }
 
     var body: some View {
         Group {
@@ -320,7 +326,7 @@ struct PostLink: View {
             }
         }
         .environment(\.theme, theme.washed(wash))
-        .accessibilityIdentifier(identifier)
+        .accessibilityIdentifier(name)
         .listRowBackground(RowBackground(tint: wash))
         .listRowSeparatorTint(theme.rule)
         .listRowInsets(EdgeInsets(top: 0, leading: 24, bottom: 0, trailing: 16))

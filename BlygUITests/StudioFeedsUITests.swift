@@ -269,12 +269,41 @@ final class StudioFeedsUITests: XCTestCase {
         XCTAssertTrue(banner.waitForNonExistence(timeout: 10), app.debugDescription)
     }
 
+    /// Export follows, saved through iOS's own sheet and read back: the Studio's follows while one is connected, though the
+    /// phone still has a list of its own, and the phone's own follows without one.
     @MainActor
     func testSettingsExportsTheListInUse() throws {
-        let app = launch("manage", extra: ["-openSettings"])
+        let saved = try SavedFiles(named: "blyglet-follows")
+        saved.remove()
+        addTeardownBlock { saved.remove() }
+        let ownFeed = ["-seedFeed", "https://feeds.example/feed.xml", "-openSettings"]
+
+        XCTAssertEqual(try exportedFeeds(launch("manage", extra: ownFeed), saved),
+                       ["https://elsewhere.example/blyg/feed.xml", "https://smallradio.example/feed.xml"], "what the Studio follows")
+        saved.remove()
+
+        let alone = XCUIApplication()
+        alone.launchArguments = ["-useFixtures", "-inMemoryLibrary", "-seedBlyg", "sample.example"] + ownFeed
+        alone.launch()
+        XCTAssertEqual(try exportedFeeds(alone, saved), ["https://sample.example/feed.xml", "https://feeds.example/feed.xml"], "what the phone follows")
+    }
+
+    /// Exports from the Settings on screen, and answers with the addresses in the file that iOS saved.
+    @MainActor
+    private func exportedFeeds(_ app: XCUIApplication, _ saved: SavedFiles) throws -> [String] {
         let export = app.buttons["exportFollowsButton"]
+        XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: 15), app.debugDescription)
         for _ in 0..<6 where !export.isHittable { app.swipeUp() }
-        XCTAssertTrue(export.waitForExistence(timeout: 15) && export.isHittable, "Export follows is in Settings:\n\(app.debugDescription)")
+        export.tap()
+        let save = app.navigationBars.buttons["Save"].firstMatch
+        XCTAssertTrue(save.waitForExistence(timeout: 15), "iOS asks where to save:\n\(app.debugDescription)")
+        save.tap()
+        XCTAssertTrue(save.waitForNonExistence(timeout: 15), app.debugDescription)
+        let written = expectation(for: NSPredicate { _, _ in !saved.contents.isEmpty }, evaluatedWith: nil)
+        wait(for: [written], timeout: 10)
+        let file = try XCTUnwrap(saved.contents["blyglet-follows.opml"], "\(saved.contents.keys)")
+        XCTAssertFalse(app.staticTexts["exportNote"].exists, "nothing to warn about")
+        return file.matches(of: /xmlUrl="([^"]+)"/).map { String($0.1) }
     }
 }
 

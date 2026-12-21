@@ -36,7 +36,7 @@ Blyglet is for [Blygger](https://blygger.org) blygs, and reads plain RSS and Ato
 - **Read** the blygs you follow, with the posts they quote and link to, and plain feeds as summaries that open in Safari. Refreshing runs in the background, and posts come in blyg by blyg.
 - **Follow a blogroll:** when a blyg publishes the list of blygs and feeds it reads, follow them all from that blyg's page, in one go.
 - **Read without a Studio:** no account, no token. The phone keeps its own list of follows, the feed shows the last two weeks, up to 200 posts, and tapping a blyg in Your blygs shows all its posts.
-- **Or read your Studio's feeds** when you connect one: Feed, Mentions, Saved, Background, Raw and each hopper, in your Studio's order, loading older posts as you scroll. Every device you connect shows the same feeds and follows. Following, unfollowing and pull to refresh then go to your Studio, which needs a token that can manage it.
+- **Or read your Studio's feeds** when you connect one: Feed, Mentions, Saved, Background, Raw and each hopper, in your Studio's order, loading older posts as you scroll. Every device you connect shows the same feeds and follows, and pull to refresh reads them again. Following and unfollowing then happen in your Studio. Those, and having your Studio look for new posts when you pull to refresh, need a token that can manage it.
 - **Make it yours** with color themes and icons. Try them: tap a sticker at the top.
 
 <p class="apparatus icon-note">Pencil blue is the default, and the only one with dark and tinted versions.</p>
