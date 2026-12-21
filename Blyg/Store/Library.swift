@@ -24,6 +24,9 @@ nonisolated struct SavedBlyg: Codable, Sendable, Equatable, Identifiable {
     /// What the connected token can do, as its Studio said when it was connected (see `StudioAccess`). A device whose
     /// connected Studio can be read from shows that Studio's feeds, not its own follows. Nil until a Studio answers.
     var studioAccess: StudioAccess?
+    /// This connected Studio has been offered the device's own follows, and that is settled: a blyg unfollowed in it later isn't
+    /// offered back. Nil until then, and again once it's disconnected.
+    var followsOffered: Bool?
     /// Set when this is a plain RSS or Atom feed, not a blyg (spec §13.6): then `origin` is the feed's own
     /// address, and `manifest` is made up here, holding only the feed's title, so a build from before feeds still
     /// reads the file (it would set aside a library with a blyg it can't decode). What a subscription is comes from

@@ -366,102 +366,81 @@ struct StudioSubscriptionView: View {
     }
 }
 
-/// Asked once the connected Studio is the source and this phone still has a list of its own: add to the Studio what it doesn't
-/// follow, or save the list as a file, and only then is the old list deleted. Nothing is dropped without being listed here first.
-struct MigrationView: View {
+/// Asked once the connected Studio is the source and this phone's own list has follows it lacks: add them to the Studio, save
+/// them as a file, or leave them where they are. This phone's list stays as it is, whichever is chosen.
+struct FollowsOfferView: View {
     @Environment(LibraryModel.self) private var model
     @Environment(\.dismiss) private var dismiss
     @State private var working: (done: Int, total: Int)?
-    @State private var result: LibraryModel.MigrationResult?
-    /// The follows being added, as they were listed when that was chosen: the Studio takes them one by one.
-    @State private var moving: [SavedBlyg]?
+    @State private var result: LibraryModel.BlogrollResult?
+    /// As they were when this opened: the offer itself empties while the Studio takes them one by one, and once it's settled.
+    @State private var offered: [SavedBlyg] = []
     @State private var exporting = false
     @State private var exportFailure: String?
     @State private var file = OPMLFile(data: Data())
-    /// What `file` holds: the list can change while the file is being saved.
-    @State private var saving: [SavedBlyg] = []
 
     var body: some View {
-        let all = model.followsToSettle
-        let only = moving ?? model.migrationCandidates
-        let one = only.count == 1, there = all.count - only.count
+        let them = offered.count == 1 ? "it" : "them"
+        let canAdd = model.studio?.studioAccess?.canManage == true
         NavigationStack {
             List {
                 if let result {
                     Section {
-                        if moving?.isEmpty == false {
-                            Text("\(result.moved) added to your Studio."
-                                 + (result.alreadyThere > 0 ? " \(result.alreadyThere) \(result.alreadyThere == 1 ? "was" : "were") there already." : ""))
+                        Text("\(result.added + result.addedFeeds) added to your Studio."
+                             + (result.alreadyFollowing > 0 ? " \(result.alreadyFollowing) \(result.alreadyFollowing == 1 ? "was" : "were") there already." : ""))
+                        if !result.notFollowed.isEmpty {
+                            Text(AttributedString("Your Studio couldn't add: ") + FollowedLine.links(result.notFollowed) + AttributedString("."))
+                                .accessibilityIdentifier("offerRefused")
                         }
-                        if !result.kept.isEmpty {
-                            Text("Still on this phone's list, because your Studio doesn't follow them: \(result.kept.map(\.name).joined(separator: ", ")).")
-                                .foregroundStyle(.red).accessibilityIdentifier("migrationKept")
-                        }
-                    }
-                    Section { Button("Done") { dismiss() }.accessibilityIdentifier("migrationDone") }
+                    } footer: { stays }
+                    Section { Button("Done") { dismiss() }.accessibilityIdentifier("offerDone") }
                 } else {
                     Section {
-                        Text(only.isEmpty ? "Blyglet now shows what your Studio follows, and that includes everything on this phone's own list:"
-                                          : "Blyglet now shows what your Studio follows. This phone also follows \(FollowedLine.count(only)) your Studio doesn't:")
-                        ForEach(only.isEmpty ? all : only) { blyg in
+                        Text("Blyglet now shows what your Studio follows. This phone's own list also has \(FollowedLine.count(offered)) your Studio doesn't:")
+                        ForEach(offered) { blyg in
                             VStack(alignment: .leading) {
                                 Text(blyg.title)
                                 Text(blyg.origin.absoluteString).font(.footnote).foregroundStyle(.secondary)
                             }
                         }
                     }
-                    if !only.isEmpty, model.studio?.studioAccess?.canManage == false, let studio = model.studio?.origin {
-                        Section { ManageMissing(studio: studio) }
-                    }
+                    if !canAdd, let studio = model.studio?.origin { Section { ManageMissing(studio: studio) } }
                     Section {
                         if let working {
                             ProgressView(value: Double(working.done), total: Double(max(working.total, 1))) {
                                 Text("Adding \(working.done) of \(working.total)…").font(.footnote)
                             }
                         } else {
-                            if only.isEmpty {
-                                Button("Delete this phone's list", role: .destructive) { move(adding: []) }.accessibilityIdentifier("migrationDelete")
-                            } else if model.studio?.studioAccess?.canManage == true {
-                                Button(one ? "Add it to my Studio" : "Add them to my Studio") { move(adding: only) }.accessibilityIdentifier("migrationMove")
-                            }
-                            Button(there > 0 ? "Save the whole list as a file" : one ? "Save it as a file" : "Save them as a file") {
-                                saving = all
-                                file = OPMLFile(data: LibraryModel.opml(of: all))
+                            if canAdd { Button("Add \(them) to my Studio") { add() }.accessibilityIdentifier("offerAdd") }
+                            Button("Save \(them) as a file") {
+                                file = OPMLFile(data: LibraryModel.opml(of: offered))
                                 exporting = true
                             }
-                            .accessibilityIdentifier("migrationSave")
-                            Button("Not now") { model.migrationPutOff = true; dismiss() }.accessibilityIdentifier("migrationLater")
+                            .accessibilityIdentifier("offerSave")
+                            Button("Leave \(them) on this phone") { model.settleOffer(); dismiss() }.accessibilityIdentifier("offerLeave")
+                            Button("Not now") { model.offerPutOff = true; dismiss() }.accessibilityIdentifier("offerLater")
                         }
                         if let exportFailure { Text(exportFailure).font(.footnote).foregroundStyle(.red) }
-                    } footer: {
-                        if only.isEmpty {
-                            Text("Your Studio goes on following \(there == 1 ? "it" : "them"). This phone's own list stays until you choose.")
-                        } else {
-                            Text("Once \(one ? "it's" : "they're") in your Studio or in a file, this phone's own list is deleted. Until then it stays."
-                                 + (there > 0 ? " Your Studio already follows the other \(there) on it." : ""))
-                        }
-                    }
+                    } footer: { stays }
                 }
             }
             .navigationTitle("Your follows")
             .navigationBarTitleDisplayMode(.inline)
             .fileExporter(isPresented: $exporting, document: file, contentType: .opml, defaultFilename: "blyglet-follows") { outcome in
-                switch outcome {
-                case .success: model.finishSavingFollows(saving); dismiss()
-                case .failure(let error): exportFailure = "The file wasn't saved, so nothing was deleted. \(error.localizedDescription)"
-                }
+                if case .failure(let error) = outcome { exportFailure = "The file wasn't saved. \(error.localizedDescription)" } else { exportFailure = nil }
             }
         }
+        .onAppear { offered = model.followsToOffer }
         .interactiveDismissDisabled(working != nil)
     }
 
-    private func move(adding: [SavedBlyg]) {
-        moving = adding
-        working = (0, adding.count)
+    private var stays: some View { Text("This phone keeps its own list either way, and goes back to it if you disconnect your Studio.") }
+
+    private func add() {
+        working = (0, offered.count)
         Task {
-            let moved = await model.moveFollowsToStudio(adding: adding) { done, total in working = (done, total) }
+            result = await model.copyFollowsToStudio(offered) { done, total in working = (done, total) }
             working = nil
-            if adding.isEmpty && moved.kept.isEmpty { dismiss() } else { result = moved }
         }
     }
 }

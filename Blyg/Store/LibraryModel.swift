@@ -45,8 +45,8 @@ final class LibraryModel {
     let transport: any HTTPTransport
     /// The connected Studio's feeds, read in place of the device's own follows while one is the source (`studio`).
     let reader: StudioReader
-    /// Set when the person put off moving this device's follows to Studio: asked again at the next launch.
-    var migrationPutOff = false
+    /// Set when the person put off adding this device's follows to Studio: asked again at the next launch.
+    var offerPutOff = false
     /// The Studio the app was reading from when it last looked (`reconsiderSource`).
     @ObservationIgnored var readingStudio: URL?
     /// The read that the last change of source started.
@@ -119,7 +119,7 @@ final class LibraryModel {
         reader.connection = { [weak self] in self?.studioConnection }
         reader.source = { [weak self] in self?.studioSource }
         reader.readTheme = { origin, known in await Syncer(fetcher: fetcher).readTheme(ofStudioAt: origin, known: known, now: .now) }
-        reader.onListChanged = { [weak self] in self?.publishFollows() }
+        reader.onListChanged = { [weak self] in self?.publishFollows(); self?.settleEmptyOffer() }
         readingStudio = studio?.origin
         publishFollows()
     }
@@ -137,6 +137,13 @@ final class LibraryModel {
     func setStudioAccess(_ access: StudioAccess?, for origin: URL) {
         guard let index = library.blygs.firstIndex(where: { $0.origin == origin }), library.blygs[index].studioAccess != access else { return }
         library.blygs[index].studioAccess = access
+        save()
+    }
+
+    /// The Studio isn't offered this device's follows again while it stays connected.
+    func settleOffer() {
+        guard let index = library.blygs.firstIndex(where: { $0.origin == studio?.origin }), library.blygs[index].followsOffered != true else { return }
+        library.blygs[index].followsOffered = true
         save()
     }
 
@@ -939,6 +946,7 @@ final class LibraryModel {
         guard let index = library.blygs.firstIndex(where: { $0.origin == origin }) else { return }
         library.blygs[index].postingAPI = nil
         library.blygs[index].studioAccess = nil
+        library.blygs[index].followsOffered = nil
         if library.readingFrom == origin { library.readingFrom = nil }
         reader.cache.forget(studio: origin)
         save()

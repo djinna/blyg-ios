@@ -60,6 +60,7 @@ Things worth knowing:
 - **"Didn't accept the token."** Manual tokens expire after 30 days. Make a new one in Studio and connect again: your saved posts stay readable meanwhile.
 - **"The token for your blyg can't make drafts or publish."** It was made without those permissions, so a post would fail or stop at a draft. Make a new token with read, draft and publish ticked, then on your blyg's ⓘ page tap **Connect again with a new token** and paste it.
 - **Unfollowing** without a Studio removes a blyg and its saved posts from your phone, plus any token for it. With a Studio connected it also unfollows in your Studio, on all your devices, which keeps it in its trash for 30 days.
+- **Connecting a Studio** leaves this phone's own list of follows as it is, and the app offers to add to your Studio what it lacks. Disconnect, and the phone goes back to its own list, which can still have blygs you've since unfollowed on another device.
 - **Export follows** in Settings saves the list you use as an OPML file.
 - **The version** is in Settings → About. Please include it when you report a problem.
 

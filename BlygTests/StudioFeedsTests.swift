@@ -923,84 +923,96 @@ struct StudioFeedsTests {
         #expect(model.reader.subscriptions.map(\.title) == ["Elsewhere Journal"])
     }
 
-    // MARK: Moving this phone's follows
+    // MARK: Offering this phone's follows
+    // Jenna, 2026-12-21: "Yes, keep it. The phone uses Studio's list while connected, without deleting its own follows."
 
-    /// The sample blyg connected on a phone that already follows elsewhere.example on its own.
-    private func phoneWithItsOwnFollow(listing subscriptions: (Int, String), manage: Bool = true) async throws -> (LibraryModel, FakeTransport) {
-        let transport = FakeTransport(Self.answers(manage: manage, [Self.subscriptionsKey: subscriptions]))
-        let model = model(transport)
-        try await model.add("elsewhere.example/blyg/")
-        try await model.add("sample.example")
+    /// The sample blyg connected on a phone that already follows a blyg and a feed on its own.
+    private func phoneWithItsOwnFollows(listing subscriptions: (Int, String), store: (any LibraryPersisting)? = nil,
+                                        tokens: any TokenStore = MemoryTokenStore()) async throws -> (LibraryModel, FakeTransport) {
+        let transport = FakeTransport(Self.answers(manage: true, [Self.subscriptionsKey: subscriptions]))
+        let model = model(transport, store: store, tokens: tokens)
+        for address in ["elsewhere.example/blyg/", "https://feeds.example/feed.xml", "sample.example"] { try await model.add(address) }
         #expect(!model.readsFromStudio)
         try await connect(model)
         return (model, transport)
     }
+    private let ownFollows = [Fixtures.elsewhereOrigin, URL(string: "https://feeds.example/feed.xml")!]
+    private let nothing = (200, StudioAnswers.list([]))
 
-    @Test func onlyTheFollowsStudioTookLeaveTheDevice() async throws {
-        let (model, transport) = try await phoneWithItsOwnFollow(listing: (200, StudioAnswers.list([])))
-        #expect(model.migrationCandidates.map(\.origin) == [Fixtures.elsewhereOrigin]) // the connected blyg is the person's own
-
-        transport.set(Self.followKey, (422, StudioAnswers.unreachable))
-        let failed = await model.moveFollowsToStudio(adding: model.migrationCandidates)
-        #expect(failed.moved == 0 && failed.kept.map(\.name) == ["Elsewhere Journal"])
-        #expect(model.blyg(Fixtures.elsewhereOrigin) != nil)
-
-        transport.set(Self.followKey, (201, StudioAnswers.followed))
-        let moved = await model.moveFollowsToStudio(adding: model.migrationCandidates)
-        #expect(moved.moved == 1 && moved.kept.isEmpty)
-        #expect(model.library.blygs.map(\.origin) == [Fixtures.origin])
+    /// The Studio's answers: each follow made, though as another one than was asked for; both there already; neither reachable.
+    @Test(arguments: [(201, StudioAnswers.followed, [0, 2, 0, 0]), (409, StudioAnswers.conflict, [0, 0, 2, 0]), (422, StudioAnswers.unreachable, [0, 0, 0, 2])])
+    func whateverStudioAnswersThePhoneKeepsItsList(status: Int, body: String, counts: [Int]) async throws {
+        let (model, transport) = try await phoneWithItsOwnFollows(listing: nothing)
+        #expect(model.followsToOffer.map(\.origin) == ownFollows) // the connected blyg is the person's own
+        transport.set(Self.followKey, (status, body))
+        let result = await model.copyFollowsToStudio(model.followsToOffer)
+        #expect([result.added, result.addedFeeds, result.alreadyFollowing, result.notFollowed.count] == counts)
+        #expect(model.library.blygs.map(\.origin) == ownFollows + [Fixtures.origin])
+        #expect(model.followsToOffer.isEmpty == result.notFollowed.isEmpty) // what Studio couldn't take can be tried again
     }
 
-    /// The approved plan: "The device's old list is deleted only after you choose. Nothing is dropped silently."
-    @Test func theDevicesListStaysUntilThePersonChoosesEvenWhenStudioFollowsAllOfIt() async throws {
-        let (model, transport) = try await phoneWithItsOwnFollow(listing: (503, #"{"code":"unavailable","message":"Try again later"}"#))
-        #expect(model.followsToSettle.isEmpty) // Studio hasn't said what it follows: nothing is offered yet
-        transport.set(Self.subscriptionsKey, (200, StudioAnswers.list([StudioAnswers.elsewhereFollowed])))
-        try await model.reader.readSubscriptions()
-        #expect(model.followsToSettle.map(\.origin) == [Fixtures.elsewhereOrigin] && model.migrationCandidates.isEmpty)
-        #expect(model.blyg(Fixtures.elsewhereOrigin) != nil)
-
-        let chosen = await model.moveFollowsToStudio(adding: [])
-        #expect(chosen == LibraryModel.MigrationResult())
-        #expect(model.library.blygs.map(\.origin) == [Fixtures.origin] && !transport.keys.contains(Self.followKey))
-    }
-
-    /// Between the question and the answer, Studio stopped following it, or can't be asked. Then nothing says it's safe there.
-    @Test(arguments: [(200, StudioAnswers.list([])), (503, #"{"code":"unavailable","message":"Try again later"}"#)])
-    func aFollowStudioNoLongerVouchesForStaysOnTheDevice(status: Int, body: String) async throws {
-        let (model, transport) = try await phoneWithItsOwnFollow(listing: (200, StudioAnswers.list([StudioAnswers.elsewhereFollowed])))
-        transport.set(Self.subscriptionsKey, (status, body))
-        let result = await model.moveFollowsToStudio(adding: [])
-        #expect(result.kept.map(\.name) == ["Elsewhere Journal"] && result.moved == 0)
-        #expect(model.blyg(Fixtures.elsewhereOrigin) != nil && !transport.keys.contains(Self.followKey))
-    }
-
-    @Test func aMoveCutShortByDisconnectingLeavesTheDevicesListWhole() async throws {
-        let (model, transport) = try await phoneWithItsOwnFollow(listing: (200, StudioAnswers.list([])))
+    @Test func disconnectingWhileFollowsAreAddedSendsNoMoreAndThePhoneKeepsItsList() async throws {
+        let (model, transport) = try await phoneWithItsOwnFollows(listing: nothing)
         transport.set(Self.followKey, (201, StudioAnswers.elsewhereFollowed))
-        let adding = transport.delay(Self.followKey)
-        let moving = Task { await model.moveFollowsToStudio(adding: model.migrationCandidates) }
-        await until { adding.wasReached }
+        let first = transport.delay(Self.followKey)
+        let adding = Task { await model.copyFollowsToStudio(model.followsToOffer) }
+        await until { first.wasReached }
         model.disconnect(Fixtures.origin)
-        adding.release()
-        _ = await moving.value
-        #expect(model.blyg(Fixtures.elsewhereOrigin) != nil)
+        first.release()
+        let result = await adding.value
+        #expect(result.added == 1 && result.notFollowed.count == 1)
+        #expect(transport.keys.filter { $0 == Self.followKey }.count == 1)
+        #expect(model.library.blygs.map(\.origin) == ownFollows + [Fixtures.origin])
     }
 
-    @Test func savingToAFileDeletesOnlyWhatTheFileHolds() async throws {
-        let (model, _) = try await phoneWithItsOwnFollow(listing: (200, StudioAnswers.list([])))
-        let saved = model.followsToSettle
-        try await model.add("https://feeds.example/feed.xml") // after the file was made
-        #expect(Blogroll.entries(in: LibraryModel.opml(of: saved)).map(\.title) == ["Elsewhere Journal"])
-        model.finishSavingFollows(saved)
-        #expect(model.library.blygs.map(\.origin.host) == ["sample.example", "feeds.example"])
+    /// Unfollowed on another device, a blyg isn't offered back to the Studio, even after the app has been closed. The phone's own
+    /// list still has it once the Studio is disconnected, unless it was unfollowed on this phone.
+    @Test func aBlygUnfollowedElsewhereIsNotOfferedAgainAndOneUnfollowedHereLeavesBothLists() async throws {
+        let store = CountingStore(), tokens = MemoryTokenStore()
+        defer { store.removeFiles() }
+        let (first, transport) = try await phoneWithItsOwnFollows(listing: nothing, store: store, tokens: tokens)
+        transport.queue(Self.followKey, [(201, StudioAnswers.elsewhereFollowed), (409, StudioAnswers.conflict)])
+        _ = await first.copyFollowsToStudio(first.followsToOffer)
+        await first.saveFinished()
+
+        let model = model(transport, store: store, tokens: tokens) // opened again, and by now the Studio follows nothing
+        await model.refreshAtLaunch()
+        await model.sourceChange?.value
+        #expect(model.reader.listIsCurrent && model.reader.subscriptions.isEmpty)
+        #expect(model.followsToOffer.isEmpty)
+        model.disconnect(Fixtures.origin)
+        await model.sourceChange?.value
+        #expect(model.library.blygs.map(\.origin) == ownFollows + [Fixtures.origin])
+
+        transport.set(Self.subscriptionsKey, (200, StudioAnswers.list([StudioAnswers.elsewhereFollowed])))
+        transport.set("DELETE \(Self.api)/subscriptions/s1", (200, StudioAnswers.deleted))
+        try await connect(model)
+        #expect(model.followsToOffer.map(\.origin) == [ownFollows[1]]) // a new connection asks anew
+        try await model.studioUnfollow("s1")
+        model.disconnect(Fixtures.origin)
+        #expect(model.library.blygs.map(\.origin) == [ownFollows[1], Fixtures.origin])
+    }
+
+    /// Nothing is offered before the Studio has said what it follows, nor when it follows everything the phone does. Then what is
+    /// unfollowed elsewhere isn't offered back to it either.
+    @Test func aStudioThatFollowsEverythingIsOfferedNothing() async throws {
+        let (model, transport) = try await phoneWithItsOwnFollows(listing: (503, #"{"code":"unavailable","message":"Try again later"}"#))
+        #expect(model.followsToOffer.isEmpty)
+        let feed = #"{"id":"s4","kind":"rss","origin":"https://feeds.example/feed.xml","feedUrl":"https://feeds.example/feed.xml","title":"Feeds","hopperFeedUrl":null}"#
+        for list in [[StudioAnswers.elsewhereFollowed, feed], [feed]] {
+            transport.set(Self.subscriptionsKey, (200, StudioAnswers.list(list)))
+            try await model.reader.readSubscriptions()
+            #expect(model.reader.subscriptions.count == list.count && model.followsToOffer.isEmpty)
+        }
+        #expect(!transport.keys.contains(Self.followKey))
+        #expect(model.library.blygs.map(\.origin) == ownFollows + [Fixtures.origin])
     }
 
     @Test func aBlygAddedToBeConnectedIsNotOfferedToStudio() async throws {
         let (model, _) = try await studio(manage: true)
         let mine = try await model.addToConnect("elsewhere.example/blyg/")
         try await model.reader.readSubscriptions()
-        #expect(model.migrationCandidates.isEmpty)
+        #expect(model.followsToOffer.isEmpty)
         #expect(model.blyg(mine) != nil)
     }
 

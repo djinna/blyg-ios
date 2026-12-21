@@ -192,81 +192,69 @@ final class StudioFeedsUITests: XCTestCase {
         XCTAssertTrue(ended.buttons.matching(identifier: "timelineRow").firstMatch.waitForExistence(timeout: 10), "saved posts stay readable")
     }
 
+    /// Disconnects the Studio from its page, and says whether the phone is back to reading the blyg and the feed it followed.
     @MainActor
-    func testTheDevicesOwnFollowsMoveToStudioBeforeTheOldListGoes() throws {
-        let app = launch("manage", extra: ["-seedFeed", "https://feeds.example/feed.xml"])
-        let banner = app.buttons["migrationBanner"]
-        XCTAssertTrue(banner.waitForExistence(timeout: 15), "the phone's own follow is offered to Studio:\n\(app.debugDescription)")
-        banner.tap()
-        XCTAssertTrue(app.buttons["migrationSave"].waitForExistence(timeout: 5), "a file is the other way out")
-        XCTAssertTrue(app.buttons["migrationLater"].exists)
-        app.buttons["migrationMove"].tap()
-        XCTAssertTrue(app.buttons["migrationDone"].waitForExistence(timeout: 15), "it says what moved:\n\(app.debugDescription)")
-        app.buttons["migrationDone"].tap()
-        XCTAssertTrue(banner.waitForNonExistence(timeout: 10), "once moved, nothing is left to offer")
+    private func phoneHasItsOwnListAfterDisconnecting(_ app: XCUIApplication) -> Bool {
+        app.buttons["blygsButton"].tap()
+        app.buttons["connectedBlyg"].tap()
+        let disconnect = app.buttons["disconnectButton"]
+        XCTAssertTrue(disconnect.scrollIntoView(in: app), app.debugDescription)
+        disconnect.tap()
+        app.buttons["disconnectPlain"].firstMatch.tap()
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+        return app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "Following 2 blygs")).firstMatch.waitForExistence(timeout: 10)
     }
 
-    /// Putting it off, or starting to save the file and cancelling, leaves the phone's list as it was. Saving the file deletes
-    /// it, once what the file holds can be read back.
+    /// Jenna, 2026-12-21: "The phone uses Studio's list while connected, without deleting its own follows."
     @MainActor
-    func testTheDevicesListStaysUntilItIsSavedToAFile() throws {
+    func testThePhonesOwnFollowsAreAddedToStudioAndStayOnThePhone() throws {
+        let app = launch("manage", extra: ["-seedFeed", "https://feeds.example/feed.xml"])
+        let banner = app.buttons["offerBanner"]
+        XCTAssertTrue(banner.waitForExistence(timeout: 15), "the phone's own follow is offered to Studio:\n\(app.debugDescription)")
+        banner.tap()
+        XCTAssertTrue(app.buttons["offerAdd"].waitForExistence(timeout: 5), app.debugDescription)
+        app.buttons["offerAdd"].tap()
+        XCTAssertTrue(app.buttons["offerDone"].waitForExistence(timeout: 15), app.debugDescription)
+        XCTAssertTrue(app.staticTexts["1 added to your Studio."].exists, "it says what was added:\n\(app.debugDescription)")
+        app.buttons["offerDone"].tap()
+        XCTAssertTrue(banner.waitForNonExistence(timeout: 10), "once added, nothing is left to offer")
+        XCTAssertTrue(phoneHasItsOwnListAfterDisconnecting(app), "the phone's own list is as it was:\n\(app.debugDescription)")
+    }
+
+    /// Saving the follows as a file, or starting to and cancelling, changes nothing else: they're still offered. Leaving them on
+    /// the phone ends the offer, and putting it off ends it until the next launch.
+    @MainActor
+    func testThePhonesOwnFollowsCanBeSavedOrLeftAndStayOnThePhone() throws {
         let saved = try SavedFiles(named: "blyglet-follows")
         saved.remove()
         addTeardownBlock { saved.remove() }
         let app = launch("manage", extra: ["-seedFeed", "https://feeds.example/feed.xml"])
-        let banner = app.buttons["migrationBanner"]
+        let banner = app.buttons["offerBanner"]
         XCTAssertTrue(banner.waitForExistence(timeout: 15), app.debugDescription)
-        let offer = banner.label
         banner.tap()
-        app.buttons["migrationSave"].tap()
-        let cancel = app.navigationBars.buttons["Cancel"].firstMatch
-        XCTAssertTrue(cancel.waitForExistence(timeout: 15), "iOS asks where to save:\n\(app.debugDescription)")
-        cancel.tap()
-        XCTAssertTrue(app.buttons["migrationSave"].waitForExistence(timeout: 10), app.debugDescription)
-        XCTAssertTrue(app.staticTexts["https://feeds.example/feed.xml"].exists, "cancelling deletes nothing:\n\(app.debugDescription)")
-        XCTAssertEqual(saved.contents.count, 0)
-
-        app.buttons["migrationSave"].tap()
-        let save = app.navigationBars.buttons["Save"].firstMatch
-        XCTAssertTrue(save.waitForExistence(timeout: 15), app.debugDescription)
-        save.tap()
-        XCTAssertTrue(banner.waitForNonExistence(timeout: 15), "saved, the phone's own list is gone:\n\(app.debugDescription)")
-        XCTAssertTrue(app.buttons["migrationSave"].waitForNonExistence(timeout: 10), app.debugDescription)
-        let file = try XCTUnwrap(saved.contents["blyglet-follows.opml"], "a file was written with the extension other readers look for: \(saved.contents.keys)")
-        XCTAssertTrue(file.contains(#"xmlUrl="https://feeds.example/feed.xml""#), "and holds the follow deleted here (it was offered as: \(offer)):\n\(file)")
+        for button in ["Cancel", "Save"] {
+            XCTAssertTrue(app.buttons["offerSave"].waitForExistence(timeout: 10), app.debugDescription)
+            app.buttons["offerSave"].tap()
+            let choice = app.navigationBars.buttons[button].firstMatch
+            XCTAssertTrue(choice.waitForExistence(timeout: 15), "iOS asks where to save:\n\(app.debugDescription)")
+            choice.tap()
+            XCTAssertTrue(choice.waitForNonExistence(timeout: 15), app.debugDescription)
+            XCTAssertTrue(app.staticTexts["https://feeds.example/feed.xml"].exists, "\(button) leaves it on offer:\n\(app.debugDescription)")
+            XCTAssertEqual(saved.contents.count, button == "Save" ? 1 : 0)
+        }
+        let file = try XCTUnwrap(saved.contents["blyglet-follows.opml"], "a file with the extension other readers look for: \(saved.contents.keys)")
+        XCTAssertTrue(file.contains(#"xmlUrl="https://feeds.example/feed.xml""#), file)
+        app.buttons["offerLeave"].tap()
+        XCTAssertTrue(banner.waitForNonExistence(timeout: 10), app.debugDescription)
+        XCTAssertTrue(phoneHasItsOwnListAfterDisconnecting(app), "the phone's own list is as it was:\n\(app.debugDescription)")
         app.terminate()
 
         let later = launch("manage", extra: ["-seedFeed", "https://feeds.example/feed.xml"])
         XCTAssertTrue(banner.waitForExistence(timeout: 15))
         banner.tap()
-        later.buttons["migrationLater"].tap()
+        later.buttons["offerLater"].tap()
         XCTAssertTrue(banner.waitForNonExistence(timeout: 10), "put off until the app opens again")
-        later.buttons["blygsButton"].tap()
-        later.buttons["connectedBlyg"].tap()
-        let disconnect = later.buttons["disconnectButton"]
-        XCTAssertTrue(disconnect.scrollIntoView(in: later), later.debugDescription)
-        disconnect.tap()
-        later.buttons["disconnectPlain"].firstMatch.tap()
-        later.navigationBars.buttons.element(boundBy: 0).tap()
-        later.navigationBars.buttons.element(boundBy: 0).tap()
-        XCTAssertTrue(later.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "Following 2 blygs")).firstMatch.waitForExistence(timeout: 10),
-                      "the phone's own list is as it was:\n\(later.debugDescription)")
-    }
-
-    /// Studio follows everything the phone did: nothing needs adding, and the old list still goes only when the person says so.
-    @MainActor
-    func testAListStudioAlreadyHoldsIsDeletedOnlyWhenChosen() throws {
-        let app = launch("manage", extra: ["-seedFeed", "https://elsewhere.example/blyg/"])
-        let banner = app.buttons["migrationBanner"]
-        XCTAssertTrue(banner.waitForExistence(timeout: 15), app.debugDescription)
-        XCTAssertTrue(banner.label.contains("your Studio follows all of it"), banner.label)
-        banner.tap()
-        XCTAssertTrue(app.buttons["migrationDelete"].waitForExistence(timeout: 5), app.debugDescription)
-        XCTAssertFalse(app.buttons["migrationMove"].exists, "there's nothing to add")
-        XCTAssertTrue(app.staticTexts["https://elsewhere.example/blyg/"].exists, "it names what goes")
-        app.buttons["migrationDelete"].tap()
-        XCTAssertTrue(app.buttons["migrationDelete"].waitForNonExistence(timeout: 10), app.debugDescription)
-        XCTAssertTrue(banner.waitForNonExistence(timeout: 10), app.debugDescription)
     }
 
     /// Export follows, saved through iOS's own sheet and read back: the Studio's follows while one is connected, though the

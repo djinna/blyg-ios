@@ -84,7 +84,7 @@ struct BlygDetailView: View {
                                 Button("Disconnect and stop reading from it", role: .destructive) { model.disconnect(origin) }
                                     .accessibilityIdentifier("disconnectPlain")
                             } message: {
-                                Text("Your Studio's list goes with it. This phone can follow the same blygs by itself, as it did before.")
+                                Text("This phone goes back to the list of follows it had. Keep following the same blygs to add your Studio's to it.")
                             }
                         }
                     } else if !connecting && !startConnecting && !replacing {

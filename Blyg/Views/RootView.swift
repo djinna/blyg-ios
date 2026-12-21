@@ -91,11 +91,11 @@ struct RootView: View {
         if LaunchFlags.has(LaunchFlags.resetTintSetting) { UserDefaults.standard.removeObject(forKey: RowWash.storageKey) }
         if LaunchFlags.has(LaunchFlags.openAdd) { showingAdd = true }
         if LaunchFlags.has(LaunchFlags.openAddMine) { addingMine = true }
-        if let seed = LaunchFlags.value(after: LaunchFlags.seedBlyg) {
-            if let origin = try? await model.add(seed), let token = LaunchFlags.value(after: LaunchFlags.connectToken) {
-                try? await model.connect(origin, token: token)
-            }
-        }
+        var seeded: URL?
+        if let seed = LaunchFlags.value(after: LaunchFlags.seedBlyg) { seeded = try? await model.add(seed) }
+        // Before connecting: a phone follows by itself only while no Studio is connected.
+        if let feed = LaunchFlags.value(after: LaunchFlags.seedFeed) { _ = try? await model.add(feed) }
+        if let seeded, let token = LaunchFlags.value(after: LaunchFlags.connectToken) { try? await model.connect(seeded, token: token) }
         // Several hosts get a token here, so only the pretend ones, with nothing kept in the Keychain.
         if LaunchFlags.has(LaunchFlags.useFixtures), LaunchFlags.has(LaunchFlags.inMemory),
            let others = LaunchFlags.value(after: LaunchFlags.alsoConnect) {
@@ -105,7 +105,6 @@ struct RootView: View {
                 }
             }
         }
-        if let feed = LaunchFlags.value(after: LaunchFlags.seedFeed) { _ = try? await model.add(feed) }
         if LaunchFlags.has(LaunchFlags.openComposer) { showingComposer = true }
         if let id = LaunchFlags.value(after: LaunchFlags.openPost),
            let entry = model.timeline.first(where: { $0.document.id == id }) {

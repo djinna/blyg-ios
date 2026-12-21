@@ -169,6 +169,8 @@ extension LibraryModel {
             if let address { unfollowedDuringBlogroll.remove(address) }
             throw error
         }
+        // Off this device's own list too, or disconnecting would bring it back.
+        if let address, reader.isCurrent(source) { deviceFollows.filter { Self.isFollowed($0, in: [address]) }.forEach { remove($0.origin) } }
         await reader.noteUnfollowed(id: id, by: source)
     }
 
@@ -292,11 +294,11 @@ extension LibraryModel {
         OPML.make(title: "Blyglet follows", entries: blygs.map { OPML.Entry(title: $0.title, address: $0.origin, isFeed: $0.isFeed) })
     }
 
-    // MARK: Moving the device's follows to the Studio
+    // MARK: Offering the device's follows to the Studio
 
-    /// The blygs and feeds this device follows on its own while a Studio is the source. A connected blyg is the person's own.
-    /// So is one just added to be connected, whose token is still to come.
-    var deviceFollows: [SavedBlyg] {
+    /// The blygs and feeds this device follows on its own, unused while a Studio is the source. A connected blyg is the person's
+    /// own. So is one just added to be connected, whose token is still to come.
+    private var deviceFollows: [SavedBlyg] {
         readsFromStudio ? library.blygs.filter { !isConnected($0.origin) && !addedToConnect.contains($0.origin) } : []
     }
 
@@ -307,71 +309,30 @@ extension LibraryModel {
         return origin
     }
 
-    /// The device's own list as the person is asked about it. Empty until the Studio has said what it follows: a saved or
-    /// missing list would name blygs that are there already.
-    var followsToSettle: [SavedBlyg] { reader.listIsCurrent ? deviceFollows : [] }
-
-    /// Those of them the Studio doesn't follow.
-    var migrationCandidates: [SavedBlyg] {
+    /// Those of them the Studio doesn't follow, until the offer is settled. Empty until the Studio has said what it follows: a
+    /// saved or missing list would name blygs that are there already.
+    var followsToOffer: [SavedBlyg] {
+        guard reader.listIsCurrent, studio?.followsOffered != true else { return [] }
         let followed = studioFollowed
-        return followsToSettle.filter { !Self.isFollowed($0, in: followed) }
+        return deviceFollows.filter { !Self.isFollowed($0, in: followed) }
     }
 
     private static func isFollowed(_ blyg: SavedBlyg, in followed: Set<URL>) -> Bool {
         followed.contains(blyg.origin) || followed.contains(FeedURL.normalized(blyg.origin))
     }
 
-    struct MigrationResult: Equatable {
-        var moved = 0
-        var alreadyThere = 0
-        /// Left on the device's list: Studio didn't take them.
-        var kept: [NotFollowed] = []
-    }
-
-    /// Adds the follows the person was shown to the Studio, and takes off the device's list only those the Studio has just
-    /// said it holds: in the list it gives now, or as its answer to adding one. The rest stay on the device's list, named, so
-    /// nothing is lost without the person seeing it.
-    func moveFollowsToStudio(adding shown: [SavedBlyg], progress: (Int, Int) -> Void = { _, _ in }) async -> MigrationResult {
-        var result = MigrationResult()
-        func leave(_ blyg: SavedBlyg) {
-            result.kept.append(NotFollowed(name: blyg.title, link: blyg.isFeed ? FeedURL.site(of: blyg.origin) : blyg.origin))
-        }
-        guard let source = studioSource, (try? await reader.readSubscriptions(source)) != nil, reader.isCurrent(source) else {
-            deviceFollows.forEach(leave)
-            return result
-        }
-        let followed = studioFollowed, asked = Set(shown.map(\.origin))
-        var there = Set(deviceFollows.filter { Self.isFollowed($0, in: followed) }.map(\.origin))
-        let rest = deviceFollows.filter { !there.contains($0.origin) }
-        let adding = rest.filter { asked.contains($0.origin) }
-        rest.filter { !asked.contains($0.origin) }.forEach(leave)
-        for (index, blyg) in adding.enumerated() {
-            progress(index, adding.count)
-            if index > 0 { try? await Task.sleep(for: studioFollowPace) }
-            guard self.blyg(blyg.origin) != nil else { continue } // unfollowed on this phone meanwhile
-            do {
-                _ = try await follow(blyg.origin.absoluteString, through: source, backfill: false)
-                result.moved += 1
-                there.insert(blyg.origin)
-            } catch FollowFailure.alreadyFollowed {
-                result.alreadyThere += 1
-                there.insert(blyg.origin)
-            } catch {
-                leave(blyg)
-            }
-        }
-        progress(adding.count, adding.count)
-        if reader.isCurrent(source) { removeFromDevice(there) }
+    /// Adds the follows the person was shown to the Studio, as a blogroll is. The device's own list stays as it is, to go back to
+    /// once the Studio is disconnected.
+    func copyFollowsToStudio(_ shown: [SavedBlyg], progress: (Int, Int) -> Void = { _, _ in }) async -> BlogrollResult {
+        let connection = studioConnection
+        let entries = shown.map { Blogroll.Entry(title: $0.title, feed: $0.origin, page: $0.isFeed ? nil : $0.origin) }
+        let result = await followBlogrollInStudio(BlogrollPlan(toFollow: entries, studio: connection), progress: progress)
+        if result.notFollowed.isEmpty, studioConnection == connection { settleOffer() }
         return result
     }
 
-    /// After these were saved in a file: they are no longer needed on the device's own list.
-    func finishSavingFollows(_ saved: [SavedBlyg]) { removeFromDevice(Set(saved.map(\.origin))) }
-
-    /// Takes these off the device's own list, never a blyg connected since: removing that would remove its token.
-    private func removeFromDevice(_ origins: Set<URL>) {
-        for blyg in deviceFollows where origins.contains(blyg.origin) { remove(blyg.origin) }
-    }
+    /// A Studio that follows everything the device does has nothing to be asked about.
+    func settleEmptyOffer() { if reader.listIsCurrent, followsToOffer.isEmpty { settleOffer() } }
 
     // MARK: Disconnecting
 

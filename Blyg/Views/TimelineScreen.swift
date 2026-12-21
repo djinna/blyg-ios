@@ -11,7 +11,7 @@ struct TimelineScreen: View {
     /// Replying to a feed entry, from its row's long press.
     @State private var replyingTo: ReplyTarget?
     /// Moving this phone's own follows to the Studio it now reads from.
-    @State private var migrating = false
+    @State private var offering = false
 
     var body: some View {
         content
@@ -101,7 +101,7 @@ struct TimelineScreen: View {
             .background(theme.page)
             .refreshable { await model.refreshAll() }
             .sheet(item: $replyingTo) { ComposerView(replyTo: $0) }
-            .sheet(isPresented: $migrating) { MigrationView() }
+            .sheet(isPresented: $offering) { FollowsOfferView() }
             // One-handed posting (tester request, build 2): a bar of its own, so it never sits over a post.
             .safeAreaInset(edge: .bottom) {
                 if !model.postingBlygs.isEmpty {
@@ -204,15 +204,14 @@ struct TimelineScreen: View {
                 .accessibilityIdentifier("followsWaiting")
             }
         }
-        if !model.followsToSettle.isEmpty && !model.migrationPutOff {
-            let only = model.migrationCandidates
-            Button { migrating = true } label: {
-                Label(only.isEmpty ? "This phone's own list is still here, and your Studio follows all of it. Delete or save the list."
-                                   : "This phone follows \(FollowedLine.count(only)) your Studio doesn't. Add or save \(only.count == 1 ? "it" : "them").",
+        let offered = model.offerPutOff ? [] : model.followsToOffer
+        if !offered.isEmpty {
+            Button { offering = true } label: {
+                Label("This phone's own list has \(FollowedLine.count(offered)) your Studio doesn't. Add \(offered.count == 1 ? "it" : "them") to your Studio?",
                       systemImage: "arrow.right.circle")
                     .font(theme.apparatus)
             }
-            .accessibilityIdentifier("migrationBanner")
+            .accessibilityIdentifier("offerBanner")
             .listRowBackground(theme.page)
             .listRowInsets(EdgeInsets(top: 10, leading: 24, bottom: 10, trailing: 16))
         }

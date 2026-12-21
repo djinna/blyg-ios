@@ -392,27 +392,41 @@ final class StudioLiveUITests: XCTestCase {
         keep(app, "unfollowed-elsewhere")
     }
 
-    /// A device that followed a feed by itself: once its Studio is connected, the follow is offered, moved, and only then
-    /// dropped from the device.
+    /// A device that followed a feed by itself: once its Studio is connected, the follow is offered and added there. The device
+    /// keeps its own list, and is back to it when the Studio is disconnected.
     @MainActor
-    func testADevicesOwnFollowMovesToTheStudio() async throws {
+    func testADevicesOwnFollowIsAddedToTheStudioAndStaysOnTheDevice() async throws {
         try await begin()
         let app = newDevice(["-seedFeed", feed])
         connect(app)
         openFeed(app)
-        let banner = app.buttons["migrationBanner"]
+        let banner = app.buttons["offerBanner"]
         XCTAssertTrue(banner.waitForExistence(timeout: 30), app.debugDescription)
         let offered = try await followed()
-        XCTAssertNil(offered, "offering moves nothing")
+        XCTAssertNil(offered, "offering adds nothing")
         banner.tap()
-        XCTAssertTrue(app.buttons["migrationMove"].waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertTrue(app.buttons["offerAdd"].waitForExistence(timeout: 10), app.debugDescription)
         keep(app, "own-follow-offered")
-        app.buttons["migrationMove"].tap()
-        _ = try await eventually("the Studio follows what the phone did") { try await followed() }
-        XCTAssertTrue(app.buttons["migrationDone"].waitForExistence(timeout: 60), app.debugDescription)
-        keep(app, "own-follow-moved")
-        app.buttons["migrationDone"].tap()
+        app.buttons["offerAdd"].tap()
+        let made = try await eventually("the Studio follows what the phone did") { try await followed()?.id }
+        XCTAssertTrue(app.buttons["offerDone"].waitForExistence(timeout: 60), app.debugDescription)
+        keep(app, "own-follow-added")
+        app.buttons["offerDone"].tap()
         XCTAssertTrue(banner.waitForNonExistence(timeout: 10))
+
+        try await remove(made) // unfollowed on another device, it's on no list but the phone's own
+        app.buttons["blygsButton"].tap()
+        pull(app)
+        XCTAssertTrue(lists(app, false), "the Studio's list is the one in use:\n\(app.debugDescription)")
+        app.buttons["connectedBlyg"].firstMatch.tap()
+        let disconnect = app.buttons["disconnectButton"]
+        XCTAssertTrue(disconnect.scrollIntoView(in: app), app.debugDescription)
+        disconnect.tap()
+        app.buttons["disconnectPlain"].firstMatch.tap()
+        XCTAssertTrue(app.buttons["startConnectButton"].waitForExistence(timeout: 10), app.debugDescription)
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+        XCTAssertTrue(lists(app, true), "disconnected, the phone is back to its own list:\n\(app.debugDescription)")
+        keep(app, "own-follow-back")
     }
 
     /// With a token that lacks owner:manage the feed reads as before, and following names the missing box. Needs one,
