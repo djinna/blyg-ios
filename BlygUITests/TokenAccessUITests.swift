@@ -78,6 +78,28 @@ final class TokenAccessUITests: XCTestCase {
         XCTAssertFalse(warning.waitForExistence(timeout: 2), "the new token can post:\n\(app.debugDescription)")
     }
 
+    /// A token Studio rejects: the blyg's page says so in words, not as an error code, and nothing is connected.
+    @MainActor
+    func testARejectedTokenIsSaidInWords() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["-useFixtures", "-inMemoryLibrary", "-seedBlyg", "sample.example", "-openBlyg"]
+        app.launch()
+        let start = app.buttons["startConnectButton"]
+        XCTAssertTrue(start.scrollIntoView(in: app), app.debugDescription)
+        start.tap()
+        let field = app.descendants(matching: .any)["tokenField"]
+        XCTAssertTrue(field.scrollIntoView(in: app), app.debugDescription)
+        field.tap()
+        field.typeText("not-a-studio-token")
+        let connect = app.buttons["connectButton"]
+        XCTAssertTrue(connect.scrollIntoView(in: app), app.debugDescription)
+        connect.tap()
+        let said = app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "didn't accept that token")).firstMatch
+        XCTAssertTrue(said.waitForExistence(timeout: 15), "the rejection is said in words:\n\(app.debugDescription)")
+        XCTAssertTrue(connect.exists, "the token form stays")
+        XCTAssertFalse(app.buttons["disconnectButton"].exists, "nothing was connected")
+    }
+
     @MainActor
     func testTheBlygsPageSaysItsTokenCantPostUntilDisconnected() throws {
         let app = XCUIApplication()

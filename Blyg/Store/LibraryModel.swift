@@ -1158,6 +1158,8 @@ final class LibraryModel {
 
     static func describe(_ error: Error) -> String {
         switch error {
+        // A `catch` without a pattern hands on `any Error`, though `connect` throws only these.
+        case let failure as ConnectFailure: return describe(failure)
         case Syncer.Failure.manifest(let status): return status.map { "Its blyg.json answered \($0)." } ?? "Couldn't reach it."
         case Syncer.Failure.index(let status): return status.map { "Its archive index answered \($0)." } ?? "Couldn't read its archive index."
         case Syncer.Failure.rateLimited: return "It asked us to slow down. Try again later."
