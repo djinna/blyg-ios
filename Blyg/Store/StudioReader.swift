@@ -112,21 +112,25 @@ final class StudioReader {
         }
     }
 
-    /// Pull to refresh: asks Studio to look for new posts now when the token may (it waits for its own schedule
-    /// otherwise), then reads the feed again, and once more when Studio has had time to look.
-    func refresh() async {
-        guard let feed else { return await openIfNeeded() }
-        if let source = source(), source.access.canPoll, (try? await source.client.pollAllSubscriptions()) != nil, isCurrent(source) { lookAgainSoon() }
-        await feed.read()
+    /// Pull to refresh, on the feed in use or on `page`, a blyg's own page: asks Studio to look for new posts now when the
+    /// token may (it waits for its own schedule otherwise), then reads that feed again, and once more when Studio has had
+    /// time to look.
+    func refresh(_ page: StudioFeed? = nil) async {
+        guard let pulled = page ?? feed else { return await openIfNeeded() }
+        if let source = source(), source.connection == pulled.connection, source.access.canPoll,
+           (try? await source.client.pollAllSubscriptions()) != nil, isCurrent(source) { lookAgainSoon(page) }
+        await pulled.read()
     }
 
-    private func lookAgainSoon() {
+    /// Studio looks in everything it follows, so the feed in use is read again too, after a page's pull as after its own.
+    private func lookAgainSoon(_ page: StudioFeed?) {
         lookingAgain?.cancel()
-        lookingAgain = Task { [weak self, looksAgainAfter] in
+        lookingAgain = Task { [weak self, weak page, looksAgainAfter] in
             for wait in looksAgainAfter {
                 try? await Task.sleep(for: wait)
-                guard !Task.isCancelled, let self, let feed else { return }
-                await feed.read()
+                guard !Task.isCancelled, let self else { return }
+                if let page { await page.read() }
+                if let feed { await feed.read() }
             }
         }
     }
@@ -199,7 +203,7 @@ final class StudioReader {
         guard isCurrent(source) else { return }
         if let id = subscription.id { changed[id] = (next(), subscription) }
         await use(subscriptions.filter { $0.id != subscription.id } + [subscription], of: source.origin)
-        if fetchingPosts { lookAgainSoon() }
+        if fetchingPosts { lookAgainSoon(nil) }
     }
 
     func noteUnfollowed(id: String, by source: Source) async {

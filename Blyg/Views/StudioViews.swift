@@ -353,7 +353,10 @@ struct StudioSubscriptionView: View {
             feed = opened
             await Task { await opened?.open() }.value
         }
-        .refreshable { await Task { await feed?.read() }.value }
+        .refreshable {
+            guard let feed else { return }
+            await Task { await model.reader.refresh(feed) }.value
+        }
         .sheet(item: $replyingTo) { ComposerView(replyTo: $0) }
     }
 

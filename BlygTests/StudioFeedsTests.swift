@@ -394,6 +394,29 @@ struct StudioFeedsTests {
         #expect(!readingTransport.keys.contains(poll))
     }
 
+    /// A pull on a followed blyg's page asks Studio to look for new posts as the feed's pull does, when the token may, and
+    /// reads that blyg's posts again, once more after Studio has had time to look (the plan's pull to refresh).
+    @Test(arguments: [true, false])
+    func pullingABlygsPageAsksStudioToLookForNewPostsOnlyWhenTheTokenMay(manage: Bool) async throws {
+        let poll = "POST \(Self.api)/subscriptions/poll"
+        let radioPage = "GET \(Self.api)/reading?sub=\(Self.radio)&limit=50"
+        let (model, transport) = try await studio(manage: manage, answers: [
+            poll: (200, StudioAnswers.polled), radioPage: (200, StudioAnswers.page([StudioAnswers.radio1])),
+        ])
+        model.reader.looksAgainAfter = [.milliseconds(1)]
+        let page = try #require(model.reader.separateFeed(.subscription(id: Self.radio)))
+        await page.open()
+        let before = transport.keys.count
+        transport.queue(radioPage, [(200, StudioAnswers.page([StudioAnswers.radio1]))])
+        transport.set(radioPage, (200, StudioAnswers.page([StudioAnswers.radio2, StudioAnswers.radio1])))
+        await model.reader.refresh(page)
+        await model.reader.lookedAgain()
+        let after = Array(transport.keys.dropFirst(before))
+        #expect(after.first == (manage ? poll : radioPage))
+        #expect(after.filter { $0 == poll }.count == (manage ? 1 : 0))
+        #expect(page.rows.count == (manage ? 2 : 1), "what Studio found after the pull's answer")
+    }
+
     /// Studio answers the request to look for new posts before it has looked, so the feed is read again a little later.
     @Test func postsStudioFindsAfterAnsweringARefreshStillArrive() async throws {
         let (model, transport) = try await studio(manage: true, answers: ["POST \(Self.api)/subscriptions/poll": (200, StudioAnswers.polled)])
