@@ -301,13 +301,15 @@ final class LibraryModel {
     }
 
     private func follow(_ request: FollowRequest) async {
-        let connection = studioConnection
-        if readsFromStudio { await followInStudio(request) } else { await followHere(request) }
-        // Its answer belongs to a source no longer in use and settled nothing, so it can be asked again this launch.
-        if studioConnection != connection { triedRequests.remove(request.id) }
+        let connection = studioConnection, session = reader.session
+        /// Whether its answer still counts. With no Studio before and after, only the session tells that one was read in between.
+        func isSame() -> Bool { studioConnection == connection && reader.session == session }
+        if readsFromStudio { await followInStudio(request, while: isSame) } else { await followHere(request, while: isSame) }
+        // An answer that no longer counts has settled nothing, so the request can be asked again this launch.
+        if !isSame() { triedRequests.remove(request.id) }
     }
 
-    private func followHere(_ request: FollowRequest) async {
+    private func followHere(_ request: FollowRequest, while isSame: () -> Bool) async {
         let address = request.address
         // Gone if it was unfollowed, or added by hand, while the ones before it were followed.
         guard follows.requests().contains(where: { $0.id == request.id }) else { return }
@@ -315,10 +317,10 @@ final class LibraryModel {
         // A retry is one of the app's own lookups, and an address gets one of those per launch.
         if request.tries > 0, unreachableThisLaunch[address] != nil { return countFailure(of: request) }
         do {
-            try await add(address.absoluteString, in: nil, for: request, if: { !self.readsFromStudio })
+            try await add(address.absoluteString, in: nil, for: request, if: isSame)
             save() // also when nothing changed: the write is what clears the request
         } catch {
-            guard !readsFromStudio else { return }
+            guard isSame() else { return }
             if case Resolver.Failure.notFound = error { unreachableThisLaunch[address] = 1 }
             countFailure(of: request)
         }

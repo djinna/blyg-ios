@@ -179,11 +179,10 @@ extension LibraryModel {
 
     /// A share sheet request, followed in the Studio. Nothing here asks again: the sheet already showed the blyg, so only that
     /// blyg is followed, not whatever its address leads to by now.
-    func followInStudio(_ request: FollowRequest) async {
-        let connection = studioConnection
+    func followInStudio(_ request: FollowRequest, while isSame: () -> Bool) async {
         /// Whether an answer still settles this request: it doesn't once the connection asked over has ended, nor when the blyg
         /// was unfollowed or followed by hand while Studio looked.
-        func counts() -> Bool { studioConnection == connection && follows.requests().contains { $0.id == request.id } }
+        func counts() -> Bool { isSame() && follows.requests().contains { $0.id == request.id } }
         guard counts() else { return }
         do {
             let source = try managedSource()
@@ -349,10 +348,10 @@ extension LibraryModel {
 
     /// Disconnects a Studio once this device follows the same blygs by itself, so reading goes on. Returns what it couldn't
     /// follow. Throws, still connected and having followed nothing, when the Studio's list can't be read and none is saved. Throws
-    /// too, following nothing more, once its token is replaced or it's disconnected some other way.
+    /// too, following nothing more, once its session ends: another Studio is read, its token is replaced or it's disconnected.
     func disconnectKeepingFollows(_ origin: URL, progress: (Int, Int) -> Void = { _, _ in }) async throws -> [NotFollowed] {
-        let change = connectionChanges[origin]
-        func isSame() -> Bool { connectionChanges[origin] == change }
+        let connection = connection(to: origin)
+        func isSame() -> Bool { self.connection(to: origin) == connection }
         let list = try await studioList(of: origin).subscriptions
         var missed: [NotFollowed] = []
         for (index, subscription) in list.enumerated() {

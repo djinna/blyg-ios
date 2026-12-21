@@ -163,9 +163,10 @@ nonisolated extension ReadingEntry.Own {
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         id = try c.decode(String.self, forKey: .id)
-        // Studio sends these two only when they're true, so one that's there and can't be read counts as true.
-        `private` = (try? c.decodeIfPresent(Bool.self, forKey: .private) ?? false) ?? true
-        draft = (try? c.decodeIfPresent(Bool.self, forKey: .draft) ?? false) ?? true
+        // Studio sends these two only when they're true, so one that's there counts as true unless it says false: null does too.
+        func isMarked(_ key: CodingKeys) -> Bool { c.contains(key) && (try? c.decode(Bool.self, forKey: key)) != false }
+        `private` = isMarked(.private)
+        draft = isMarked(.draft)
     }
 }
 
