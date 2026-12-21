@@ -9,6 +9,7 @@ struct PostView: View {
     @Environment(LibraryModel.self) private var model
     @Environment(\.openURL) private var openURL
     @Environment(\.theme) private var theme
+    @Environment(\.dynamicTypeSize) private var typeSize
     @State private var replying = false
     @State private var linked: [LinkedPost]?
     @State private var replyPage: URL?
@@ -124,7 +125,10 @@ struct PostView: View {
     }
 
     private var whyNoReply: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 12) {
+        // Beside the words, the button leaves them a column one word wide at the largest sizes.
+        let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
+            : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 12))
+        return layout {
             Text("Reply is off: your Studio didn't send this post whole, and a reply names the version it answers.")
                 .font(.footnote)
                 .frame(maxWidth: .infinity, alignment: .leading)
