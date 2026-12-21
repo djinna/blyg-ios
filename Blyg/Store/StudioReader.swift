@@ -7,11 +7,13 @@ import os
 /// back to the device's own.
 @Observable
 final class StudioReader {
-    /// A Studio and the count of its connection's changes. Whatever was asked over a connection that has since ended, been
-    /// replaced or been switched away from is dropped where its answer arrives, so it can't fill in or bring back another's.
+    /// A Studio, the count of its connection's changes, and the session (`endSession`). Whatever was asked over a connection
+    /// that has since ended, been replaced or been switched away from is dropped where its answer arrives, so it can't fill in
+    /// or bring back another's.
     nonisolated struct Connection: Hashable, Sendable {
         var origin: URL
         var change: Int
+        var session: Int
     }
 
     /// What a request to the Studio needs. It holds the token, so it's made for a request and never for a view to draw from.
@@ -85,10 +87,19 @@ final class StudioReader {
 
     func isCurrent(_ source: Source) -> Bool { connection() == source.connection }
 
+    /// Counts the sessions: the same Studio picked again after another starts a new one, though its connection never changed.
+    private(set) var session = 0
+
+    /// Lets go of all that was read, and of every answer still on its way. For `reconsiderSource` alone.
+    func endSession() {
+        session += 1
+        close()
+    }
+
     private func close() {
         feed = nil
         hoppers = []; subscriptions = []; listRead = nil; listIsCurrent = false
-        themes = [:]; posts = [:]; changed = [:]; letGo = [:]
+        themes = [:]; themesUnderWay = []; posts = [:]; changed = [:]; letGo = [:]
         lookingAgain?.cancel()
     }
 
@@ -245,11 +256,7 @@ final class StudioReader {
     func post(_ id: String, of origin: URL) -> TimelineEntry? {
         guard let studio = studio() else { return nil }
         let names = StudioRows.Names(studio: studio, subscriptions: subscriptions)
-        let from = names.blygs.filter { $0.value.address == origin }.map(\.key) + (origin == studio.origin ? [ReplyQuote.ownSubscription] : [])
-        for subscription in from {
-            if let entry = posts[.init(studio: studio.origin, subscription: subscription, id: id)] { return StudioRows.row(entry, names: names) }
-        }
-        return nil
+        return posts.lazy.filter { $0.key.id == id }.compactMap { StudioRows.row($0.value, names: names) }.first { $0.origin == origin }
     }
 
     // MARK: The blygs' own colors
@@ -273,8 +280,8 @@ final class StudioReader {
                 for _ in 0..<4 { next() }
                 for await (origin, theme) in group { found[origin] = theme; next() }
             }
-            themesUnderWay.subtract(due)
             guard self.connection() == connection else { return }
+            themesUnderWay.subtract(due)
             themes.merge(found) { _, new in new }
             cache.update(connection.origin) { [found] in $0.themes.merge(found) { _, new in new } }
             await feed?.rebuild()
@@ -372,7 +379,8 @@ final class StudioFeed {
     /// Reads the feed from its top, as far as is saved for reading offline. What was showing beyond that stays below it, to be
     /// read again as scrolling reaches it.
     func read() async {
-        guard let reader, let source = reader.source(), source.origin == studio else {
+        guard let reader, reader.connection() == connection else { return }
+        guard let source = reader.source() else {
             sequence += 1
             loading = false
             moreFailure = nil
@@ -473,7 +481,8 @@ final class StudioFeed {
     /// The posts after the last one read, when scrolling reaches the end.
     func loadMore() async {
         guard !loading, let next = cursor else { return }
-        guard let reader, let source = reader.source(), source.origin == studio else { return moreFailure = StudioReader.noToken.message }
+        guard let reader, reader.connection() == connection else { return }
+        guard let source = reader.source() else { return moreFailure = StudioReader.noToken.message }
         let mine = sequence
         loading = true
         moreFailure = nil
@@ -524,7 +533,7 @@ final class StudioFeed {
         stale = true
         if building == nil {
             building = Task {
-                while stale, let reader, let studio = reader.studio(), studio.origin == self.studio {
+                while stale, let reader, let studio = reader.studio(), reader.connection() == connection {
                     stale = false
                     let names = StudioRows.Names(studio: studio, subscriptions: reader.subscriptions)
                     let shown = shown

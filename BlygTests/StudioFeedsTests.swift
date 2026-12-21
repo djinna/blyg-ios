@@ -1,4 +1,5 @@
 import Foundation
+import SwiftUI
 import Testing
 @testable import Blyg
 
@@ -292,6 +293,25 @@ struct StudioFeedsTests {
         #expect(again.entry(forPage: link) == nil)
     }
 
+    /// The posts don't wait for the follow list, so a post can be showing before the list says which blyg it's from.
+    @Test func aLinkToAPostOpensInTheAppBeforeTheFollowListHasAnswered() async throws {
+        let transport = FakeTransport(Self.answers(manage: true, [
+            Self.readingKey: (200, StudioAnswers.page([StudioAnswers.herons])),
+            Self.subscriptionsKey: (200, StudioAnswers.list([StudioAnswers.fieldBookFollowed])),
+        ]))
+        let model = model(transport)
+        try await model.add("sample.example")
+        let list = transport.delay(Self.subscriptionsKey)
+        try await model.connect(Fixtures.origin, token: "secret")
+        await until { !titles(model).isEmpty }
+        #expect(model.reader.subscriptions.isEmpty)
+        let link = StudioAnswers.fieldBookOrigin.appending(path: "f/\(StudioAnswers.heronsId)/")
+        #expect(model.entry(forPage: link)?.document.id == StudioAnswers.heronsId)
+        list.release()
+        await model.sourceChange?.value
+        #expect(model.entry(forPage: link)?.document.id == StudioAnswers.heronsId)
+    }
+
     @Test func aPageThatCantBeReadLeavesTheRowsAndCanBeAskedForAgain() async throws {
         let pages = StudioAnswers.pages(of: 230, path: "reading?limit=50")
         let (model, transport) = try await studio(manage: true, answers: pages)
@@ -516,6 +536,98 @@ struct StudioFeedsTests {
         let kept = await cache.kept(for: Fixtures.origin)
         #expect(kept.lenses.isEmpty && kept.subscriptions.isEmpty && kept.hoppers.isEmpty)
         #expect(model.reader.subscriptions.isEmpty && model.reader.hoppers.isEmpty)
+    }
+
+    /// One Studio picked, then another, then the first again: its connection never changed, but what was asked before the switch
+    /// belongs to a reading that ended (the review of 2026-12-21).
+    @Test func answersFromBeforeASwitchAwayAndBackChangeNothing() async throws {
+        let other = "https://elsewhere.example/blyg/api"
+        let cache = ReadingCache(), follows = MemoryFollowStore()
+        let transport = FakeTransport(Self.answers(manage: true, [
+            "GET \(other)/capabilities": (200, StudioAnswers.capabilities(manage: true).replacingOccurrences(of: Self.api, with: other)),
+            "GET \(other)/reading?limit=50": (200, StudioAnswers.page([StudioAnswers.herons])),
+            "GET \(other)/hoppers": (200, StudioAnswers.hoppers), "GET \(other)/subscriptions": (200, StudioAnswers.list([StudioAnswers.fieldBookFollowed])),
+        ]))
+        let model = model(transport, follows: follows, cache: cache)
+        try await model.add("sample.example")
+        let asked = [Self.readingKey, Self.subscriptionsKey, "GET \(Self.api)/hoppers"]
+        let first = asked.map { transport.delay($0) }
+        try await model.connect(Fixtures.origin, token: "secret")
+        let opening = model.sourceChange
+        await until { first.allSatisfy(\.wasReached) }
+
+        _ = try await model.addToConnect("elsewhere.example/blyg/")
+        try await model.connect(Fixtures.elsewhereOrigin, token: "other")
+        model.setReadingFrom(Fixtures.elsewhereOrigin)
+        await model.sourceChange?.value
+        #expect(titles(model) == ["Field Book"])
+        let shared = follows.followed()
+        #expect(shared.contains(StudioAnswers.fieldBookOrigin))
+
+        let second = asked.map { transport.delay($0) }
+        model.setReadingFrom(Fixtures.origin)
+        await until { second.allSatisfy(\.wasReached) }
+        first.forEach { $0.release() }
+        await opening?.value
+        #expect(titles(model).isEmpty && model.reader.hoppers.isEmpty && model.reader.subscriptions.isEmpty)
+        let kept = await cache.kept(for: Fixtures.origin)
+        #expect(kept.lenses.isEmpty && kept.hoppers.isEmpty && kept.subscriptions.isEmpty)
+        #expect(follows.followed() == shared)
+
+        second.forEach { $0.release() }
+        await model.sourceChange?.value
+        #expect(titles(model) == ["Oak Notes", "Small Radio", "Small Radio"])
+        #expect(model.reader.hoppers.map(\.name) == ["Picks"] && model.reader.subscriptions.count == 2)
+    }
+
+    /// A blyg's page asked for its posts with the token that a new one replaces, and is still open (the review of 2026-12-21).
+    @Test func aBlygsOpenPageIsReadAgainWithANewTokenAndTheOldOnesAnswerIsNotSaved() async throws {
+        let key = "GET \(Self.api)/reading?sub=\(Self.radio)&limit=50"
+        let cache = ReadingCache()
+        let (model, transport) = try await studio(manage: true, answers: [key: (200, StudioAnswers.page([StudioAnswers.radio1]))], cache: cache)
+        func asked() -> [URLRequest] { transport.sent.filter { "GET \($0.url!.absoluteString)" == key } }
+        let old = transport.delay(key)
+        let window = UIWindow(windowScene: try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first))
+        window.rootViewController = UIHostingController(rootView: StudioSubscriptionView(id: Self.radio).environment(model))
+        window.isHidden = false
+        defer { window.isHidden = true }
+        await until { asked().count == 1 }
+        // The page keeps its feed to itself, so a second one like it stands for what its answer does.
+        let feed = try #require(model.reader.separateFeed(.subscription(id: Self.radio)))
+        let reading = Task { await feed.open() }
+        await until { asked().count == 2 }
+
+        let new = transport.delay(key)
+        try await connect(model, token: "newer")
+        await until { new.wasReached }
+        #expect(asked().last?.value(forHTTPHeaderField: "Authorization") == "Bearer newer")
+        old.release()
+        await reading.value
+        #expect(feed.rows.isEmpty)
+        #expect(await cache.kept(for: Fixtures.origin).lenses[feed.lens.storageKey] == nil)
+        new.release()
+    }
+
+    /// A post's whole text and its versions, asked for before the Studio was disconnected or its token replaced (the review of
+    /// 2026-12-21).
+    @Test(arguments: [true, false])
+    func aPostAskedForBeforeItsConnectionChangedIsNotShown(byANewToken: Bool) async throws {
+        let theirs = "GET \(Self.api)/imports/\(StudioAnswers.fieldBook)/\(StudioAnswers.heronsId)"
+        let own = "GET \(Self.api)/items/\(StudioAnswers.ownId)"
+        let (model, transport) = try await studio(manage: true, answers: [
+            Self.readingKey: (200, StudioAnswers.page([StudioAnswers.herons, StudioAnswers.own])),
+            theirs: (200, StudioAnswers.heronsWhole), theirs + "/history": (200, StudioAnswers.heronsHistory), own: (200, StudioAnswers.ownWhole),
+        ])
+        let rows = try #require(model.reader.feed?.rows)
+        #expect(rows.map(\.blygTitle) == ["Field Book", "Sample Notes"])
+        let gates = [theirs, theirs + "/history", own].map { transport.delay($0) }
+        let bodies = rows.map { row in Task { await model.fullDocument(for: row) } }
+        let versions = Task { await model.versionHistory(of: rows[0]) }
+        await until { gates.allSatisfy(\.wasReached) }
+        if byANewToken { try await connect(model, token: "newer") } else { model.disconnect(Fixtures.origin) }
+        gates.forEach { $0.release() }
+        for body in bodies { #expect(await body.value == nil) }
+        #expect(await versions.value.isEmpty)
     }
 
     /// Two Studios connected: a post opened from the first one's feed after the other was picked is still the first one's.

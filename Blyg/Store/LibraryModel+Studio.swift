@@ -16,7 +16,9 @@ extension LibraryModel {
 
     var studioConnection: StudioReader.Connection? { studio.map { connection(to: $0.origin) } }
 
-    private func connection(to origin: URL) -> StudioReader.Connection { .init(origin: origin, change: connectionChanges[origin] ?? 0) }
+    private func connection(to origin: URL) -> StudioReader.Connection {
+        .init(origin: origin, change: connectionChanges[origin] ?? 0, session: reader.session)
+    }
 
     /// The same with its token from the Keychain, for a request. Views ask `studio`: a Keychain read blocks.
     var studioSource: StudioReader.Source? { studio.flatMap { source(of: $0) } }
@@ -42,11 +44,14 @@ extension LibraryModel {
     func reconsiderSource(newToken: Bool = false) {
         let now = studio?.origin
         let before = readingStudio
+        let lens = reader.lens
         readingStudio = now
+        // Before the share sheet's list is written, so that one Studio's list is never written as another's.
+        if now != before || newToken { reader.endSession() }
         publishFollows()
         if now != nil {
             if now != before { sourceChange = Task { await reader.openIfNeeded() } }
-            else if newToken { sourceChange = Task { await reader.show(reader.lens) } }
+            else if newToken { sourceChange = Task { await reader.show(lens) } }
         } else if before != nil {
             sourceChange = Task { await reader.openIfNeeded(); await refreshAll() }
         }
@@ -92,21 +97,23 @@ extension LibraryModel {
     // MARK: Whole posts
 
     /// The whole of a post in Studio's feed, whose row carries only what the feed shows: its author, its first date, its
-    /// own citation and, for the owner's own, its version. Nil for a row that isn't Studio's, and when Studio can't be asked.
+    /// own citation and, for the owner's own, its version. Nil for a row that isn't Studio's, when Studio can't be asked, and
+    /// when its connection has changed since.
     func fullDocument(for entry: TimelineEntry) async -> ItemDocument? {
         guard let item = entry.studioItem, let source = source(for: item) else { return nil }
-        if item.subscription == ReplyQuote.ownSubscription {
-            guard var document = try? await source.client.getPublishedItem(id: item.id, origin: source.origin) else { return nil }
-            document.author = blyg(source.origin)?.manifest.author
-            return document
-        }
-        return try? await source.client.getImportedItem(subscription: item.subscription, id: item.id, origin: entry.origin)
+        let isOwn = item.subscription == ReplyQuote.ownSubscription
+        let found = isOwn ? try? await source.client.getPublishedItem(id: item.id, origin: source.origin)
+            : try? await source.client.getImportedItem(subscription: item.subscription, id: item.id, origin: entry.origin)
+        guard var document = found, connection(to: source.origin) == source.connection else { return nil }
+        if isOwn { document.author = blyg(source.origin)?.manifest.author }
+        return document
     }
 
     /// The versions of a followed post, with their notes. Studio asks the post's own blyg, so this can take longer than the post.
     func versionHistory(of entry: TimelineEntry) async -> [ItemDocument.ChangelogEntry] {
         guard let item = entry.studioItem, item.subscription != ReplyQuote.ownSubscription, let source = source(for: item) else { return [] }
-        return (try? await source.client.getImportedHistory(subscription: item.subscription, id: item.id)) ?? []
+        let versions = try? await source.client.getImportedHistory(subscription: item.subscription, id: item.id)
+        return connection(to: source.origin) == source.connection ? versions ?? [] : []
     }
 
     /// The Studio a row came from, which needn't be the one being read by the time the row is opened.
@@ -371,7 +378,7 @@ extension LibraryModel {
     /// Disconnects a Studio once this device follows the same blygs by itself, so reading goes on. Returns what it couldn't
     /// follow. Throws, still connected and having followed nothing, when the Studio's list can't be read and none is saved.
     func disconnectKeepingFollows(_ origin: URL, progress: (Int, Int) -> Void = { _, _ in }) async throws -> [NotFollowed] {
-        let connection = connection(to: origin)
+        let connection = connectionChanges[origin]
         let list = try await studioList(of: origin).subscriptions
         var missed: [NotFollowed] = []
         for (index, subscription) in list.enumerated() {
@@ -384,7 +391,7 @@ extension LibraryModel {
             }
         }
         progress(list.count, list.count)
-        if connection == self.connection(to: origin) { disconnect(origin) }
+        if connection == connectionChanges[origin] { disconnect(origin) }
         return missed
     }
 }

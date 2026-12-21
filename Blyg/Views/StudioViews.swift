@@ -347,10 +347,11 @@ struct StudioSubscriptionView: View {
         .background(theme.page)
         .navigationTitle(name)
         .navigationBarTitleDisplayMode(.inline)
-        .task(id: id) {
-            guard feed == nil, let opened = model.reader.separateFeed(.subscription(id: id)) else { return }
+        .task(id: model.studioConnection) {
+            guard feed?.connection != model.studioConnection else { return }
+            let opened = model.reader.separateFeed(.subscription(id: id))
             feed = opened
-            await Task { await opened.open() }.value
+            await Task { await opened?.open() }.value
         }
         .refreshable { await Task { await feed?.read() }.value }
         .sheet(item: $replyingTo) { ComposerView(replyTo: $0) }

@@ -224,7 +224,7 @@
   - **The whole post and its notes are two requests:** `GET /imports/{sub}/{id}` for the post and its `/history` for the version notes, which the first answer doesn't hold. Your own posts aren't there (404): they come from `GET /items/{id}`.
   - **A feed can hold drafts and private posts** (a hopper does), so a row says DRAFT or PRIVATE and `ReadingCache` leaves it out of what's saved.
   - **The phone's own list is never deleted by itself,** not even when the Studio holds all of it: the person chooses, and what goes is checked against the Studio's own list, or what was written to the file.
-  - **An answer belongs to the connection that asked for it** (`StudioReader.Connection`: the Studio and which connection to it). One that arrives after a disconnect, a new token or a switch to another Studio changes nothing and saves nothing.
+  - **An answer belongs to the connection that asked for it** (`StudioReader.Connection`: the Studio, which connection to it, and the session). A session ends when the Studio being read changes, gets a new token or is disconnected, so an answer that arrives after that changes nothing and saves nothing, even once the same Studio is picked again.
   - **What Add shows is what it follows:** the address, the blyg found there and the Studio are kept together, and the button follows those, whatever the field says by then.
   - **A blyg let go on any device is let go everywhere:** its posts leave the open feeds, the saved ones and any page read from an answer older than that.
   - **An unfollow wins over a blogroll being followed through the Studio,** as rule 1 below has it for the phone's own.
