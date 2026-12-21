@@ -417,6 +417,59 @@ struct StudioFeedsTests {
         #expect(page.rows.count == (manage ? 2 : 1), "what Studio found after the pull's answer")
     }
 
+    /// A Feed pull or a follow while a blyg page's later read is waiting starts the wait again without dropping the page,
+    /// and asks Studio nothing more (the review of 2026-12-21).
+    @Test(arguments: [false, true])
+    func aPagesLaterReadOutlivesAFeedPullOrAFollowMeanwhile(byAFollow: Bool) async throws {
+        let poll = "POST \(Self.api)/subscriptions/poll"
+        let radioPage = "GET \(Self.api)/reading?sub=\(Self.radio)&limit=50"
+        let (model, transport) = try await studio(manage: true, answers: [
+            poll: (200, StudioAnswers.polled), radioPage: (200, StudioAnswers.page([StudioAnswers.radio1])),
+            Self.followKey: (200, StudioAnswers.previewFollow),
+        ])
+        let page = try #require(model.reader.separateFeed(.subscription(id: Self.radio)))
+        await page.open()
+        model.reader.looksAgainAfter = [.seconds(600)]
+        await model.reader.refresh(page)
+        model.reader.looksAgainAfter = [.milliseconds(1)]
+        transport.set(radioPage, (200, StudioAnswers.page([StudioAnswers.radio2, StudioAnswers.radio1])))
+        if byAFollow {
+            let found = try await model.studioFollowPreview("smallradio.example")
+            transport.set(Self.followKey, (201, StudioAnswers.followed))
+            _ = try await model.studioFollow(found)
+        } else {
+            await model.refreshAll()
+        }
+        await model.reader.lookedAgain()
+        #expect(page.rows.count == 2, "the page shows what Studio found after its pull")
+        #expect(transport.keys.filter { $0 == poll }.count == (byAFollow ? 1 : 2))
+    }
+
+    /// A page's later read under way as its session ends (a new token here) goes no further: the new session's feed is read
+    /// only by that session (the review of 2026-12-21).
+    @Test func aLaterReadFromAnEndedSessionNeverReadsTheNextSessionsFeed() async throws {
+        let radioPage = "GET \(Self.api)/reading?sub=\(Self.radio)&limit=50"
+        let (model, transport) = try await studio(manage: true, answers: [
+            "POST \(Self.api)/subscriptions/poll": (200, StudioAnswers.polled), radioPage: (200, StudioAnswers.page([StudioAnswers.radio1])),
+        ])
+        let page = try #require(model.reader.separateFeed(.subscription(id: Self.radio)))
+        await page.open()
+        model.reader.looksAgainAfter = [.milliseconds(1)]
+        let held = transport.delay(radioPage)
+        let pulling = Task { await model.reader.refresh(page) }
+        await until { transport.keys.filter { $0 == radioPage }.count == 3 } // its opening, the pull's read and the later one
+        try await connect(model, token: "newer")
+        func newFeedReads() -> Int {
+            transport.sent.filter { "GET \($0.url!.absoluteString)" == Self.readingKey && $0.value(forHTTPHeaderField: "Authorization") == "Bearer newer" }.count
+        }
+        let ownReads = newFeedReads()
+        held.release()
+        await pulling.value
+        await model.reader.lookedAgain()
+        #expect(ownReads > 0, "the new session read its own feed")
+        #expect(newFeedReads() == ownReads, "the ended session's later read stopped at the page")
+    }
+
     /// Studio answers the request to look for new posts before it has looked, so the feed is read again a little later.
     @Test func postsStudioFindsAfterAnsweringARefreshStillArrive() async throws {
         let (model, transport) = try await studio(manage: true, answers: ["POST \(Self.api)/subscriptions/poll": (200, StudioAnswers.polled)])

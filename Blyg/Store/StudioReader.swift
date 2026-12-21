@@ -50,6 +50,8 @@ final class StudioReader {
     @ObservationIgnored private var themes: [URL: PublicTheme] = [:]
     @ObservationIgnored private var themesUnderWay: Set<URL> = []
     @ObservationIgnored private var lookingAgain: Task<Void, Never>?
+    /// Blygs' pages pulled since the later reads were last done. A later pull or follow restarts the wait, and must not drop them.
+    @ObservationIgnored private let pagesToReadAgain = NSHashTable<StudioFeed>.weakObjects()
     /// The feed in use and any beside it (`separateFeed`), for as long as something shows them.
     @ObservationIgnored private let feeds = NSHashTable<StudioFeed>.weakObjects()
     /// The public blyg posts in hand from any of the Studio's feeds, so a link to one opens here whichever feed is showing.
@@ -101,6 +103,7 @@ final class StudioReader {
         hoppers = []; subscriptions = []; listRead = nil; listIsCurrent = false
         themes = [:]; themesUnderWay = []; posts = [:]; changed = [:]; letGo = [:]
         lookingAgain?.cancel()
+        pagesToReadAgain.removeAllObjects()
     }
 
     /// A feed beside the one in use: one blyg's own posts, for its page.
@@ -124,14 +127,20 @@ final class StudioReader {
 
     /// Studio looks in everything it follows, so the feed in use is read again too, after a page's pull as after its own.
     private func lookAgainSoon(_ page: StudioFeed?) {
+        if let page { pagesToReadAgain.add(page) }
         lookingAgain?.cancel()
-        lookingAgain = Task { [weak self, weak page, looksAgainAfter] in
+        let asked = connection()
+        lookingAgain = Task { [weak self, looksAgainAfter] in
             for wait in looksAgainAfter {
                 try? await Task.sleep(for: wait)
-                guard !Task.isCancelled, let self else { return }
-                if let page { await page.read() }
-                if let feed { await feed.read() }
+                guard let self else { return }
+                for shown in pagesToReadAgain.allObjects + [feed].compactMap(\.self) {
+                    // Checked before each read, as one can end the session while another is under way.
+                    guard !Task.isCancelled, connection() == asked, shown.connection == asked else { return }
+                    await shown.read()
+                }
             }
+            if !Task.isCancelled { self?.pagesToReadAgain.removeAllObjects() }
         }
     }
 
