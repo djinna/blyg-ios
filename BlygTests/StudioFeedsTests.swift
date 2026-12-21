@@ -418,7 +418,7 @@ struct StudioFeedsTests {
     }
 
     /// A Feed pull or a follow while a blyg page's later read is waiting starts the wait again without dropping the page,
-    /// and asks Studio nothing more (the review of 2026-12-21).
+    /// and asks Studio nothing more.
     @Test(arguments: [false, true])
     func aPagesLaterReadOutlivesAFeedPullOrAFollowMeanwhile(byAFollow: Bool) async throws {
         let poll = "POST \(Self.api)/subscriptions/poll"
@@ -446,7 +446,7 @@ struct StudioFeedsTests {
     }
 
     /// A page's later read under way as its session ends (a new token here) goes no further: the new session's feed is read
-    /// only by that session (the review of 2026-12-21).
+    /// only by that session.
     @Test func aLaterReadFromAnEndedSessionNeverReadsTheNextSessionsFeed() async throws {
         let radioPage = "GET \(Self.api)/reading?sub=\(Self.radio)&limit=50"
         let (model, transport) = try await studio(manage: true, answers: [
@@ -468,6 +468,31 @@ struct StudioFeedsTests {
         await model.reader.lookedAgain()
         #expect(ownReads > 0, "the new session read its own feed")
         #expect(newFeedReads() == ownReads, "the ended session's later read stopped at the page")
+    }
+
+    /// A follow Studio accepted, whose list update is under way as another Studio is picked, leaves that Studio's session
+    /// alone: no later read of its feed, and no restart of its wait.
+    @Test func aFollowFinishingAsAnotherStudioIsPickedStartsNoLaterReadThere() async throws {
+        let (model, transport, _) = try await twoStudios()
+        transport.set(Self.followKey, (200, StudioAnswers.previewFollow))
+        model.reader.looksAgainAfter = [.milliseconds(1)]
+        let found = try await model.studioFollowPreview("smallradio.example")
+        transport.set(Self.followKey, (201, StudioAnswers.followed))
+        // The list update tells the app the list changed, then waits for the open feeds' rows: the person picks the other
+        // Studio there, after the follow's own check that its session is current.
+        let listChanged = model.reader.onListChanged
+        var picked = false
+        model.reader.onListChanged = { [weak model] in
+            listChanged()
+            if !picked { picked = true; model?.setReadingFrom(Fixtures.elsewhereOrigin) }
+        }
+        let otherFeed = "GET \(Self.other)/reading?limit=50"
+        let before = transport.keys.filter { $0 == otherFeed }.count
+        try await model.studioFollow(found)
+        await model.sourceChange?.value
+        await model.reader.lookedAgain()
+        #expect(picked)
+        #expect(transport.keys.filter { $0 == otherFeed }.count == before + 1, "the other Studio's feed is read only as it opens")
     }
 
     /// Studio answers the request to look for new posts before it has looked, so the feed is read again a little later.
@@ -634,7 +659,7 @@ struct StudioFeedsTests {
     }
 
     /// One Studio picked, then another, then the first again: its connection never changed, but what was asked before the switch
-    /// belongs to a reading that ended (the review of 2026-12-21).
+    /// belongs to a reading that ended.
     @Test func answersFromBeforeASwitchAwayAndBackChangeNothing() async throws {
         let other = "https://elsewhere.example/blyg/api"
         let cache = ReadingCache(), follows = MemoryFollowStore()
@@ -675,7 +700,7 @@ struct StudioFeedsTests {
         #expect(model.reader.hoppers.map(\.name) == ["Picks"] && model.reader.subscriptions.count == 2)
     }
 
-    /// A blyg's page asked for its posts with the token that a new one replaces, and is still open (the review of 2026-12-21).
+    /// A blyg's page asked for its posts with the token that a new one replaces, and is still open.
     @Test func aBlygsOpenPageIsReadAgainWithANewTokenAndTheOldOnesAnswerIsNotSaved() async throws {
         let key = "GET \(Self.api)/reading?sub=\(Self.radio)&limit=50"
         let cache = ReadingCache()
@@ -705,8 +730,7 @@ struct StudioFeedsTests {
         new.release()
     }
 
-    /// A post's whole text and its versions, asked for before the Studio was disconnected or its token replaced (the review of
-    /// 2026-12-21).
+    /// A post's whole text and its versions, asked for before the Studio was disconnected or its token replaced.
     @Test(arguments: [true, false])
     func aPostAskedForBeforeItsConnectionChangedIsNotShown(byANewToken: Bool) async throws {
         let theirs = "GET \(Self.api)/imports/\(StudioAnswers.fieldBook)/\(StudioAnswers.heronsId)"
@@ -925,7 +949,7 @@ struct StudioFeedsTests {
         #expect(follows.requests().map(\.tries) == [1]) // tried again at the next launch, as without a Studio
     }
 
-    /// The third review of 2026-12-21: on its last try, a request is asked of the Studio, and before the answer comes its token is
+    /// On its last try, a request is asked of the Studio, and before the answer comes its token is
     /// replaced or another Studio is picked. That answer neither clears the request nor uses up the try, and it's asked again.
     @Test(arguments: [(0, (200, StudioAnswers.previewFieldBook)), (0, (-1, "")), (1, (201, StudioAnswers.fieldBookFollowed)),
                       (1, (409, StudioAnswers.conflict)), (1, (422, StudioAnswers.unreachable))], [true, false])
@@ -1191,7 +1215,7 @@ struct StudioFeedsTests {
         #expect(Blogroll.entries(in: own.data).map(\.title) == ["Sample Notes"])
     }
 
-    /// The third review of 2026-12-21: another Studio is picked while the first one's list is being asked for. Neither that list
+    /// Another Studio is picked while the first one's list is being asked for. Neither that list
     /// nor the saved copy of it is handed over as the list in use.
     @Test(arguments: [(200, StudioAnswers.subscriptions), (-1, "")])
     func aListAskedForBeforeASwitchIsNotExported(status: Int, body: String) async throws {
@@ -1229,7 +1253,7 @@ struct StudioFeedsTests {
         #expect(!model.readsFromStudio && !model.isConnected(Fixtures.origin))
     }
 
-    /// The third review of 2026-12-21: the token is replaced or another Studio is picked while the list is asked for, or while a
+    /// The token is replaced or another Studio is picked while the list is asked for, or while a
     /// blyg on it is looked up. What arrives after that is followed by nobody, and the Studio stays connected.
     @Test(arguments: [true, false], [true, false])
     func keepingTheSameBlygsStopsWhenTheConnectionEnds(whileReadingTheList: Bool, byANewToken: Bool) async throws {

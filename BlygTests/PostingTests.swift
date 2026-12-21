@@ -6,7 +6,9 @@ import Testing
 final class FakeTransport: HTTPTransport, @unchecked Sendable {
     private let lock = NSLock()
     private var answers: [String: (Int, String)]
-    private(set) var sent: [URLRequest] = []
+    private var requests: [URLRequest] = []
+    /// What was sent so far. Requests still under way can be sent while a test reads it, hence the lock.
+    var sent: [URLRequest] { lock.withLock { requests } }
     private var onMain: [String] = []
     private var gates: [String: Gate] = [:]
 
@@ -33,13 +35,13 @@ final class FakeTransport: HTTPTransport, @unchecked Sendable {
     func queue(_ key: String, _ next: [(Int, String)]) { lock.withLock { queued[key] = next } }
     private var queued: [String: [(Int, String)]] = [:]
 
-    var keys: [String] { lock.withLock { sent.map { "\($0.httpMethod ?? "") \($0.url!.absoluteString)" } } }
+    var keys: [String] { lock.withLock { requests.map { "\($0.httpMethod ?? "") \($0.url!.absoluteString)" } } }
 
     func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
         let key = "\(request.httpMethod ?? "GET") \(request.url!.absoluteString)"
         let main = onMainThread()
         let gate = lock.withLock { () -> Gate? in
-            sent.append(request)
+            requests.append(request)
             if main { onMain.append(key) }
             return gates[key]
         }

@@ -121,15 +121,17 @@ final class StudioReader {
     func refresh(_ page: StudioFeed? = nil) async {
         guard let pulled = page ?? feed else { return await openIfNeeded() }
         if let source = source(), source.connection == pulled.connection, source.access.canPoll,
-           (try? await source.client.pollAllSubscriptions()) != nil, isCurrent(source) { lookAgainSoon(page) }
+           (try? await source.client.pollAllSubscriptions()) != nil { lookAgainSoon(page, in: source.connection) }
         await pulled.read()
     }
 
     /// Studio looks in everything it follows, so the feed in use is read again too, after a page's pull as after its own.
-    private func lookAgainSoon(_ page: StudioFeed?) {
+    /// `asked` is the session the pull or follow began in: its callers have awaited since, and one that has ended must leave
+    /// the next session's wait and pages as they are.
+    private func lookAgainSoon(_ page: StudioFeed?, in asked: Connection) {
+        guard connection() == asked else { return }
         if let page { pagesToReadAgain.add(page) }
         lookingAgain?.cancel()
-        let asked = connection()
         lookingAgain = Task { [weak self, looksAgainAfter] in
             for wait in looksAgainAfter {
                 try? await Task.sleep(for: wait)
@@ -212,7 +214,7 @@ final class StudioReader {
         guard isCurrent(source) else { return }
         if let id = subscription.id { changed[id] = (next(), subscription) }
         await use(subscriptions.filter { $0.id != subscription.id } + [subscription], of: source.origin)
-        if fetchingPosts { lookAgainSoon(nil) }
+        if fetchingPosts { lookAgainSoon(nil, in: source.connection) }
     }
 
     func noteUnfollowed(id: String, by source: Source) async {
