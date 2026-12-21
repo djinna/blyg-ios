@@ -1,5 +1,6 @@
 #if DEBUG
 import Foundation
+import Synchronization
 
 /// A fictional blyg for tests and screenshots: https://sample.example/ (a reserved domain).
 /// It reproduces the shapes met on live blygs, not their content: URLs with a leading space,
@@ -287,6 +288,10 @@ nonisolated enum Fixtures {
     static let readingOperations = #"["createItem","getCapabilities","listContacts","listHoppers","listReading","listSubscriptions","preview","publishItem","updateItem","uploadMedia"]"#
     static let manageOperations = #"["createItem","createSubscription","deleteSubscription","getCapabilities","listContacts","listHoppers","listReading","listSubscriptions","pollAllSubscriptions","preview","publishItem","updateItem","uploadMedia"]"#
     static let draftId = "6d6d6d6d6d6d6d6d6d6d6d6d6d"
+    /// The owner's own public post in the fixture Studio's hopper. Studio's first answer for it whole fails, as one over a
+    /// dropped connection would, and the next one doesn't, so a UI test can try again.
+    static let ownPostId = "7e7e7e7e7e7e7e7e7e7e7e7e7e"
+    private static let ownPostAsked = Mutex(0)
     static let apiResponses: [String: Response] = [
         "GET https://sample.example/api/capabilities": Response(status: 200, contentType: "application/json", body: """
             {"contractVersion":"5.14.0","endpoints":{"publicBase":"https://sample.example","studio":"https://sample.example/studio","api":"https://sample.example/api"},"operations":\(postingOperations)}
@@ -374,6 +379,7 @@ nonisolated enum Fixtures {
             entry("sub-elsewhere", "Elsewhere Journal", elsewherePost, "2026-11-21T10:00:00Z", "https://elsewhere.example/blyg/f/\(elsewherePost)/", elsewhereWords, l0: false, version: 2),
             entry("sub-radio", "Small Radio", "radio-1", "2026-11-20T10:00:00Z", "https://smallradio.example/1", "Radio one", l0: true),
         ]
+        let ownPost = #"{"source":"own","kind":"fragment","withdrawn":false,"l0":false,"contentHtml":"<p>My own post in Picks</p>","displayAt":"2026-11-18T10:00:00Z","own":{"id":"\#(ownPostId)","kind":"fragment","withdrawn":false,"updated":"2026-11-18T10:00:00Z"},"key":"own:\#(ownPostId)"}"#
         let draft = #"{"source":"own","kind":"fragment","withdrawn":false,"l0":false,"contentHtml":"<p>Not published yet</p>","displayAt":"2026-11-19T10:00:00Z","own":{"id":"\#(draftId)","kind":"fragment","withdrawn":false,"updated":"2026-11-19T10:00:00Z","draft":true},"key":"own:\#(draftId)"}"#
         func page(_ items: [String]) -> Response { Response(status: 200, contentType: json, body: #"{"items":[\#(items.joined(separator: ","))],"page":{"limit":50,"nextCursor":null},"readState":true,"readStateClear":true}"#) }
         let denied = Response(status: 403, contentType: json, body: #"{"code":"forbidden","message":"insufficient scope"}"#)
@@ -382,9 +388,14 @@ nonisolated enum Fixtures {
             let query = url.query() ?? ""
             if query.contains("sub=sub-radio") { return page([all[0], all[2]]) }
             if query.contains("sub=") { return page([all[1]]) }
-            if query.contains("hopper=") { return page([all[1], draft]) }
+            if query.contains("hopper=") { return page([all[1], draft, ownPost]) }
             if query.contains("mentions=true") || query.contains("shelf=true") || query.contains("background=true") { return page([]) }
             return page(all)
+        case ("GET", "items/\(ownPostId)"):
+            if ownPostAsked.withLock({ asked in asked += 1; return asked == 1 }) {
+                return Response(status: 503, contentType: json, body: #"{"code":"unavailable","message":"unavailable"}"#)
+            }
+            return Response(status: 200, contentType: json, body: #"{"id":"\#(ownPostId)","revision":1,"kind":"fragment","status":"public","created":"2026-11-18T10:00:00Z","updated":"2026-11-18T10:00:00Z","version":1,"contentMd":"My own post in Picks","dirty":false,"stubOf":null,"media":[],"publishedMedia":[],"published":{"kind":"fragment","itemId":"\#(ownPostId)","version":1,"contentMd":"My own post in Picks","contentHtml":"<p>My own post in Picks</p>","publishedAt":"2026-11-18T10:00:00Z","note":null,"transclusions":[],"pinned":false,"pinnedAt":null,"stubOf":null,"stubCite":null,"noteGenerated":false}}"#)
         case ("GET", "imports/sub-elsewhere/\(elsewherePost)"):
             return Response(status: 200, contentType: json, body: #"{"subscriptionId":"sub-elsewhere","remoteId":"\#(elsewherePost)","kind":"fragment","state":"current","version":2,"created":"2026-11-17T14:00:00Z","updated":"2026-11-21T10:00:00Z","contentHtml":"<p>\#(elsewhereWords)</p>","page":"f/\#(elsewherePost)/","author":{"name":"Eli Elsewhere"},"media":[],"transclusions":null,"stubOf":null}"#)
         case ("GET", "imports/sub-elsewhere/\(elsewherePost)/history"):

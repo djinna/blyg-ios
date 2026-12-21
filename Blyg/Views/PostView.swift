@@ -13,6 +13,8 @@ struct PostView: View {
     @State private var linked: [LinkedPost]?
     @State private var replyPage: URL?
     @State private var quotePages: [LinkedPosts.Candidate: URL] = [:]
+    /// The owner's own post from Studio's feed couldn't be read whole, which alone carries the version a reply names.
+    @State private var wholeUnread = false
 
     init(entry: TimelineEntry) { row = entry }
 
@@ -42,7 +44,11 @@ struct PostView: View {
 
     /// Asked only when the row doesn't hold the whole post already. Its versions come last: Studio asks the post's blyg for them.
     private func loadWhole() async {
-        guard let found = await model.fullDocument(for: row) else { return }
+        guard let found = await model.fullDocument(for: row) else {
+            wholeUnread = !Task.isCancelled && entry.document.version < 1
+            return
+        }
+        wholeUnread = false
         if found.version != whole?.version || found.contentHTML != whole?.contentHTML { whole = found }
         guard found.version > 1, found.changelog.isEmpty else { return }
         let versions = await model.versionHistory(of: row)
@@ -73,6 +79,9 @@ struct PostView: View {
         .task(id: row.id) { await loadWhole() }
         .accessibilityIdentifier("postWebView")
         .background(theme.page.ignoresSafeArea())
+        .safeAreaInset(edge: .bottom) {
+            if wholeUnread, !model.postingBlygs.isEmpty, entry.notPublic == nil, entry.document.version < 1 { whyNoReply }
+        }
         .sheet(isPresented: $replying) {
             // The author's own words: a quote baked into the post (§10) is someone else's, so it isn't offered.
             // A feed entry's reply is a {url} stub (§13.6), and Studio quotes only from a blyg it subscribes to.
@@ -112,6 +121,24 @@ struct PostView: View {
                 .accessibilityIdentifier("postMoreMenu")
             }
         }
+    }
+
+    private var whyNoReply: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 12) {
+            Text("Reply is off: your Studio didn't send this post whole, and a reply names the version it answers.")
+                .font(.footnote)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            Button("Try again") {
+                wholeUnread = false
+                Task { await loadWhole() }
+            }
+            .font(.footnote.weight(.semibold))
+            .accessibilityIdentifier("retryWholePost")
+        }
+        .padding(12)
+        .background(.bar)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("replyNeedsWholePost")
     }
 }
 

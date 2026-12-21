@@ -48,6 +48,27 @@ final class StudioFeedsUITests: XCTestCase {
         XCTAssertTrue(draft.label.contains("DRAFT"), draft.label)
     }
 
+    /// The owner's own post, whose version only the whole post carries, and Studio's first answer for it whole fails:
+    /// Reply says why it's off and offers to try again, and turns on only once the version is read.
+    @MainActor
+    func testReplyToTheOwnersOwnPostSaysWhyItWaitsAndTriesAgain() throws {
+        let app = launch("manage")
+        let picker = app.buttons["feedPicker"]
+        XCTAssertTrue(picker.waitForExistence(timeout: 15), app.debugDescription)
+        picker.tap()
+        app.buttons["Picks"].tap()
+        let row = app.buttons.matching(NSPredicate(format: "identifier == 'timelineRow' AND label CONTAINS 'My own post in Picks'")).firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 10), app.debugDescription)
+        row.tap()
+        let why = app.descendants(matching: .any)["replyNeedsWholePost"]
+        XCTAssertTrue(why.waitForExistence(timeout: 15), "it says why Reply is off:\n\(app.debugDescription)")
+        let reply = app.buttons["replyButton"]
+        XCTAssertFalse(reply.isEnabled, "no reply without the post's version")
+        app.buttons["retryWholePost"].tap()
+        XCTAssertTrue(why.waitForNonExistence(timeout: 15), app.debugDescription)
+        XCTAssertTrue(reply.isEnabled, "the version is read, so Reply is on:\n\(app.debugDescription)")
+    }
+
     /// Studio's feed carries a post's text and version, not its versions' notes: the post page asks Studio for the rest.
     @MainActor
     func testAPostFromStudiosFeedOpensWithItsAuthorAndVersionNote() throws {

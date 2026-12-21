@@ -97,8 +97,8 @@ extension LibraryModel {
     // MARK: Whole posts
 
     /// The whole of a post in Studio's feed, whose row carries only what the feed shows: its author, its first date, its
-    /// own citation and, for the owner's own, its version. Nil for a row that isn't Studio's, when Studio can't be asked, and
-    /// when its connection has changed since.
+    /// own citation and, for a followed post, its version. The owner's own row has no version, which a reply names, until
+    /// this reads it. Nil for a row that isn't Studio's, when Studio can't be asked, and when its connection has changed since.
     func fullDocument(for entry: TimelineEntry) async -> ItemDocument? {
         guard let item = entry.studioItem, let source = source(for: item) else { return nil }
         let isOwn = item.subscription == ReplyQuote.ownSubscription
