@@ -49,6 +49,7 @@ enum StudioAnswers {
     static let ownWhole = #"{"id":"35rjch4byy4m4nnb9jsfee77gc","revision":2,"kind":"fragment","status":"public","created":"2026-12-20T19:19:32Z","updated":"2026-12-20T19:19:32Z","version":1,"contentMd":"My own **post**.","dirty":false,"stubOf":null,"media":[],"publishedMedia":[],"published":{"kind":"fragment","itemId":"35rjch4byy4m4nnb9jsfee77gc","version":1,"contentMd":"My own **post**.","contentHtml":"<p>My own <strong>post</strong>.</p>\n","publishedAt":"2026-12-20T19:19:32Z","note":null,"transclusions":[],"pinned":false,"pinnedAt":null,"stubOf":null,"stubCite":null,"noteGenerated":false}}"#
 
     static let elsewhereFollowed = #"{"id":"s1","kind":"blyg","origin":"https://elsewhere.example/blyg/","title":"Elsewhere Journal","hopperFeedUrl":null}"#
+    static let feedsFollowed = #"{"id":"s4","kind":"rss","origin":"https://feeds.example/feed.xml","feedUrl":"https://feeds.example/feed.xml","title":"Feeds","hopperFeedUrl":null}"#
 
     static func list(_ subscriptions: [String]) -> String {
         #"{"items":[\#(subscriptions.joined(separator: ","))],"page":{"limit":100,"nextCursor":null}}"#
@@ -1125,16 +1126,28 @@ struct StudioFeedsTests {
     private let ownFollows = [Fixtures.elsewhereOrigin, URL(string: "https://feeds.example/feed.xml")!]
     private let nothing = (200, StudioAnswers.list([]))
 
-    /// The Studio's answers: each follow made, though as another one than was asked for; both there already; neither reachable.
-    @Test(arguments: [(201, StudioAnswers.followed, [0, 2, 0, 0]), (409, StudioAnswers.conflict, [0, 0, 2, 0]), (422, StudioAnswers.unreachable, [0, 0, 0, 2])])
-    func whateverStudioAnswersThePhoneKeepsItsList(status: Int, body: String, counts: [Int]) async throws {
+    /// The Studio's answers: each follow made, though as another one than was asked for; both there already, though its list
+    /// holds neither; neither reachable. None shows the Studio following what the phone does, so both stay offered, and the
+    /// phone keeps its list.
+    @Test(arguments: [(201, StudioAnswers.followed, [0, 2, 0, 0, 2]), (409, StudioAnswers.conflict, [0, 0, 2, 0, 2]),
+                      (422, StudioAnswers.unreachable, [0, 0, 0, 2, 0])])
+    func followsStudioDoesntListStayOfferedAndThePhoneKeepsItsList(status: Int, body: String, counts: [Int]) async throws {
         let (model, transport) = try await phoneWithItsOwnFollows(listing: nothing)
         #expect(model.followsToOffer.map(\.origin) == ownFollows) // the connected blyg is the person's own
         transport.set(Self.followKey, (status, body))
         let result = await model.copyFollowsToStudio(model.followsToOffer)
-        #expect([result.added, result.addedFeeds, result.alreadyFollowing, result.notFollowed.count] == counts)
+        #expect([result.added, result.addedFeeds, result.alreadyFollowing, result.notFollowed.count, result.notListed.count] == counts)
         #expect(model.library.blygs.map(\.origin) == ownFollows + [Fixtures.origin])
-        #expect(model.followsToOffer.isEmpty == result.notFollowed.isEmpty) // what Studio couldn't take can be tried again
+        #expect(model.followsToOffer.map(\.origin) == ownFollows)
+    }
+
+    /// One follow made at the address asked for and one at another: only the second is still offered, and it is named.
+    @Test func onlyTheFollowStudioDoesntListStaysOffered() async throws {
+        let (model, transport) = try await phoneWithItsOwnFollows(listing: nothing)
+        transport.queue(Self.followKey, [(201, StudioAnswers.elsewhereFollowed), (201, StudioAnswers.followed)])
+        let result = await model.copyFollowsToStudio(model.followsToOffer)
+        #expect(result.notListed == [.init(name: "Field Notes", link: URL(string: "https://feeds.example/"))])
+        #expect(model.followsToOffer.map(\.origin) == [ownFollows[1]])
     }
 
     @Test func disconnectingWhileFollowsAreAddedSendsNoMoreAndThePhoneKeepsItsList() async throws {
@@ -1151,13 +1164,14 @@ struct StudioFeedsTests {
         #expect(model.library.blygs.map(\.origin) == ownFollows + [Fixtures.origin])
     }
 
-    /// Unfollowed on another device, a blyg isn't offered back to the Studio, even after the app has been closed. The phone's own
-    /// list still has it once the Studio is disconnected, unless it was unfollowed on this phone.
+    /// Once the Studio follows each of them as the phone does, a blyg unfollowed on another device isn't offered back to it, even
+    /// after the app has been closed. The phone's own list still has it once the Studio is disconnected, unless it was unfollowed
+    /// on this phone.
     @Test func aBlygUnfollowedElsewhereIsNotOfferedAgainAndOneUnfollowedHereLeavesBothLists() async throws {
         let store = CountingStore(), tokens = MemoryTokenStore()
         defer { store.removeFiles() }
         let (first, transport) = try await phoneWithItsOwnFollows(listing: nothing, store: store, tokens: tokens)
-        transport.queue(Self.followKey, [(201, StudioAnswers.elsewhereFollowed), (409, StudioAnswers.conflict)])
+        transport.queue(Self.followKey, [(201, StudioAnswers.elsewhereFollowed), (201, StudioAnswers.feedsFollowed)])
         _ = await first.copyFollowsToStudio(first.followsToOffer)
         await first.saveFinished()
 
@@ -1184,8 +1198,7 @@ struct StudioFeedsTests {
     @Test func aStudioThatFollowsEverythingIsOfferedNothing() async throws {
         let (model, transport) = try await phoneWithItsOwnFollows(listing: (503, #"{"code":"unavailable","message":"Try again later"}"#))
         #expect(model.followsToOffer.isEmpty)
-        let feed = #"{"id":"s4","kind":"rss","origin":"https://feeds.example/feed.xml","feedUrl":"https://feeds.example/feed.xml","title":"Feeds","hopperFeedUrl":null}"#
-        for list in [[StudioAnswers.elsewhereFollowed, feed], [feed]] {
+        for list in [[StudioAnswers.elsewhereFollowed, StudioAnswers.feedsFollowed], [StudioAnswers.feedsFollowed]] {
             transport.set(Self.subscriptionsKey, (200, StudioAnswers.list(list)))
             try await model.reader.readSubscriptions()
             #expect(model.reader.subscriptions.count == list.count && model.followsToOffer.isEmpty)

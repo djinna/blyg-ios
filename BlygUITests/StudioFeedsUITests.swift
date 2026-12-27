@@ -243,6 +243,24 @@ final class StudioFeedsUITests: XCTestCase {
         XCTAssertTrue(phoneHasItsOwnListAfterDisconnecting(app), "the phone's own list is as it was:\n\(app.debugDescription)")
     }
 
+    /// A follow the Studio makes at another address than the one asked for leaves the Studio's list without the phone's follow:
+    /// the sheet says so, and the follow is still offered. The fixture Studio follows Oak Notes when asked for Reply Notes.
+    @MainActor
+    func testAFollowStudioMakesAtAnotherAddressStaysOffered() throws {
+        let app = launch("manage", extra: ["-seedFeed", "https://replies.example/"])
+        let banner = app.buttons["offerBanner"]
+        XCTAssertTrue(banner.waitForExistence(timeout: 15), app.debugDescription)
+        banner.tap()
+        XCTAssertTrue(app.buttons["offerAdd"].waitForExistence(timeout: 5), app.debugDescription)
+        app.buttons["offerAdd"].tap()
+        XCTAssertTrue(app.buttons["offerDone"].waitForExistence(timeout: 15), app.debugDescription)
+        let notListed = app.descendants(matching: .any)["offerNotListed"]
+        XCTAssertTrue(notListed.exists && notListed.label.contains("Reply Notes"), "it names what stays on offer:\n\(app.debugDescription)")
+        app.buttons["offerDone"].tap()
+        XCTAssertTrue(banner.waitForExistence(timeout: 10), "still offered once the sheet is closed:\n\(app.debugDescription)")
+        XCTAssertTrue(phoneHasItsOwnListAfterDisconnecting(app), "the phone's own list is as it was:\n\(app.debugDescription)")
+    }
+
     /// Saving the follows as a file, or starting to and cancelling, changes nothing else: they're still offered. Leaving them on
     /// the phone ends the offer, and putting it off ends it until the next launch.
     @MainActor
