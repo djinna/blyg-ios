@@ -42,6 +42,48 @@ nonisolated struct StudioMedia: Decodable, Sendable, Equatable {
     var revision: Int?
 }
 
+/// The parts of a Studio's settings (`getSettings`, needs the read permission) that say which clips it takes.
+/// Studio 0.81.0 added the first two, 0.82.0 the ceiling.
+nonisolated struct StudioSettings: Decodable, Sendable, Equatable {
+    var videoClipMb: Int?
+    var videoClipsMax: Int?
+    var videoClipMbCeiling: Int?
+}
+
+/// Which video clips a blyg takes.
+nonisolated enum ClipLimit: Sendable, Equatable {
+    /// `takesPoster` when its Studio stores a still beside the clip; an older one refuses the extra field.
+    case bytes(Int, takesPoster: Bool)
+    case off
+    /// A Studio from before clips.
+    case unsupported
+
+    static let megabyte = 1024 * 1024
+    /// Studio's own default, for when its settings can't be read.
+    static let assumed = ClipLimit.bytes(7 * megabyte, takesPoster: false)
+    /// Studio 0.81.0 carried no clip bigger than this, whatever its setting said.
+    static let firstCeiling = 8 * megabyte - 64 * 1024
+
+    init(_ settings: StudioSettings) {
+        guard let size = settings.videoClipMb else { self = .unsupported; return }
+        guard settings.videoClipsMax != 0 else { self = .off; return }
+        guard let ceiling = settings.videoClipMbCeiling else {
+            self = .bytes(min(size * Self.megabyte, Self.firstCeiling), takesPoster: false)
+            return
+        }
+        self = .bytes(min(size, ceiling) * Self.megabyte, takesPoster: true)
+    }
+
+    /// Why no clip can go to this blyg, or nil when it takes them.
+    func refusal(blygTitle: String) -> String? {
+        switch self {
+        case .bytes: nil
+        case .off: "Video clips are turned off in \(blygTitle)'s Studio settings."
+        case .unsupported: "\(blygTitle)'s Studio doesn't take video clips yet. It needs Studio 0.81.0 or later."
+        }
+    }
+}
+
 /// One person in a Studio's address book (`listContacts`). Studio turns `@handle` into a link to them when the
 /// post is published, so the app only ever writes the handle. Shapes recorded on Studio 0.80.0.
 nonisolated struct StudioContact: Decodable, Sendable, Equatable {
@@ -153,6 +195,16 @@ nonisolated struct StudioError: Error, Decodable, Sendable, Equatable {
 
 nonisolated protocol HTTPTransport: Sendable {
     func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse)
+    /// Sends a file as the request's body, without holding it in memory: the share sheet has little.
+    func upload(_ request: URLRequest, from file: URL) async throws -> (Data, HTTPURLResponse)
+}
+
+nonisolated extension HTTPTransport {
+    func upload(_ request: URLRequest, from file: URL) async throws -> (Data, HTTPURLResponse) {
+        var request = request
+        request.httpBody = try Data(contentsOf: file)
+        return try await send(request)
+    }
 }
 
 nonisolated struct URLSessionTransport: HTTPTransport {
@@ -176,10 +228,24 @@ nonisolated struct URLSessionTransport: HTTPTransport {
     /// URLSession follows redirects by itself, after `StudioClient.exchange` has checked the first URL, so each
     /// request gets a `RedirectGuard`. A refused redirect is an error, whatever the redirecting answer held.
     func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
+        try await guarded { try await session.data(for: request, delegate: $0) }
+    }
+
+    /// A clip on a slow connection takes longer than anything else sent here, so it has a session with more time.
+    func upload(_ request: URLRequest, from file: URL) async throws -> (Data, HTTPURLResponse) {
+        let patient = session.configuration
+        patient.timeoutIntervalForRequest = 60
+        patient.timeoutIntervalForResource = 600
+        let session = URLSession(configuration: patient)
+        defer { session.finishTasksAndInvalidate() }
+        return try await guarded { try await session.upload(for: request, fromFile: file, delegate: $0) }
+    }
+
+    private func guarded(_ exchange: (RedirectGuard) async throws -> (Data, URLResponse)) async throws -> (Data, HTTPURLResponse) {
         let redirects = RedirectGuard()
         let data: Data, response: URLResponse
         do {
-            (data, response) = try await session.data(for: request, delegate: redirects)
+            (data, response) = try await exchange(redirects)
         } catch {
             throw redirects.refused ? StudioClient.redirectRefused : error
         }
@@ -284,6 +350,13 @@ nonisolated struct StudioClient: Sendable {
         return Requests.probeBakedWidth(in: preview.html)
     }
 
+    /// Which clips this blyg takes. Studio's default when its settings can't be read (a dropped connection, a token
+    /// without the read permission): Studio still has the last word at the upload.
+    func clipLimit() async -> ClipLimit {
+        guard let settings: StudioSettings = try? await send(Requests.getSettings(api: api, token: token)) else { return .assumed }
+        return ClipLimit(settings)
+    }
+
     /// Every blyg subscription, following the cursor through each page.
     func listSubscriptions() async throws -> [StudioSubscription] {
         var all: [StudioSubscription] = []
@@ -311,8 +384,29 @@ nonisolated struct StudioClient: Sendable {
     }
 
     func uploadMedia(_ upload: MediaUpload, itemId: String, expectedRevision: Int) async throws -> StudioMedia {
-        try await send(Requests.uploadMedia(api: api, token: token, upload: upload, itemId: itemId,
-                                            expectedRevision: expectedRevision, boundary: "blyg-\(UUID().uuidString)"))
+        let boundary = "blyg-\(UUID().uuidString)"
+        guard let clip = upload.file else {
+            return try await send(Requests.uploadMedia(api: api, token: token, upload: upload, itemId: itemId,
+                                                       expectedRevision: expectedRevision, boundary: boundary))
+        }
+        let form = Requests.mediaForm(upload, itemId: itemId, expectedRevision: expectedRevision, boundary: boundary)
+        let body = try await Self.file(form.before, clip, form.after)
+        let (data, response) = try await exchange(Requests.uploadMedia(api: api, token: token, boundary: boundary)) { transport, request in
+            try await transport.upload(request, from: body.url)
+        }
+        return try Self.decode(data, response)
+    }
+
+    /// The form around a clip, written out a piece at a time.
+    @concurrent private static func file(_ before: Data, _ clip: TemporaryFile, _ after: Data) async throws -> TemporaryFile {
+        let body = TemporaryFile(extension: "form")
+        try before.write(to: body.url)
+        let output = try FileHandle(forWritingTo: body.url), input = try FileHandle(forReadingFrom: clip.url)
+        defer { try? output.close(); try? input.close() }
+        try output.seekToEnd()
+        while let piece = try input.read(upToCount: 1024 * 1024), !piece.isEmpty { try output.write(contentsOf: piece) }
+        try output.write(contentsOf: after)
+        return body
     }
 
     func publishItem(id: String, expectedRevision: Int, note: String? = nil) async throws -> StudioPublishResult {
@@ -324,10 +418,11 @@ nonisolated struct StudioClient: Sendable {
         return try Self.decode(data, response)
     }
 
-    func exchange(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
+    func exchange(_ request: URLRequest,
+                  by sending: (any HTTPTransport, URLRequest) async throws -> (Data, HTTPURLResponse) = { try await $0.send($1) }) async throws -> (Data, HTTPURLResponse) {
         // Every request made here carries the token, so none leaves over anything but https.
         guard let url = request.url, Self.isHTTPS(url) else { throw Self.needsHTTPS }
-        return try await transport.send(request)
+        return try await sending(transport, request)
     }
 
     static func decode<T: Decodable>(_ data: Data, _ response: HTTPURLResponse) throws -> T {
@@ -352,6 +447,16 @@ nonisolated struct MediaUpload: Sendable, Equatable {
     var mimeType: String
     var alt: String
     var size: PhotoSize = .full
+    /// A clip is sent from its file, and `data` is then empty.
+    var file: TemporaryFile?
+    /// The still a clip shows before it plays, for a Studio that takes one.
+    var poster: Data?
+
+    var isClip: Bool { file != nil }
+
+    static func clip(_ file: TemporaryFile, alt: String, poster: Data?) -> MediaUpload {
+        MediaUpload(data: Data(), filename: "clip.mp4", mimeType: "video/mp4", alt: alt, file: file, poster: poster)
+    }
 }
 
 /// Request builders, kept pure so tests can check exactly what goes on the wire.
@@ -414,23 +519,44 @@ nonisolated enum Requests {
         return json("POST", api.appending(path: "items").appending(path: id).appending(path: "publish"), token: token, body)
     }
 
+    static func getSettings(api: URL, token: String) -> URLRequest {
+        request("GET", api.appending(path: "settings"), token: token)
+    }
+
     static func uploadMedia(api: URL, token: String, upload: MediaUpload, itemId: String, expectedRevision: Int, boundary: String) -> URLRequest {
+        var req = uploadMedia(api: api, token: token, boundary: boundary)
+        let form = mediaForm(upload, itemId: itemId, expectedRevision: expectedRevision, boundary: boundary)
+        req.httpBody = form.before + upload.data + form.after
+        return req
+    }
+
+    /// The upload without its body, for a clip's to be sent from a file.
+    static func uploadMedia(api: URL, token: String, boundary: String) -> URLRequest {
         var req = request("POST", api.appending(path: "media"), token: token)
         req.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
+        return req
+    }
+
+    /// The multipart form before and after the file's own bytes, which come last.
+    static func mediaForm(_ upload: MediaUpload, itemId: String, expectedRevision: Int, boundary: String) -> (before: Data, after: Data) {
         var body = Data()
         func field(_ name: String, _ value: String) {
             body.append("--\(boundary)\r\nContent-Disposition: form-data; name=\"\(name)\"\r\n\r\n\(value)\r\n")
+        }
+        func file(_ name: String, _ filename: String, _ type: String) {
+            body.append("--\(boundary)\r\nContent-Disposition: form-data; name=\"\(name)\"; filename=\"\(filename)\"\r\nContent-Type: \(type)\r\n\r\n")
         }
         field("itemId", itemId)
         field("expectedRevision", String(expectedRevision))
         if !upload.alt.isEmpty { field("alt", upload.alt) }
         field("inline", "true")
-        let filename = upload.filename.replacingOccurrences(of: "\"", with: "")
-        body.append("--\(boundary)\r\nContent-Disposition: form-data; name=\"file\"; filename=\"\(filename)\"\r\nContent-Type: \(upload.mimeType)\r\n\r\n")
-        body.append(upload.data)
-        body.append("\r\n--\(boundary)--\r\n")
-        req.httpBody = body
-        return req
+        if let poster = upload.poster {
+            file("poster", "poster.jpg", "image/jpeg")
+            body.append(poster)
+            body.append("\r\n")
+        }
+        file("file", upload.filename.replacingOccurrences(of: "\"", with: ""), upload.mimeType)
+        return (body, Data("\r\n--\(boundary)--\r\n".utf8))
     }
 
     static func request(_ method: String, _ url: URL, token: String) -> URLRequest {

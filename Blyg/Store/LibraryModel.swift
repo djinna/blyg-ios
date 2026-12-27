@@ -1094,6 +1094,12 @@ final class LibraryModel {
         return await client.bakesPhotoWidth()
     }
 
+    /// Which clips the blyg at `origin` takes (see `StudioClient.clipLimit`).
+    func clipLimit(postingTo origin: URL) async -> ClipLimit {
+        guard let client = poster(for: origin)?.client else { return .assumed }
+        return await client.clipLimit()
+    }
+
     /// Who the composer can suggest when posting from `origin`: its Studio's address book, asked again each time
     /// with the kept copy's validator. Empty when there's no one to suggest or the book can't be read now
     /// (an older Studio has none), and the composer then shows nothing.

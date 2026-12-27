@@ -5,7 +5,7 @@ nonisolated struct PostDraft: Sendable, Equatable {
     var text: String = ""
     var link: URL?
     var linkTitle: String = ""
-    /// In the order picked; each becomes one image line, in that order.
+    /// Photos and clips, in the order picked; each becomes one image line, in that order.
     var photos: [MediaUpload] = []
 
     /// With `allowed` false every photo goes at full width: a blyg that doesn't bake `{width=N%}` would print it as text.
@@ -54,7 +54,7 @@ nonisolated enum PhotoSize: String, CaseIterable, Sendable, Equatable {
 }
 
 nonisolated enum PostLimits {
-    /// Most photos in one post: the approved cap. Studio 0.65.0 took 25 uploads to one draft and refused a file over
+    /// Most photos and clips in one post: the approved cap. Studio 0.65.0 took 25 uploads to one draft and refused a file over
     /// 5 MB, so at least four fit; no per-post count limit was seen, and the lower of the two is this.
     static let maxPhotos = 4
 }
@@ -63,12 +63,14 @@ nonisolated enum PostStep: Sendable, Equatable {
     case creating
     /// `number` of `total`, counting from 1.
     case uploadingPhoto(number: Int, total: Int)
+    case uploadingVideo(number: Int, total: Int)
     case publishing
 
     var label: String {
         switch self {
         case .creating: "Sending…"
         case .uploadingPhoto(let number, let total): total > 1 ? "Uploading photo \(number) of \(total)" : "Uploading photo…"
+        case .uploadingVideo(let number, let total): total > 1 ? "Uploading video \(number) of \(total)" : "Uploading video…"
         case .publishing: "Publishing…"
         }
     }
@@ -166,8 +168,14 @@ nonisolated struct Poster: Sendable {
         do {
             var images: [String] = []
             for (index, photo) in draft.photos.enumerated() {
-                await step(.uploadingPhoto(number: index + 1, total: draft.photos.count))
-                let media = try await client.uploadMedia(photo, itemId: created.id, expectedRevision: revision)
+                let number = index + 1, total = draft.photos.count
+                await step(photo.isClip ? .uploadingVideo(number: number, total: total) : .uploadingPhoto(number: number, total: total))
+                let media: StudioMedia
+                do {
+                    media = try await client.uploadMedia(photo, itemId: created.id, expectedRevision: revision)
+                } catch let error as StudioError where photo.isClip && [413, 415].contains(error.status) {
+                    throw Self.clipRefusal(error)
+                }
                 revision = media.revision ?? revision
                 images.append(PostMarkdown.image(alt: photo.alt, mediaURL: media.url, origin: origin, size: photo.size))
             }
@@ -208,11 +216,21 @@ nonisolated struct Poster: Sendable {
         return .notPosted(studio)
     }
 
+    static let clipRefused = "clip-refused"
+
+    /// Studio's own words say which it was: too big, clips turned off, or as many as the blyg holds.
+    private static func clipRefusal(_ error: StudioError) -> StudioError {
+        StudioError(status: error.status, code: clipRefused,
+                    message: error.status == 415 ? "The blyg's Studio doesn't take video clips. It needs Studio 0.81.0 or later."
+                        : "The blyg's Studio refused the video: \(error.message).")
+    }
+
     private static func unconfirmed(_ why: String) -> String { "\(why), so the post may already be public. Check before posting again." }
 
     /// Words for the person posting. 401 and 403 mean the token, not the post.
     static func describe(_ failure: PostFailure, blygTitle: String) -> String {
         func reason(_ error: StudioError) -> String {
+            if error.code == clipRefused { return error.message }
             switch error.status {
             case 401: return "\(blygTitle) didn't accept the saved token. It may have expired (tokens last 30 days): make a new one in Studio → More → Client access and connect again."
             case 403: return "The token for \(blygTitle) can't do this. It needs the read, draft and publish permissions."
