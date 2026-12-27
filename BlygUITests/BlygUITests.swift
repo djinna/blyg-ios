@@ -26,8 +26,9 @@ final class BlygUITests: XCTestCase {
         XCTAssertTrue(rows.firstMatch.waitForExistence(timeout: 10), "posts should appear after adding")
         XCTAssertEqual(rows.count, 3, "two fragments and a thread; the withdrawn and unknown-kind items stay hidden")
         let end = app.descendants(matching: .any)["feedEnd"]
-        XCTAssertTrue(end.waitForExistence(timeout: 5), "the feed has an end")
+        XCTAssertTrue(end.scrollIntoView(in: app), "the feed has an end")
         XCTAssertTrue(end.label.contains("You're up to date") && end.label.contains("14 days"), "it says how far back it goes: \(end.label)")
+        for _ in 1...3 where !rows.firstMatch.isHittable { app.swipeDown() }
 
         rows.firstMatch.tap()
         let page = app.webViews.firstMatch

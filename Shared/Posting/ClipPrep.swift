@@ -97,7 +97,7 @@ nonisolated enum ClipPrep {
             throw Failure.tooLong(fits: longest(maxBytes: maxBytes, hasSound: hasSound))
         }
         let original = AVURLAsset(url: source.file.url)
-        let asset = source.hasSound && removingSound ? try await silent(original) : original
+        let asset = try await pictureAndSound(of: original, sound: hasSound)
         // A composition doesn't keep the asset it reads from, and in the app its export fails (-12780) once that's gone.
         defer { withExtendedLifetime(original) {} }
         let target = Double(maxBytes) * margin - (hasSound ? soundRate * source.seconds / 8 : 0)
@@ -119,14 +119,24 @@ nonisolated enum ClipPrep {
         throw Failure.tooLong(fits: longest(maxBytes: maxBytes, hasSound: hasSound) * 0.8)
     }
 
-    /// The picture alone, so no sound reaches the export at all.
-    private static func silent(_ original: AVURLAsset) async throws -> AVAsset {
+    /// Only the picture and, if it's kept, the sound reach the export. A camera's clip also has tracks of timed notes (which
+    /// way up the phone was, and others); the exporter keeps those, and any of them could say where it was filmed.
+    private static func pictureAndSound(of original: AVURLAsset, sound: Bool) async throws -> AVAsset {
         guard let track = try await original.loadTracks(withMediaType: .video).first else { throw Failure.unreadable }
         let composition = AVMutableComposition()
         guard let copy = composition.addMutableTrack(withMediaType: .video, preferredTrackID: kCMPersistentTrackID_Invalid) else { throw Failure.unreadable }
         let (range, transform) = try await track.load(.timeRange, .preferredTransform)
         try copy.insertTimeRange(range, of: track, at: .zero)
         copy.preferredTransform = transform
+        guard sound else { return composition }
+        // An iPhone can record the same sound twice, in stereo and as spatial audio; the one that plays by default is enabled.
+        let tracks = try await original.loadTracks(withMediaType: .audio)
+        var heard = tracks.first
+        for one in tracks where try await one.load(.isEnabled) { heard = one; break }
+        guard let heard, let copy = composition.addMutableTrack(withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid) else { throw Failure.unreadable }
+        // As far into the picture as it was, so the two stay together.
+        let shared = try await heard.load(.timeRange).intersection(range)
+        if !shared.isEmpty { try copy.insertTimeRange(shared, of: heard, at: shared.start - range.start) }
         return composition
     }
 

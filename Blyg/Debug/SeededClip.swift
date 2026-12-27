@@ -28,6 +28,8 @@ nonisolated enum SeededClip {
         let notes = AVAssetWriterInput(mediaType: .metadata, outputSettings: nil, sourceFormatHint: format)
         let timed = AVAssetWriterInputMetadataAdaptor(assetWriterInput: notes)
         writer.add(notes)
+        let camera = cameraNotes(beside: video)
+        for track in camera where writer.canAdd(track.input) { writer.add(track.input) }
 
         let tone = sound ? AVAssetWriterInput(mediaType: .audio, outputSettings: [AVFormatIDKey: kAudioFormatMPEG4AAC, AVSampleRateKey: 44_100,
                                                                                   AVNumberOfChannelsKey: 1, AVEncoderBitRateKey: 96_000]) : nil
@@ -39,6 +41,10 @@ nonisolated enum SeededClip {
         note.dataType = kCMMetadataDataType_QuickTimeMetadataLocation_ISO6709 as String
         timed.append(AVTimedMetadataGroup(items: [note], timeRange: CMTimeRange(start: .zero, duration: CMTime(seconds: seconds, preferredTimescale: 600))))
         notes.markAsFinished()
+        for track in camera {
+            track.adaptor.append(AVTimedMetadataGroup(items: [track.item], timeRange: CMTimeRange(start: .zero, duration: CMTime(seconds: seconds, preferredTimescale: 600))))
+            track.input.markAsFinished()
+        }
 
         let frames = Int(seconds * 30)
         var next = 0, second = 0
@@ -61,6 +67,36 @@ nonisolated enum SeededClip {
         await writer.finishWriting()
         guard writer.status == .completed else { throw writer.error ?? Failure.writing }
         return file
+    }
+
+    private struct CameraNotes {
+        let input: AVAssetWriterInput
+        let adaptor: AVAssetWriterInputMetadataAdaptor
+        let item: AVMetadataItem
+    }
+
+    /// The tracks of timed notes an iPhone's camera writes beside the picture, none of which says where: which way up the
+    /// phone was, and bytes only Apple reads. Each is tied to the picture's track, as the camera's are.
+    private static func cameraNotes(beside video: AVAssetWriterInput) -> [CameraNotes] {
+        let kinds: [(String, CFString, any NSCopying & NSObjectProtocol)] = [
+            ("mdta/com.apple.quicktime.video-orientation", kCMMetadataBaseDataType_SInt16, NSNumber(value: 1)),
+            ("mdta/com.apple.quicktime.smartstyle-info", kCMMetadataBaseDataType_RawData, NSData(data: Data([1, 2, 3, 4]))),
+        ]
+        return kinds.compactMap { name, type, value in
+            var format: CMFormatDescription?
+            CMMetadataFormatDescriptionCreateWithMetadataSpecifications(allocator: nil, metadataType: kCMMetadataFormatType_Boxed, metadataSpecifications: [[
+                kCMMetadataFormatDescriptionMetadataSpecificationKey_Identifier as String: name,
+                kCMMetadataFormatDescriptionMetadataSpecificationKey_DataType as String: type as String,
+            ]] as CFArray, formatDescriptionOut: &format)
+            guard let format else { return nil }
+            let input = AVAssetWriterInput(mediaType: .metadata, outputSettings: nil, sourceFormatHint: format)
+            input.addTrackAssociation(withTrackOf: video, type: AVAssetTrack.AssociationType.metadataReferent.rawValue)
+            let item = AVMutableMetadataItem()
+            item.identifier = AVMetadataIdentifier(rawValue: name)
+            item.dataType = type as String
+            item.value = value
+            return CameraNotes(input: input, adaptor: AVAssetWriterInputMetadataAdaptor(assetWriterInput: input), item: item)
+        }
     }
 
     private static let place = "+34.0083-118.4987/"

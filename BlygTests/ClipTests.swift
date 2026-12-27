@@ -31,7 +31,7 @@ struct ClipPrepTests {
     func aClipBecomesAnH264MP4WithNoLocationWithOrWithoutItsSound(removingSound: Bool) async throws {
         let original = try await SeededClip.make(seconds: 2)
         #expect(try await ClipPrep.saysWhere(AVURLAsset(url: original.url)), "the picked clip says where it was filmed")
-        #expect(try await tracks(original, .metadata).count == 1, "and so does a track of its own")
+        #expect(try await tracks(original, .metadata).count == 3, "and so does a track of its own, beside the camera's other notes")
         let source = try await ClipPrep.inspect(original)
         #expect(source.hasSound)
 
@@ -40,12 +40,22 @@ struct ClipPrepTests {
         let bytes = try Data(contentsOf: made.file.url)
         #expect(String(decoding: bytes[4..<8], as: UTF8.self) == "ftyp", "what Studio checks")
         #expect(bytes.range(of: Data("+34.0083".utf8)) == nil, "nowhere in the file at all")
+        #expect(bytes.range(of: Data("2026-12-06".utf8)) == nil, "nor when it was filmed")
+        #expect(try await tracks(made.file, .metadata).isEmpty, "none of the camera's notes")
         let video = try #require(try await tracks(made.file, .video).first)
         #expect(try await video.load(.formatDescriptions).first?.mediaSubType == .h264)
         #expect(try await tracks(made.file, .audio).count == (removingSound ? 0 : 1))
         #expect(abs(try await AVURLAsset(url: made.file.url).load(.duration).seconds - 2) < 0.15, "none of it is cut off")
         #expect(made.lines == 360, "a small clip isn't enlarged")
         #expect(made.label == "0:02 · 360p")
+    }
+
+    /// A camera's time-lapse has its notes but no sound.
+    @Test func aCamerasClipWithNoSoundConvertsToo() async throws {
+        let source = try await ClipPrep.inspect(SeededClip.make(seconds: 1, sound: false))
+        let made = try await ClipPrep.convert(source, maxBytes: Self.sevenMB, removingSound: false)
+        #expect(try await tracks(made.file, .metadata).isEmpty)
+        #expect(try await tracks(made.file, .audio).isEmpty)
     }
 
     @Test(arguments: [false, true])
