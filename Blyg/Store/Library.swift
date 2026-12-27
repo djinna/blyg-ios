@@ -86,6 +86,8 @@ nonisolated struct TimelineEntry: Sendable, Identifiable, Hashable {
     var imageURL: URL?
     /// How many other posts a thread quotes (baked transclusions, §10). They're kept out of `excerpt`.
     var quoteCount = 0
+    /// Whether the post has a video clip, which plays on the post page.
+    var hasClip = false
     /// An entry of a plain feed (§13.6): a summary and a link, which opens in Safari rather than in the app.
     var isFeed = false
     /// The color of the blyg's own, when its Studio has one: the row's wash in the main feed.
@@ -127,20 +129,21 @@ nonisolated extension TimelineEntry {
     init(origin: URL, title: String, isFeed: Bool, tint: BlygTint?, document: ItemDocument, sortDate: Date, styled: Bool = false) {
         // Only the author's own words and pictures: quoted posts are someone else's.
         let own = HTMLText.withoutTransclusions(document.contentHTML)
+        let row = HTMLText.forRow(own.html)
         let excerpt: String
         var marked: AttributedString?
         if styled && !isFeed {
-            let found = HTMLText.excerpt(from: own.html, length: 600)
+            let found = HTMLText.excerpt(from: row.html, length: 600)
             excerpt = found.text
             marked = HTMLText.styled(found.text, links: found.links, styles: found.styles)
         } else {
-            excerpt = String(HTMLText.plainText(from: own.html).prefix(600))
+            excerpt = String(HTMLText.plainText(from: row.html).prefix(600))
         }
         self.init(origin: origin, blygTitle: title, document: document, sortDate: sortDate,
                   excerpt: excerpt,
                   styledExcerpt: marked,
                   imageURL: HTMLText.firstImageURL(in: own.html, origin: origin),
-                  quoteCount: own.quotes, isFeed: isFeed, tint: tint)
+                  quoteCount: own.quotes, hasClip: row.hasClip, isFeed: isFeed, tint: tint)
     }
 }
 

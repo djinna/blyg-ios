@@ -122,6 +122,51 @@ struct FeedStyleTests {
                          " |0|false", "link|0|true"])
     }
 
+    // A tester's report: lists lost their formatting in the main feed. The shapes are Studio's own.
+    @Test func listItemsKeepTheirBulletsAndNumbers() throws {
+        #expect(try row("<p>Two:</p>\n<ul>\n<li>one</li>\n<li>two</li>\n</ul>\n<p>End.</p>").excerpt == "Two:\n• one\n• two\nEnd.")
+        #expect(try row("<ol start=\"6\">\n<li>six</li>\n<li value=\"9\">nine</li>\n<li>ten</li>\n</ol>").excerpt == "6. six\n9. nine\n10. ten")
+        // A loose item's words are in a paragraph; the marker stays on their line.
+        #expect(try row("<ol>\n<li>\n<p>one</p>\n<p>more</p>\n</li>\n<li>\n<p>two</p>\n</li>\n</ol>").excerpt == "1. one\nmore\n2. two")
+        #expect(try row("<ol><li>a<ul><li>b</li></ul></li><li>c</li></ol><ul><li>d</li></ul>").excerpt == "1. a\n◦ b\n2. c\n• d")
+        #expect(try row("<ul>\n<li class=\"task\"><span class=\"task-box\">☐</span> Boots</li>\n</ul>").excerpt == "☐ Boots")
+    }
+
+    @Test func anItemWithNoWordsHasNoLoneMarkerAndCommentsAndOtherTagsHaveNone() throws {
+        #expect(try row("<ol><li></li><li><p></p></li><li><img src=\"a.png\"></li><li>four</li></ol>").excerpt == "4. four")
+        #expect(try !row("<p>a <!-- <ul><li>b</li></ul> --> c</p>").excerpt.contains("•"))
+        #expect(try row("<p>a <link> &lt;li&gt; c</p>").excerpt == "a <li> c")
+        #expect(try row("<ul><li>open").excerpt == "• open")
+    }
+
+    @Test func stylesLinksAndQuotesStayOnTheirWordsBesideMarkers() throws {
+        let row = try row("<ul><li><strong>bold</strong> b</li><li><a href=\"/x\">link</a></li></ul><blockquote><ul><li>said</li></ul></blockquote>")
+        #expect(row.excerpt == "• bold b\n• link\n• said")
+        let styled = try #require(row.styledExcerpt)
+        func words(_ keep: (AttributedString.Runs.Run) -> Bool) -> [String] {
+            styled.runs.filter(keep).map { String(styled[$0.range].characters) }
+        }
+        #expect(words { $0.inlinePresentationIntent == .stronglyEmphasized } == ["bold"])
+        #expect(words { $0.underlineStyle == .single } == ["link"])
+        #expect(styled.feedBlocks.filter(\.isQuote).map { String($0.text.characters) } == ["• said"])
+    }
+
+    // Studio puts a link reading "video" inside each clip, for readers that can't play it; it isn't the author's word.
+    @Test func aClipIsMarkedShowsItsStillAndAddsNoWords() throws {
+        let clip = "<video src=\"/m/1.p.mp4\" poster=\"/m/1.p.jpg\" controls preload=\"metadata\" playsinline><a href=\"/m/1.p.mp4\">video</a></video>"
+        let words = try row("<p>Third time\n\(clip)</p>\n<p>after</p>")
+        #expect(words.excerpt == "Third time\nafter" && words.hasClip)
+        #expect(words.imageURL?.absoluteString == "https://sample.example/m/1.p.jpg")
+        #expect(words.styledExcerpt == nil)
+        let alone = try row("<p>\(clip)</p>")
+        #expect(alone.excerpt.isEmpty && alone.hasClip && alone.imageURL != nil)
+        // The first picture wins, and an older clip has no still.
+        #expect(try row("<p><img src=\"/a.png\">\(clip)</p>").imageURL?.lastPathComponent == "a.png")
+        let old = try row("<p><video src=\"/m/1.mp4\" controls><a href=\"/m/1.mp4\">video</a></video> <img src=\"/b.png\"></p>")
+        #expect(old.hasClip && old.imageURL?.lastPathComponent == "b.png")
+        #expect(try !row("<p>a video</p>").hasClip)
+    }
+
     @Test func quotedPassagesAreTheirOwnBlocksAndQuotedPostsStayOut() throws {
         let row = try row("""
             <blockquote class="blyg-transclusion" data-blyg-id="a"><p>Theirs <em>entirely</em></p></blockquote>\

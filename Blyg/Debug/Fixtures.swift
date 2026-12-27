@@ -220,6 +220,11 @@ nonisolated enum Fixtures {
         // More one-line blocks than a row holds, so whole blocks are left out and the row needs its own ellipsis.
         ("9c9c9c9c9c9c9c9c9c9c9c9c9c", "fragment", 12,
          #"<p>Many short ones.</p>\n\#(shortBlocks)"#),
+        // Lists as Studio writes them (a digest that goes on from 6, a loose item, a nested list, a task), and a clip.
+        ("a2a2a2a2a2a2a2a2a2a2a2a2a2", "fragment", 11,
+         #"<p>For the walk:</p>\n<ul>\n<li>Ferns, <em>pressed</em></li>\n<li>\n<p>A lens</p>\n<ul>\n<li>and its cloth</li>\n</ul>\n</li>\n</ul>\n<ol start=\"6\">\n<li>Up the lane</li>\n<li><a href=\"https://example.org/lock\">Past the lock</a></li>\n</ol>\n<ul>\n<li class=\"task\"><span class=\"task-box\">☐</span> Boots</li>\n</ul>\n"#),
+        ("b3b3b3b3b3b3b3b3b3b3b3b3b3", "fragment", 10,
+         #"<p>Herons at the lock\n<video src=\"media/h/1.p.mp4\" poster=\"media/h/1.p.jpg\" controls preload=\"metadata\" playsinline><a href=\"media/h/1.p.mp4\">video</a></video></p>\n"#),
     ]
 
     private static let shortBlocks = String(repeating: #"<blockquote>\n<p>Quoted.</p>\n</blockquote>\n<p>Said.</p>\n"#, count: 10)

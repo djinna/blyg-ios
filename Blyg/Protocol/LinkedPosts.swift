@@ -100,7 +100,7 @@ nonisolated struct LinkedPost: Sendable, Hashable, Identifiable {
                               excerpt: "", withdrawn: true)
         }
         guard let kind = ItemKind(rawValue: document.kind) else { return nil } // unknown kinds are ignored (§5.3)
-        let text = HTMLText.plainText(from: HTMLText.withoutTransclusions(document.contentHTML).html)
+        let text = HTMLText.plainText(from: HTMLText.forRow(HTMLText.withoutTransclusions(document.contentHTML).html).html)
         let author = document.author?.name?.trimmingCharacters(in: .whitespacesAndNewlines)
         return LinkedPost(origin: origin, itemID: id, link: BlygURL.page(for: document, origin: origin) ?? fallbackLink,
                           blygTitle: blygTitle, author: author?.isEmpty == false ? author : nil, updated: document.updated,

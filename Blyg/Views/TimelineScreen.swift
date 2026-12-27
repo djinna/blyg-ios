@@ -369,6 +369,12 @@ struct TimelineRow: View {
                     .font(theme.apparatus)
                     .foregroundStyle(theme.pencil)
             }
+            if entry.hasClip {
+                // Not a `Label`: a list spaces its icon widely and starts the row's divider at its words.
+                (Text(Image(systemName: "play.rectangle")).accessibilityLabel("") + Text(" Video"))
+                    .font(theme.apparatus)
+                    .foregroundStyle(theme.pencil)
+            }
             if let image = entry.imageURL {
                 AsyncImage(url: image) { phase in
                     if let picture = phase.image {

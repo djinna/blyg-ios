@@ -588,8 +588,79 @@ nonisolated enum HTMLText {
         return (out, quotes)
     }
 
-    /// The first `<img src>` as an absolute URL, if any.
+    /// A post's HTML as a row reads it, and whether it has a video clip. A row is running text, so each list item starts
+    /// with the bullet or number a browser would draw, and a clip's fallback link (its "video") isn't one of the post's words.
+    /// Studio's task items carry a box of their own, so they get no bullet.
+    static func forRow(_ html: String) -> (html: String, hasClip: Bool) {
+        guard mayHaveListOrClip(html),
+              let tags = try? NSRegularExpression(pattern: "<!--[\\s\\S]*?(?:-->|\\z)|<(/?)(ul|ol|li|video)(?=[\\s/>])[^>]*>", options: [.caseInsensitive]),
+              // From an item's start to its first words, past the blocks around them; no match when it opens with no words.
+              let lead = try? NSRegularExpression(pattern: "(?:\\s|<(?:p|div|h[1-6]|blockquote|pre)(?=[\\s/>])[^>]*>)*+(?!</|<(?:li|ul|ol|img|figure|video)(?=[\\s/>]))(?=\\S)",
+                                                       options: [.caseInsensitive]),
+              let clipEnd = try? NSRegularExpression(pattern: "</video\\s*>", options: [.caseInsensitive])
+        else { return (html, false) }
+        let text = html as NSString
+        var out = ""
+        var kept = 0 // where the next kept run starts
+        var hasClip = false
+        var lists: [Int?] = [] // each open list's next number; nil for bullets
+        for match in tags.matches(in: html, range: NSRange(location: 0, length: text.length)) {
+            // What's inside a clip is gone; a comment isn't markup.
+            guard match.range.location >= kept, match.range(at: 2).location != NSNotFound else { continue }
+            let tag = Substring(text.substring(with: match.range).dropFirst().dropLast())
+            let end = match.range.location + match.range.length
+            let rest = NSRange(location: end, length: text.length - end)
+            let closes = match.range(at: 1).length > 0
+            switch text.substring(with: match.range(at: 2)).lowercased() {
+            case "video" where !closes:
+                hasClip = true
+                out += text.substring(with: NSRange(location: kept, length: match.range.location - kept)) + " "
+                kept = clipEnd.firstMatch(in: html, range: rest).map { $0.range.location + $0.range.length } ?? end
+            case "ul", "ol":
+                if closes {
+                    _ = lists.popLast()
+                } else {
+                    let numbered = tagName(tag) == "ol"
+                    lists.append(numbered ? attribute("start", in: tag).flatMap { Int($0) } ?? 1 : nil)
+                }
+            case "li" where !closes:
+                var marker = lists.count > 1 ? "◦ " : "• "
+                if let next = lists.last ?? nil {
+                    let number = attribute("value", in: tag).flatMap { Int($0) } ?? next
+                    marker = "\(number). "
+                    lists[lists.count - 1] = number &+ 1
+                }
+                if attribute("class", in: tag)?.split(separator: " ").contains("task") == true { continue }
+                guard let words = lead.firstMatch(in: html, options: .anchored, range: rest) else { continue }
+                let place = words.range.location + words.range.length
+                out += text.substring(with: NSRange(location: kept, length: place - kept)) + marker
+                kept = place
+            default: break
+            }
+        }
+        return (out + text.substring(from: kept), hasClip)
+    }
+
+    /// One look at the bytes for `<li` or `<vi`, so a post with neither costs nothing more.
+    private static func mayHaveListOrClip(_ html: String) -> Bool {
+        var html = html
+        return html.withUTF8 { bytes in
+            bytes.indices.dropLast(2).contains { i in
+                guard bytes[i] == UInt8(ascii: "<"), bytes[i + 2] | 0x20 == UInt8(ascii: "i") else { return false }
+                let first = bytes[i + 1] | 0x20
+                return first == UInt8(ascii: "l") || first == UInt8(ascii: "v")
+            }
+        }
+    }
+
+    /// The post's first picture as an absolute URL, if any: an `<img src>`, or a video clip's still when that comes first.
     static func firstImageURL(in html: String, origin: URL) -> URL? {
+        if let clip = html.range(of: "<video", options: .caseInsensitive),
+           html.range(of: "<img", options: .caseInsensitive, range: html.startIndex..<clip.lowerBound) == nil,
+           let end = html[clip.upperBound...].firstIndex(of: ">"),
+           let poster = attribute("poster", in: html[clip.upperBound..<end]) {
+            return BlygURL.resolve(decodeEntities(poster), against: origin)
+        }
         guard let img = html.range(of: "<img", options: .caseInsensitive),
               let end = html[img.upperBound...].firstIndex(of: ">") else { return nil }
         let tag = html[img.upperBound..<end]

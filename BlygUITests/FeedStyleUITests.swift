@@ -83,6 +83,25 @@ final class FeedStyleUITests: XCTestCase {
         XCTAssertLessThanOrEqual(short, plain + 1)
     }
 
+    /// Tester's report: "formatting missing in main feed". Lists keep their bullets and numbers, and a clip says it's one.
+    @MainActor
+    func testListsKeepTheirMarkersAndAClipIsNamed() throws {
+        for (name, extra) in [("light", []), ("largest", Self.largestText)] {
+            let app = launch(extra)
+            XCTAssertTrue(row(app, containing: "Cross-posted").waitForExistence(timeout: 30), app.debugDescription)
+            keepEnd(app, ofRow: "For the walk", as: "lists-\(name)")
+            let list = row(app, containing: "For the walk").label
+            for line in ["• Ferns, pressed", "• A lens", "◦ and its cloth", "6. Up the lane", "7. Past the lock"] {
+                XCTAssertTrue(list.contains(line), list)
+            }
+            keepEnd(app, ofRow: "Herons at the lock", as: "clip-\(name)")
+            let clip = row(app, containing: "Herons at the lock").label
+            XCTAssertTrue(clip.contains("Video"), clip)
+            XCTAssertFalse(clip.contains("video"), clip)
+            app.terminate()
+        }
+    }
+
     @MainActor
     func testALongQuotedRowKeepsTheRowsLineLimit() throws {
         checkTheLineLimit([], keepingAs: "long-rows")
