@@ -121,6 +121,10 @@ nonisolated enum PostMarkdown {
         return "![\(escape(alt))](\(target))\(size.attribute)"
     }
 
+    /// A clip's line keeps the whole address Studio returned, as Studio's own editor writes it. Studio shows the clip's still
+    /// only when the address it renders has `/media/` in it, which the origin-relative spelling lacks (0.86.0, `posterUrl`).
+    static func clip(alt: String, mediaURL: String) -> String { "![\(escape(alt))](\(mediaURL))" }
+
     static func escape(_ text: String) -> String {
         var out = ""
         for char in text {
@@ -177,7 +181,7 @@ nonisolated struct Poster: Sendable {
                     throw Self.clipRefusal(error)
                 }
                 revision = media.revision ?? revision
-                images.append(PostMarkdown.image(alt: photo.alt, mediaURL: media.url, origin: origin, size: photo.size))
+                images.append(photo.isClip ? PostMarkdown.clip(alt: photo.alt, mediaURL: media.url) : PostMarkdown.image(alt: photo.alt, mediaURL: media.url, origin: origin, size: photo.size))
             }
             if let quote {
                 // The photos stay with the author's words, on their side of the quote.

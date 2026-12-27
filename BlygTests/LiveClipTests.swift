@@ -52,7 +52,7 @@ struct LiveClipTests {
             .post(PostDraft(photos: [.clip(clip.file, alt: alt, poster: source.poster)])) { _ in }
         let item = try await call("GET", "items/\(result.id)")
         let problem: Error?
-        do { try await checkPublicCopy(item.json["contentMd"] as? String ?? "", sent: clip); problem = nil } catch { problem = error }
+        do { try await checkPublicCopy(item.json["contentMd"] as? String ?? "", html: (item.json["published"] as? [String: Any])?["contentHtml"] as? String ?? "", sent: clip); problem = nil } catch { problem = error }
 
         // Withdrawn whatever the check found.
         let revision = try #require(item.json["revision"] as? Int)
@@ -63,9 +63,10 @@ struct LiveClipTests {
     }
 
     /// Fetched as a reader would, with no token.
-    private func checkPublicCopy(_ markdown: String, sent: PreparedClip) async throws {
+    private func checkPublicCopy(_ markdown: String, html: String, sent: PreparedClip) async throws {
         let path = try #require(markdown.firstMatch(of: /\]\(([^)\s]+\.mp4)\)/)?.1, "no clip in: \(markdown)")
         let url = try #require(URL(string: String(path), relativeTo: LiveSandbox.origin))
+        #expect(html.contains("poster=\"\(url.absoluteString.replacing(".p.mp4", with: ".p.jpg"))\""), "the page shows no still: \(html)")
         let (data, response) = try await URLSession(configuration: .ephemeral).data(from: url)
         #expect((response as? HTTPURLResponse)?.statusCode == 200)
         #expect(data.count == sent.file.byteCount, "\(data.count) bytes came back of \(sent.file.byteCount)")

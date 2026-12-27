@@ -165,6 +165,10 @@ struct FeedStyleTests {
         let old = try row("<p><video src=\"/m/1.mp4\" controls><a href=\"/m/1.mp4\">video</a></video> <img src=\"/b.png\"></p>")
         #expect(old.hasClip && old.imageURL?.lastPathComponent == "b.png")
         #expect(try !row("<p>a video</p>").hasClip)
+        // Studio left out the still of a clip posted by its bare path, though the address says there is one.
+        let name = "media/zszrnkj7/" + String(repeating: "0f", count: 32)
+        #expect(try row("<p><video src=\"https://sample.example/\(name).p.mp4\" controls></video></p>").imageURL?.absoluteString == "https://sample.example/\(name).p.jpg")
+        #expect(try row("<p><video src=\"https://sample.example/\(name).mp4\" controls></video></p>").imageURL == nil)
     }
 
     @Test func quotedPassagesAreTheirOwnBlocksAndQuotedPostsStayOut() throws {

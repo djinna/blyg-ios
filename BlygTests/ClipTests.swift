@@ -166,7 +166,8 @@ struct ClipPostingTests {
         #expect(upload.value(forHTTPHeaderField: "Authorization") == "Bearer t")
         let patched = transport.sent.first { $0.httpMethod == "PATCH" }
         let patch = try #require(patched?.httpBody)
-        #expect(String(decoding: patch, as: UTF8.self).contains(#"![The woods](media\/m1\/a.p.mp4)"#))
+        #expect(String(decoding: patch, as: UTF8.self).contains(#"![The woods](https:\/\/sample.example\/media\/m1\/a.p.mp4)"#),
+                "the whole address, or Studio leaves out the still")
     }
 
     /// Studio 0.81.0 refuses a form field it doesn't know.

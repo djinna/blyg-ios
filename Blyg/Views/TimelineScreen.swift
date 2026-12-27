@@ -130,7 +130,7 @@ struct TimelineScreen: View {
                 .foregroundStyle(theme.ink)
                 .accessibilityAddTraits(.isHeader)
             if model.readsFromStudio {
-                FeedPicker()
+                FeedPicker().padding(.vertical, 6)
                 Text(studioLine)
                     .font(theme.apparatus)
                     .foregroundStyle(theme.soft)

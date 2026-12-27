@@ -658,14 +658,24 @@ nonisolated enum HTMLText {
         if let clip = html.range(of: "<video", options: .caseInsensitive),
            html.range(of: "<img", options: .caseInsensitive, range: html.startIndex..<clip.lowerBound) == nil,
            let end = html[clip.upperBound...].firstIndex(of: ">"),
-           let poster = attribute("poster", in: html[clip.upperBound..<end]) {
-            return BlygURL.resolve(decodeEntities(poster), against: origin)
+           let still = still(ofClip: html[clip.upperBound..<end]) {
+            return BlygURL.resolve(decodeEntities(still), against: origin)
         }
         guard let img = html.range(of: "<img", options: .caseInsensitive),
               let end = html[img.upperBound...].firstIndex(of: ">") else { return nil }
         let tag = html[img.upperBound..<end]
         guard let src = attribute("src", in: tag) else { return nil }
         return BlygURL.resolve(decodeEntities(src), against: origin)
+    }
+
+    /// A clip's `poster`, or the one its address promises: Studio stores a clip that has a still as `{sha256}.p.mp4`, with the
+    /// still beside it as `.p.jpg` (its `media-poster.ts`), but leaves `poster` out when the post gives the address without a
+    /// leading slash, as this app did at first.
+    private static func still(ofClip tag: Substring) -> String? {
+        if let poster = attribute("poster", in: tag) { return poster }
+        guard let src = attribute("src", in: tag),
+              let end = src.range(of: #"(?<=media/[a-z0-9]{1,40}/[0-9a-f]{64})\.p\.(mp4|webm)$"#, options: .regularExpression) else { return nil }
+        return src.replacingCharacters(in: end, with: ".p.jpg")
     }
 
     static func attribute(_ name: String, in tag: Substring) -> String? {

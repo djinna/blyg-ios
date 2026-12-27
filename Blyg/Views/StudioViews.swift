@@ -19,15 +19,33 @@ struct FeedPicker: View {
                 }
             }
         } label: {
-            HStack(spacing: 4) {
-                Text(reader.title(of: reader.lens))
-                Image(systemName: "chevron.down").font(.footnote.weight(.semibold))
+            HStack(spacing: 8) {
+                Image(systemName: symbol(of: reader.lens)).foregroundStyle(theme.pencil)
+                Text(reader.title(of: reader.lens)).foregroundStyle(theme.ink)
+                Image(systemName: "chevron.down").font(.caption.weight(.bold)).foregroundStyle(theme.pencil)
             }
-            .font(theme.apparatus.weight(.semibold))
-            .foregroundStyle(theme.pencil)
+            .font(.callout.weight(.semibold))
+            .padding(.horizontal, 14)
+            .padding(.vertical, 6)
+            .frame(minHeight: 44)
+            .background(theme.sunk, in: .capsule)
+            .contentShape(.capsule)
         }
+        // A borderless control in a list's row: the row around it isn't a button.
+        .buttonStyle(.borderless)
         .accessibilityIdentifier("feedPicker")
         .accessibilityLabel("Feed: \(reader.title(of: reader.lens))")
+    }
+
+    private func symbol(of lens: ReadingLens) -> String {
+        switch lens {
+        case .feed, .subscription: "newspaper"
+        case .mentions: "at"
+        case .saved: "bookmark"
+        case .background: "square.stack"
+        case .raw: "text.alignleft"
+        case .hopper: "tray.full"
+        }
     }
 
     private func pick(_ lens: ReadingLens) { Task { await model.reader.show(lens) } }
