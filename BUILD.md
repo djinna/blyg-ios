@@ -12,8 +12,8 @@
 - **The location is always removed,** and each finished clip is checked for one before it can be posted. The filming date can stay (not with Remove sound). Remove sound exports the picture alone.
 - **The limit** is `videoClipMb` from `GET {api}/settings` (`owner:read`; Studio 0.81.0 and later), asked only when there's a clip. Clips turned off, or a Studio from before clips, is said on the clip, and Post waits. Settings that can't be read mean 7 MB. A Studio that reports `videoClipMbCeiling` (0.82.0 and later) also gets a poster frame; 0.81.0 refuses that field.
 - **Uploads go from a file,** not memory, with up to 10 minutes.
-- Tried on the sandbox with Studio's SDK first (0.86.0, 2026-12-27): the settings, a clip with a poster on a draft, the refusal over 7 MB, and the preview's `<video poster>`; the draft was then deleted.
-- **Not tried yet:** the finished feature on a phone (the conversion was, in a separate test app), an iCloud-only clip, slow motion, clips shared from other apps, and playback of a posted clip.
+- **Tried on the sandbox** (Studio 0.86.0, 2026-12-27), first with Studio's SDK, then with the app's own code (`LiveClipTests`, opt-in): a 14 s clip with a location was converted, uploaded with a poster and published; its public copy came back byte for byte, plays and says no place; the post was then withdrawn. In the simulator's Photos, a video shared to Blyglet converted and was ready to post.
+- **Not tried yet:** the finished feature on a phone (the conversion was, in a separate test app), an iCloud-only clip, slow motion, clips shared from apps other than Photos, and playing a posted clip on a blyg's page.
 
 ### Unreleased: lists and video clips in feed rows (2026-12-27)
 - **Lists keep their bullets and numbers** in feed rows and quote cards (a build 17 report, "formatting missing in main feed"): • for an item, ◦ for one in a nested list, and a numbered list's own numbers, `start` and `value` included. Studio's task items keep the box they come with. A long item's second line isn't indented, because a row is one `Text`.
