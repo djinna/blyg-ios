@@ -993,6 +993,9 @@ final class LibraryModel {
         var alreadyFollowing = 0
         /// Entries that couldn't be reached or read, by the name the blogroll gives them.
         var notFollowed: [NotFollowed] = []
+        /// Taken, as Studio answered, but not on its list at the address asked for: it followed another address, or said it has
+        /// one its list doesn't hold. Only adding this device's own follows fills it, and those stay offered.
+        var notListed: [NotFollowed] = []
     }
 
     enum BlogrollFailure: Error, Equatable {
@@ -1052,8 +1055,7 @@ final class LibraryModel {
                     result.added += 1
                 }
             } catch {
-                result.notFollowed.append(NotFollowed(name: entry.title ?? entry.feed.host() ?? entry.feed.absoluteString,
-                                                      link: entry.page ?? FeedURL.site(of: entry.feed)))
+                result.notFollowed.append(NotFollowed(entry))
             }
         }
         progress(plan.toFollow.count, plan.toFollow.count)
@@ -1175,5 +1177,12 @@ final class LibraryModel {
             return "No blyg or feed found there. Tried:\n\(list)"
         default: return error.localizedDescription
         }
+    }
+}
+
+nonisolated extension LibraryModel.NotFollowed {
+    /// A blogroll entry, by the name the blogroll gives it.
+    init(_ entry: Blogroll.Entry) {
+        self.init(name: entry.title ?? entry.feed.host() ?? entry.feed.absoluteString, link: entry.page ?? FeedURL.site(of: entry.feed))
     }
 }

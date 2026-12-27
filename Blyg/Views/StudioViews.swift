@@ -395,6 +395,11 @@ struct FollowsOfferView: View {
                             Text(AttributedString("Your Studio couldn't add: ") + FollowedLine.links(result.notFollowed) + AttributedString("."))
                                 .accessibilityIdentifier("offerRefused")
                         }
+                        if !result.notListed.isEmpty {
+                            Text(AttributedString("Your Studio's list doesn't have ") + FollowedLine.links(result.notListed)
+                                 + AttributedString(" at the address this phone follows, so \(result.notListed.count == 1 ? "it stays" : "they stay") on offer."))
+                                .accessibilityIdentifier("offerNotListed")
+                        }
                     } footer: { stays }
                     Section { Button("Done") { dismiss() }.accessibilityIdentifier("offerDone") }
                 } else {

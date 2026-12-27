@@ -416,6 +416,11 @@ nonisolated enum Fixtures {
         case ("POST", "subscriptions"):
             guard manage else { return denied }
             if body.contains("\"confirm\"") {
+                // The plain feed is followed at its own address. Any other address is followed as Oak Notes, which Add a blyg's
+                // lookup shows for oaknotes.example; for the rest that is another address than the one asked for.
+                if body.contains("feeds.example") {
+                    return Response(status: 201, contentType: json, body: #"{"id":"sub-feeds","kind":"rss","origin":"https://feeds.example/feed.xml","feedUrl":"https://feeds.example/feed.xml","title":"Field Notes","hopperFeedUrl":null}"#)
+                }
                 return Response(status: 201, contentType: json, body: #"{"id":"sub-new","kind":"rss","origin":"https://oaknotes.example/feed.xml","feedUrl":"https://oaknotes.example/feed.xml","title":"Oak Notes","hopperFeedUrl":null}"#)
             }
             return Response(status: 200, contentType: json, body: #"{"needsConfirm":true,"kind":"rss","feedUrl":"https://oaknotes.example/feed.xml","title":"Oak Notes"}"#)

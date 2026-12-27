@@ -251,8 +251,7 @@ extension LibraryModel {
             } catch FollowFailure.alreadyFollowed {
                 result.alreadyFollowing += 1
             } catch {
-                result.notFollowed.append(NotFollowed(name: entry.title ?? entry.feed.host() ?? entry.feed.absoluteString,
-                                                      link: entry.page ?? FeedURL.site(of: entry.feed)))
+                result.notFollowed.append(NotFollowed(entry))
             }
         }
         progress(plan.toFollow.count, plan.toFollow.count)
@@ -332,12 +331,18 @@ extension LibraryModel {
     }
 
     /// Adds the follows the person was shown to the Studio, as a blogroll is. The device's own list stays as it is, to go back to
-    /// once the Studio is disconnected.
+    /// once the Studio is disconnected. Studio's answer alone doesn't end the offer: it ends once Studio's list holds each one at
+    /// the address this device follows (`settleEmptyOffer`, as each follow is taken). A follow Studio made at another address, or
+    /// one it says it has though its list doesn't, stays offered and is named in `notListed`.
     func copyFollowsToStudio(_ shown: [SavedBlyg], progress: (Int, Int) -> Void = { _, _ in }) async -> BlogrollResult {
         let connection = studioConnection
         let entries = shown.map { Blogroll.Entry(title: $0.title, feed: $0.origin, page: $0.isFeed ? nil : $0.origin) }
-        let result = await followBlogrollInStudio(BlogrollPlan(toFollow: entries, studio: connection), progress: progress)
-        if result.notFollowed.isEmpty, studioConnection == connection { settleOffer() }
+        var result = await followBlogrollInStudio(BlogrollPlan(toFollow: entries, studio: connection), progress: progress)
+        guard studioConnection == connection else { return result }
+        let followed = studioFollowed, refused = result.notFollowed
+        result.notListed = zip(shown, entries).compactMap { blyg, entry in
+            Self.isFollowed(blyg, in: followed) || refused.contains(NotFollowed(entry)) ? nil : NotFollowed(entry)
+        }
         return result
     }
 
