@@ -19,6 +19,9 @@
 - **Tried on the sandbox** (Studio 0.86.0, 2026-12-27), first with Studio's SDK, then with the app's own code (`LiveClipTests`, opt-in): a 14 s clip with a location was converted, uploaded with a poster and published; its public copy came back byte for byte, plays and says no place; the post was then withdrawn. In the simulator's Photos, a video shared to Blyglet converted and was ready to post.
 - **Not tried yet:** the finished feature on a phone (the conversion was, in a separate test app), an iCloud-only clip, slow motion, clips shared from apps other than Photos, and playing a posted clip on a blyg's page.
 
+### Unreleased: `https://` added to a typed link (2026-12-27)
+- `[words](www.example.com)` typed in a post or the share sheet is posted with `https://`; without it Studio links to a page of that name on the blyg itself. Only addresses that start with `www.`, never in code, and not in a post with a `![[id]]` line (`PostMarkdown.completingLinks`).
+
 ### Unreleased: lists and video clips in feed rows (2026-12-27)
 - **Lists keep their bullets and numbers** in feed rows and quote cards (a build 17 report, "formatting missing in main feed"): • for an item, ◦ for one in a nested list, and a numbered list's own numbers, `start` and `value` included. Studio's task items keep the box they come with. A long item's second line isn't indented, because a row is one `Text`.
 - **A post with a video clip** (Studio 0.81.0 and later) says "Video" under its words and shows the clip's still as its picture. Before, the row ended with a stray "video", the fallback link Studio writes inside the clip, and had no picture. The clip plays on the post page, as before.

@@ -102,7 +102,7 @@ nonisolated enum PostMarkdown {
     /// The fragment's markdown: the author's text, then the link on its own paragraph.
     static func compose(_ draft: PostDraft) -> String {
         var parts: [String] = []
-        let text = LineBreaks.keep(draft.text.trimmingCharacters(in: .whitespacesAndNewlines))
+        let text = LineBreaks.keep(completingLinks(in: draft.text.trimmingCharacters(in: .whitespacesAndNewlines)))
         if !text.isEmpty { parts.append(text) }
         if let link = draft.link {
             let title = draft.linkTitle.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -110,6 +110,15 @@ nonisolated enum PostMarkdown {
             parts.append(title.isEmpty ? "<\(link.absoluteString)>" : "[\(escape(title))](\(link.absoluteString))")
         }
         return parts.joined(separator: "\n\n")
+    }
+
+    /// `[words](www.example.com)` with the `https://` it lacks: without it, the link goes to a page of that name on the blyg
+    /// itself. Code is left as typed, and so is text that quotes a post by a `![[id]]` line, whose words must match the post's.
+    static func completingLinks(in text: String) -> String {
+        guard !text.contains("![[") else { return text }
+        return text.replacing(#/(?s)(`+).*?\1|\]\(<?(?=(?i)www\.)/#) { match in
+            match.output.1 == nil ? match.output.0 + "https://" : match.output.0
+        }
     }
 
     /// An image line pointing at uploaded media, origin-relative when it lives under the blyg

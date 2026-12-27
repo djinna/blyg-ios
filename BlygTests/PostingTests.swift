@@ -246,6 +246,18 @@ struct PosterTests {
         #expect(LineBreaks.keep(typed) == posted)
     }
 
+    @Test(arguments: [
+        ("vid test fr [blyglet](www.blyglet.com) ahead", "vid test fr [blyglet](https://www.blyglet.com) ahead"),
+        ("[a](www.a.com) and [b](<WWW.b.com/x y>)", "[a](https://www.a.com) and [b](<https://WWW.b.com/x y>)"),
+        ("[a](https://www.a.com), [b](notes/www.html), www.c.com", "[a](https://www.a.com), [b](notes/www.html), www.c.com"),
+        ("`[a](www.a.com)` then [a](www.a.com)", "`[a](www.a.com)` then [a](https://www.a.com)"),
+        ("```\n[a](www.a.com)\n```", "```\n[a](www.a.com)\n```"),
+        ("![[abc]]\n> see [a](www.a.com)", "![[abc]]\n> see [a](www.a.com)"),
+    ])
+    func aTypedLinkGetsTheHttpsItLacks(typed: String, posted: String) {
+        #expect(PostMarkdown.compose(PostDraft(text: typed)) == posted)
+    }
+
     @Test func imagesUnderTheBlygAreOriginRelative() {
         #expect(PostMarkdown.image(alt: "a dot", mediaURL: "https://blyg-sandbox.exe.xyz/media/r1/abc.png", origin: SandboxResponses.origin)
                 == "![a dot](media/r1/abc.png)")
