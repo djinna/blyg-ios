@@ -225,6 +225,10 @@ nonisolated enum Fixtures {
          #"<p>For the walk:</p>\n<ul>\n<li>Ferns, <em>pressed</em></li>\n<li>\n<p>A lens</p>\n<ul>\n<li>and its cloth</li>\n</ul>\n</li>\n</ul>\n<ol start=\"6\">\n<li>Up the lane</li>\n<li><a href=\"https://example.org/lock\">Past the lock</a></li>\n</ol>\n<ul>\n<li class=\"task\"><span class=\"task-box\">☐</span> Boots</li>\n</ul>\n"#),
         ("b3b3b3b3b3b3b3b3b3b3b3b3b3", "fragment", 10,
          #"<p>Herons at the lock\n<video src=\"media/h/1.p.mp4\" poster=\"media/h/1.p.jpg\" controls preload=\"metadata\" playsinline><a href=\"media/h/1.p.mp4\">video</a></video></p>\n"#),
+        // The same words with a photo and without: the photo must not take the words' room.
+        ("c4c4c4c4c4c4c4c4c4c4c4c4c4", "fragment", 9,
+         #"<p>With a photo. \#(longWords)</p>\n<p><img src=\"media/h/2.p.jpg\" alt=\"\"></p>\n"#),
+        ("d5d5d5d5d5d5d5d5d5d5d5d5d5", "fragment", 8, #"<p>Only words, no. \#(longWords)</p>\n"#),
     ]
 
     private static let shortBlocks = String(repeating: #"<blockquote>\n<p>Quoted.</p>\n</blockquote>\n<p>Said.</p>\n"#, count: 10)

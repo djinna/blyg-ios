@@ -358,6 +358,8 @@ struct TimelineRow: View {
                     .font(theme.prose())
                     .lineSpacing(theme.proseLineSpacing)
                     .foregroundStyle(theme.ink)
+                    // Its full height, up to the line limit: a photo still loading below would otherwise cut it short.
+                    .fixedSize(horizontal: false, vertical: true)
             }
             if !entry.partLabels.isEmpty {
                 Text(entry.partLabels.joined(separator: " · "))
@@ -380,7 +382,8 @@ struct TimelineRow: View {
                     if let picture = phase.image {
                         picture.resizable().scaledToFill()
                     } else {
-                        theme.sunk
+                        // The room most pictures take, so the row doesn't jump when this one loads.
+                        theme.sunk.frame(height: 180)
                     }
                 }
                 // Crop from the top: a tall screenshot cropped from its middle starts mid-sentence.

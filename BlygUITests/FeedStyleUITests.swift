@@ -55,6 +55,19 @@ final class FeedStyleUITests: XCTestCase {
         return found.frame.height
     }
 
+    /// While its photo loaded (or offline, as here, for good), a row's words were cut to a line or two.
+    @MainActor
+    func testAPhotoDoesNotCutTheWordsAboveIt() throws {
+        for (name, extra) in [("photo-row", []), ("photo-row-largest", Self.largestText)] {
+            let app = launch(extra)
+            XCTAssertTrue(app.buttons.firstMatch.waitForExistence(timeout: 30), app.debugDescription)
+            let withPhoto = height(app, ofRow: "With a photo.")
+            keep(app, as: name)
+            let wordsOnly = height(app, ofRow: "Only words, no.")
+            XCTAssertGreaterThan(withPhoto, wordsOnly + 150, name)
+        }
+    }
+
     /// Swipes on until the end of the row with `words` is on screen, and keeps a picture of how it ends.
     @MainActor
     private func keepEnd(_ app: XCUIApplication, ofRow words: String, as name: String) {
