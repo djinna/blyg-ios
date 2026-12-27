@@ -8,6 +8,7 @@ The big change: if you've connected your Studio, Blyglet now reads your Studio's
 - **Colors.** Each post in the feed has a light tint of its blyg's own color. You can turn this off in Settings, under Appearance.
 - **Lists.** Bulleted and numbered lists keep their bullets and numbers in the feed.
 - **Posts with photos.** The words above a photo no longer get cut to a line or two while the photo loads.
-- **Video posts.** A post with a video says so in the feed and shows a still from it. Open the post to play it. You can't post videos from Blyglet yet.
+- **Video posts.** A post with a video says so in the feed and shows a still from it. Open the post to play it.
+- **Post a video.** Tap Add video in the composer, or share a video to Blyglet from Photos. Blyglet makes it small enough for your blyg, which works for clips up to about a minute; trim longer ones in Photos first. The location is always removed, and Remove sound posts it silent.
 
 Please try updating over the build you have, rather than deleting it first. Tell me if a follow goes missing, a post doesn't match your Studio, or anything looks wrong, and which blyg or post it was.
