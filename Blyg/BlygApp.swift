@@ -28,9 +28,11 @@ struct BlygApp: App {
         var tokens: any TokenStore = KeychainTokenStore()
         var follows: any FollowStore = KeychainFollowStore()
         var buildTimeline: @Sendable (Library) -> [TimelineEntry] = { $0.timeline() }
+        var readingCache = ReadingCache(directory: store?.directory)
         #if DEBUG
         if LaunchFlags.has(LaunchFlags.inMemory) {
             store = nil
+            readingCache = ReadingCache()
             tokens = MemoryTokenStore()
             follows = MemoryFollowStore()
         }
@@ -42,7 +44,7 @@ struct BlygApp: App {
         }
         #endif
         return LibraryModel(store: store, fetcher: fetcher(), tokens: tokens, follows: follows, transport: apiTransport(),
-                            buildTimeline: buildTimeline)
+                            buildTimeline: buildTimeline, readingCache: readingCache)
     }
 
     /// The public-file fetcher, with the DEBUG fixture network when the app runs with -useFixtures.

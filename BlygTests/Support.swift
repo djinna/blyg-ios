@@ -17,9 +17,10 @@ extension LibraryModel {
 /// Whether this is the main thread. A function of its own, because `Thread.isMainThread` can't be read in async code.
 func onMainThread() -> Bool { Thread.isMainThread }
 
-/// Lets the main actor's other work run until `condition` holds. Records a failure after 5 s rather than hanging.
+/// Lets the main actor's other work run until `condition` holds. Records a failure after 20 s rather than hanging: every
+/// suite shares the main actor, and the ones that draw photos have held it for five seconds on a busy Mac.
 @MainActor func until(_ condition: () -> Bool, sourceLocation: SourceLocation = #_sourceLocation) async {
-    let deadline = ContinuousClock.now + .seconds(5)
+    let deadline = ContinuousClock.now + .seconds(20)
     while !condition() {
         if ContinuousClock.now > deadline {
             Issue.record("timed out waiting", sourceLocation: sourceLocation)
@@ -30,8 +31,9 @@ func onMainThread() -> Bool { Thread.isMainThread }
 }
 
 /// Blocks the thread that reaches it until released, as slow decoding or a slow disk would. Only the first
-/// caller is held. If nobody releases it within 3 s (because the code that would is stuck behind the blocked
-/// thread: the main actor's), it gives up and says so.
+/// caller is held. If nobody releases it within 10 s (because the code that would is stuck behind the blocked
+/// thread: the main actor's), it gives up and says so. Not less: the suites that draw photos have held the main actor,
+/// which the test releasing it needs, for five seconds on a busy Mac.
 final class Hold: @unchecked Sendable {
     private let semaphore = DispatchSemaphore(value: 0)
     private let lock = NSLock()
@@ -47,7 +49,7 @@ final class Hold: @unchecked Sendable {
             return !reached
         }
         guard first else { return }
-        if semaphore.wait(timeout: .now() + 3) == .timedOut { lock.withLock { timedOut = true } }
+        if semaphore.wait(timeout: .now() + 10) == .timedOut { lock.withLock { timedOut = true } }
     }
 
     func release() { semaphore.signal() }
@@ -174,40 +176,16 @@ extension SavedBlyg {
     }
 }
 
-/// A real store in a temporary folder that counts its saves, notes the thread they ran on, and can hold or fail chosen ones.
-/// The rules about following that hold in any library, saved or in memory, between one step and the next (from
-/// `BUILD.md`'s decisions on the retry rule and blogrolls). Empty when they all hold; otherwise, what's wrong.
-/// `CountingStore` checks every library it's asked to save, so a test that keeps a file checks them at every save.
+/// The rule about following that holds in any library, saved or in memory, between one step and the next. Empty when it
+/// holds; otherwise, what's wrong. `CountingStore` checks every library it's asked to save.
 func followRuleBreaks(in library: Library) -> [String] {
     var broken: [String] = []
     let origins = library.blygs.map(\.origin)
     if Set(origins).count != origins.count { broken.append("a blyg is followed twice") }
-    let followed = Set(origins)
-    for blyg in library.blygs {
-        guard let pending = blyg.pendingFollows else { continue }
-        let name = blyg.origin.absoluteString
-        if pending.isEmpty { broken.append("\(name): an empty pending list is kept, not nil") }
-        // Off, nothing waits to be tried again.
-        guard let seen = blyg.studioFollows else {
-            broken.append("\(name): pending follows while not keeping in step")
-            continue
-        }
-        let waiting = pending.map(\.origin)
-        if Set(waiting).count != waiting.count { broken.append("\(name): an address is pending twice") }
-        for follow in pending {
-            let address = follow.origin.absoluteString
-            // At most three tries in all: one that has had them all is remembered as seen, not kept waiting.
-            if !(1..<PendingFollow.maxAttempts).contains(follow.attempts) {
-                broken.append("\(name): \(address) is pending after \(follow.attempts) tries")
-            }
-            if seen.contains(follow.origin) { broken.append("\(name): \(address) is both pending and seen") }
-            // Followed by any route, by hand too, it stops waiting.
-            if followed.contains(follow.origin) { broken.append("\(name): \(address) is followed and still pending") }
-        }
-    }
     return broken
 }
 
+/// A real store in a temporary folder that counts its saves, notes the thread they ran on, and can hold or fail chosen ones.
 final class CountingStore: LibraryPersisting, @unchecked Sendable {
     let store = LibraryStore(directory: FileManager.default.temporaryDirectory.appending(path: "blyg tests \(UUID().uuidString)"))
     private let lock = NSLock()

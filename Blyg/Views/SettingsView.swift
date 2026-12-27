@@ -11,6 +11,11 @@ struct SettingsView: View {
     @Environment(\.theme) private var theme
     @State private var icon = AppIconChoice.current
     @AppStorage(RowWash.storageKey) private var tintPosts = true
+    @Environment(LibraryModel.self) private var model
+    @State private var exporting = false
+    @State private var exportFile = OPMLFile(data: Data())
+    /// Said under Export follows: the list is an older one, or there's none to save.
+    @State private var exportNote: String?
     private var appearance: Appearance { theme.appearance }
 
     var body: some View {
@@ -94,6 +99,24 @@ struct SettingsView: View {
                 .id("appIcon")
             }
 
+            Section {
+                if model.readableStudios.count > 1 {
+                    Picker("Read from", selection: Binding(get: { model.studio?.origin }, set: { model.setReadingFrom($0) })) {
+                        ForEach(model.readableStudios, id: \.origin) { Text($0.title).tag(Optional($0.origin)) }
+                    }
+                    .accessibilityIdentifier("readFromPicker")
+                }
+                Button("Export follows", action: export).accessibilityIdentifier("exportFollowsButton")
+                if let exportNote {
+                    Text(exportNote).font(.footnote).foregroundStyle(.secondary).accessibilityIdentifier("exportNote")
+                }
+            } header: {
+                Text("Follows")
+            } footer: {
+                Text(model.readsFromStudio ? "Saves the blygs and feeds your Studio follows as an OPML file."
+                                           : "Saves the blygs and feeds this phone follows as an OPML file, which Studio and other readers can import.")
+            }
+
             Section("About") {
                 LabeledContent("Version", value: Self.version)
                     .accessibilityIdentifier("aboutVersion")
@@ -113,6 +136,27 @@ struct SettingsView: View {
         }
         .navigationTitle("Settings")
         .navigationBarTitleDisplayMode(.inline)
+        .fileExporter(isPresented: $exporting, document: exportFile, contentType: .opml, defaultFilename: "blyglet-follows") { outcome in
+            if case .failure(let error) = outcome { exportNote = "The file wasn't saved. \(error.localizedDescription)" }
+        }
+    }
+
+    private func export() {
+        exportNote = nil
+        Task {
+            do {
+                let (data, savedOn) = try await model.followsAsOPML()
+                if let savedOn {
+                    exportNote = "Your Studio couldn't be asked just now, so this is its list as of \(savedOn.formatted(date: .abbreviated, time: .shortened))."
+                }
+                exportFile = OPMLFile(data: data)
+                exporting = true
+            } catch FollowFailure.other(let message) {
+                exportNote = message
+            } catch {
+                exportNote = "Couldn't read your Studio's list, so there's nothing to save. \(StudioReader.describe(error))"
+            }
+        }
     }
 
     /// "0.1 (9)": the version and build number testers quote in feedback.

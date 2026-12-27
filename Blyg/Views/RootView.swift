@@ -10,6 +10,8 @@ enum Route: Hashable {
     /// A blyg's own page with its connect steps open: the way in for someone connecting their own blyg.
     case connect(URL)
     case settings
+    /// A followed blyg or feed in the connected Studio, by its subscription id.
+    case subscription(String)
 }
 
 /// Hands an address to the system. SwiftUI's `openURL` inside `RootView` is the app's own link handler, which keeps
@@ -35,7 +37,9 @@ struct RootView: View {
                 .navigationDestination(for: Route.self) { route in
                     switch route {
                     case .post(let entry): PostView(entry: entry)
-                    case .blygs: BlygsView(showingAdd: $showingAdd)
+                    case .blygs:
+                        if model.readsFromStudio { StudioFollowsView(showingAdd: $showingAdd, addingMine: $addingMine) } else { BlygsView(showingAdd: $showingAdd) }
+                    case .subscription(let id): StudioSubscriptionView(id: id)
                     case .blyg(let origin): BlygDetailView(origin: origin)
                     case .connect(let origin): BlygDetailView(origin: origin, startConnecting: true)
                     case .blygPosts(let origin): BlygPostsView(origin: origin)
@@ -87,14 +91,11 @@ struct RootView: View {
         if LaunchFlags.has(LaunchFlags.resetTintSetting) { UserDefaults.standard.removeObject(forKey: RowWash.storageKey) }
         if LaunchFlags.has(LaunchFlags.openAdd) { showingAdd = true }
         if LaunchFlags.has(LaunchFlags.openAddMine) { addingMine = true }
-        if let seed = LaunchFlags.value(after: LaunchFlags.seedBlyg) {
-            if let origin = try? await model.add(seed), let token = LaunchFlags.value(after: LaunchFlags.connectToken) {
-                try? await model.connect(origin, token: token)
-                if let pending = LaunchFlags.value(after: LaunchFlags.seedPendingFollow).flatMap(URL.init(string:)) {
-                    model.seedPendingFollow(pending, for: origin)
-                }
-            }
-        }
+        var seeded: URL?
+        if let seed = LaunchFlags.value(after: LaunchFlags.seedBlyg) { seeded = try? await model.add(seed) }
+        // Before connecting: a phone follows by itself only while no Studio is connected.
+        if let feed = LaunchFlags.value(after: LaunchFlags.seedFeed) { _ = try? await model.add(feed) }
+        if let seeded, let token = LaunchFlags.value(after: LaunchFlags.connectToken) { try? await model.connect(seeded, token: token) }
         // Several hosts get a token here, so only the pretend ones, with nothing kept in the Keychain.
         if LaunchFlags.has(LaunchFlags.useFixtures), LaunchFlags.has(LaunchFlags.inMemory),
            let others = LaunchFlags.value(after: LaunchFlags.alsoConnect) {
@@ -104,7 +105,6 @@ struct RootView: View {
                 }
             }
         }
-        if let feed = LaunchFlags.value(after: LaunchFlags.seedFeed) { _ = try? await model.add(feed) }
         if LaunchFlags.has(LaunchFlags.openComposer) { showingComposer = true }
         if let id = LaunchFlags.value(after: LaunchFlags.openPost),
            let entry = model.timeline.first(where: { $0.document.id == id }) {
@@ -120,6 +120,6 @@ struct RootView: View {
             path = [.blygs, .blygPosts(first.origin)]
         }
         #endif
-        await model.refreshAtLaunch() // also the one retry, per launch, of blygs a Studio follows that couldn't be reached
+        await model.refreshAtLaunch()
     }
 }

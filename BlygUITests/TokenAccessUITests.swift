@@ -56,6 +56,50 @@ final class TokenAccessUITests: XCTestCase {
         XCTAssertFalse(keyboard.waitForNonExistence(timeout: 3), "and it stays")
     }
 
+    /// The page stays open while the token is replaced, and the blyg stays connected throughout.
+    @MainActor
+    func testConnectingAgainWithATokenThatCanPostClearsTheWarning() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["-useFixtures", "-inMemoryLibrary", "-seedBlyg", "sample.example", "-connectToken", "fixture-token",
+                               "-readOnlyToken", "https://sample.example/", "-openBlyg"]
+        app.launch()
+        let warning = app.descendants(matching: .any).matching(identifier: "tokenWarning").firstMatch
+        XCTAssertTrue(warning.waitForExistence(timeout: 15), app.debugDescription)
+        app.buttons["connectAgainButton"].tap()
+        let field = app.descendants(matching: .any)["tokenField"]
+        XCTAssertTrue(field.scrollIntoView(in: app), app.debugDescription)
+        field.tap()
+        field.typeText("fixture.e30.sig")
+        let connect = app.buttons["connectButton"]
+        XCTAssertTrue(connect.scrollIntoView(in: app), app.debugDescription)
+        connect.tap()
+        XCTAssertTrue(connect.waitForNonExistence(timeout: 10), app.debugDescription)
+        XCTAssertTrue(app.buttons["disconnectButton"].waitForExistence(timeout: 5), "still connected:\n\(app.debugDescription)")
+        XCTAssertFalse(warning.waitForExistence(timeout: 2), "the new token can post:\n\(app.debugDescription)")
+    }
+
+    /// A token Studio rejects: the blyg's page says so in words, not as an error code, and nothing is connected.
+    @MainActor
+    func testARejectedTokenIsSaidInWords() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["-useFixtures", "-inMemoryLibrary", "-seedBlyg", "sample.example", "-openBlyg"]
+        app.launch()
+        let start = app.buttons["startConnectButton"]
+        XCTAssertTrue(start.scrollIntoView(in: app), app.debugDescription)
+        start.tap()
+        let field = app.descendants(matching: .any)["tokenField"]
+        XCTAssertTrue(field.scrollIntoView(in: app), app.debugDescription)
+        field.tap()
+        field.typeText("not-a-studio-token")
+        let connect = app.buttons["connectButton"]
+        XCTAssertTrue(connect.scrollIntoView(in: app), app.debugDescription)
+        connect.tap()
+        let said = app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "didn't accept that token")).firstMatch
+        XCTAssertTrue(said.waitForExistence(timeout: 15), "the rejection is said in words:\n\(app.debugDescription)")
+        XCTAssertTrue(connect.exists, "the token form stays")
+        XCTAssertFalse(app.buttons["disconnectButton"].exists, "nothing was connected")
+    }
+
     @MainActor
     func testTheBlygsPageSaysItsTokenCantPostUntilDisconnected() throws {
         let app = XCUIApplication()

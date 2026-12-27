@@ -34,9 +34,9 @@ Blyglet is for [Blygger](https://blygger.org) blygs, and reads plain RSS and Ato
 - **Share** from any app, with "Post to blyg" in the Share sheet. Share a web page that belongs to a blyg and you can follow it from there too.
 - **Reply** to any blyg post, from whichever of your blygs you choose.
 - **Read** the blygs you follow, with the posts they quote and link to, and plain feeds as summaries that open in Safari. Refreshing runs in the background, and posts come in blyg by blyg.
-- **Follow a blogroll:** when a blyg publishes the list of blygs and feeds it reads, follow them all from that blyg's page, in one go. No token needed.
-- **Catch up** on the last two weeks: the feed shows up to 200 posts, and tapping a blyg in Your blygs shows all its posts.
-- **Keep in step** with the blygs and feeds your Studio follows. It's one way: following in Blyglet doesn't add to your Studio. One that can't be reached gets two more tries, on later launches.
+- **Follow a blogroll:** when a blyg publishes the list of blygs and feeds it reads, follow them all from that blyg's page, in one go.
+- **Read without a Studio:** no account, no token. The phone keeps its own list of follows, the feed shows the last two weeks, up to 200 posts, and tapping a blyg in Your blygs shows all its posts.
+- **Or read your Studio's feeds** when you connect one: Feed, Mentions, Saved, Background, Raw and each hopper, in your Studio's order, loading older posts as you scroll. Every device you connect shows the same feeds and follows, and pull to refresh reads them again. Following and unfollowing then happen in your Studio. Those, and having your Studio look for new posts when you pull to refresh, need a token that can manage it.
 - **Make it yours** with color themes and icons. Try them: tap a sticker at the top.
 
 <p class="apparatus icon-note">Pencil blue is the default, and the only one with dark and tinted versions.</p>
@@ -46,7 +46,7 @@ Blyglet does quick posts and replies. For editing, threads with quotes, pins and
 ## What you need
 
 - **To read:** nothing. Add any blyg, or any RSS or Atom feed, by its address; Blyglet reads its public files.
-- **To post:** a blyg run on [Blygger Studio](https://github.com/blygger/blygger-studio), at an https address. In its Studio, go to **More → Client access**, create a **REST API** token with the read, draft and publish permissions, and paste it into Blyglet: tap **Connect my blyg**, or open your blyg's page from Your blygs and tap ⓘ. The token stays in your phone's Keychain and goes only to your blyg, never in the clear. Tokens last 30 days.
+- **To post:** a blyg run on [Blygger Studio](https://github.com/blygger/blygger-studio), at an https address. In its Studio, go to **More → Client access**, create a **REST API** token and paste it into Blyglet: tap **Connect my blyg**, or open your blyg's page from Your blygs and tap ⓘ, where each permission is explained. Read shows your Studio's feeds; draft and publish, together, let you post; manage lets you follow, unfollow and have your Studio look for new posts. The token stays in your phone's Keychain and goes only to your blyg, never in the clear. Tokens last 30 days; Blyglet warns you 5 days before one ends.
 
 Blyglet collects nothing about you and runs no servers. See the [privacy policy](privacy.html).
 
@@ -57,9 +57,11 @@ Found a problem or have a question? [Open an issue on GitHub](https://github.com
 Things worth knowing:
 
 - **A post looks wrong.** Blyglet shows each post's HTML as its blyg published it. If it looks wrong on the blyg's own web page too, it's the post, not the app.
-- **"Didn't accept the token."** Manual tokens expire after 30 days. Make a new one in Studio and connect again.
-- **"The token for your blyg can't make drafts or publish."** It was made without those permissions, so a post would fail or stop at a draft. Make a new token with read, draft and publish ticked, then on your blyg's ⓘ page tap Disconnect and connect again with it.
-- **Unfollowing** removes a blyg and its saved posts from your phone, plus any token for it. Nothing changes on the blyg.
+- **"Didn't accept the token."** Manual tokens expire after 30 days. Make a new one in Studio and connect again: your saved posts stay readable meanwhile.
+- **"The token for your blyg can't make drafts or publish."** It was made without those permissions, so a post would fail or stop at a draft. Make a new token with read, draft and publish ticked, then on your blyg's ⓘ page tap **Connect again with a new token** and paste it.
+- **Unfollowing** without a Studio removes a blyg and its saved posts from your phone, plus any token for it. With a Studio connected it also unfollows in your Studio, on all your devices, which keeps it in its trash for 30 days.
+- **Connecting a Studio** leaves this phone's own list of follows as it is, and the app offers to add to your Studio what it lacks. Disconnect, and the phone goes back to its own list, which can still have blygs you've since unfollowed on another device.
+- **Export follows** in Settings saves the list you use as an OPML file.
 - **The version** is in Settings → About. Please include it when you report a problem.
 
 Recommending Blyglet to someone? Use the ➰ emoji.

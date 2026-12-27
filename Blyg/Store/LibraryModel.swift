@@ -31,16 +31,34 @@ final class LibraryModel {
     private(set) var loadProblem: LibraryStore.LoadOutcome?
 
     private let store: (any LibraryPersisting)?
-    private let fetcher: any Fetching
+    let fetcher: any Fetching
     private let tokens: any TokenStore
     var tokenStore: any TokenStore { tokens }
     /// What the Share extension and the app tell each other about following (`FollowRequest`).
-    private let follows: any FollowStore
+    let follows: any FollowStore
     /// Writing the followed addresses there failed: tried again with the next save.
     @ObservationIgnored private var followsUnpublished = false
+    /// What was last written there: the same list isn't written again, as a Studio's list is read with every refresh.
+    @ObservationIgnored private var publishedFollows: Set<URL>?
     /// Share sheet requests tried since the app opened: each gets one try per launch.
     @ObservationIgnored private var triedRequests: Set<String> = []
-    private let transport: any HTTPTransport
+    let transport: any HTTPTransport
+    /// The connected Studio's feeds, read in place of the device's own follows while one is the source (`studio`).
+    let reader: StudioReader
+    /// Set when the person put off adding this device's follows to Studio: asked again at the next launch.
+    var offerPutOff = false
+    /// The Studio the app was reading from when it last looked (`reconsiderSource`).
+    @ObservationIgnored var readingStudio: URL?
+    /// The read that the last change of source started.
+    @ObservationIgnored var sourceChange: Task<Void, Never>?
+    /// Share sheet requests that wait for a token that can follow, by the name the sheet showed.
+    var waitingForManage: [String] = []
+    /// The person's own blygs added to be connected, whose token is still to come.
+    var addedToConnect: Set<URL> = []
+    /// Connected Studios being asked, for the first time, what their token can do (`sourceSettled`).
+    @ObservationIgnored var settlingSource: Task<Void, Never>?
+    /// The time between two of the follows the app asks a Studio for in a row: a blogroll, or this device's own list.
+    @ObservationIgnored let studioFollowPace: Duration
     private let buildTimeline: @Sendable (Library) -> [TimelineEntry]
     /// While several blygs are being refreshed at once, the least time between one timeline rebuild finishing
     /// and the next starting: posts appear as blygs arrive, without a rebuild for every blyg.
@@ -48,18 +66,18 @@ final class LibraryModel {
     /// The blygs with a token in the Keychain. Remembered here because asking the Keychain is a blocking call
     /// to another process, and views ask on every redraw: once per blyg during a refresh. Only this model
     /// saves or removes tokens (the Share extension just reads them), so it can't go stale while the app runs.
-    private var tokenHolders: Set<URL> = []
+    var tokenHolders: Set<URL> = []
     /// Called after a token is saved or removed, so the Apple Watch app hears which blygs it can post to.
     @ObservationIgnored var onConnectionsChanged: (@MainActor () -> Void)?
     /// Blogrolls being followed (`followBlogroll`), and the blygs unfollowed meanwhile, which they skip.
-    @ObservationIgnored private var blogrollsUnderWay = 0
-    @ObservationIgnored private var unfollowedDuringBlogroll: Set<URL> = []
+    @ObservationIgnored var blogrollsUnderWay = 0
+    @ObservationIgnored var unfollowedDuringBlogroll: Set<URL> = []
     /// Each posting blyg's Studio address book, kept while the app runs and never saved.
     @ObservationIgnored private var contactBooks: [URL: ContactBook] = [:]
     /// Whether each posting blyg's token can post, as its Studio said, kept while the app runs and never saved.
-    @ObservationIgnored private var tokenAccess: [URL: PostingAccess] = [:]
+    @ObservationIgnored var tokenAccess: [URL: PostingAccess] = [:]
     /// Counts each blyg's changes of connection, for reads started before one.
-    @ObservationIgnored private var connectionChanges: [URL: Int] = [:]
+    @ObservationIgnored var connectionChanges: [URL: Int] = [:]
     /// blygger.com's directory, as last fetched, for `directory()`; and the fetch under way, which callers share.
     @ObservationIgnored private var directoryCopy: (fetched: Date, listings: [Directory.Listing])?
     @ObservationIgnored private var directoryFetch: Task<[Directory.Listing], Error>?
@@ -69,7 +87,9 @@ final class LibraryModel {
     init(store: (any LibraryPersisting)?, fetcher: any Fetching, tokens: any TokenStore = MemoryTokenStore(),
          follows: any FollowStore = MemoryFollowStore(), transport: any HTTPTransport = URLSessionTransport(),
          buildTimeline: @escaping @Sendable (Library) -> [TimelineEntry] = { $0.timeline() },
-         timelinePace: Duration = .milliseconds(500)) {
+         timelinePace: Duration = .milliseconds(500), readingCache: ReadingCache = ReadingCache(),
+         studioFollowPace: Duration = .seconds(1)) {
+        self.reader = StudioReader(cache: readingCache)
         self.store = store
         self.fetcher = fetcher
         self.tokens = tokens
@@ -77,6 +97,7 @@ final class LibraryModel {
         self.transport = transport
         self.buildTimeline = buildTimeline
         self.timelinePace = timelinePace
+        self.studioFollowPace = studioFollowPace
         if let store {
             let (library, outcome) = store.load()
             self.library = library
@@ -94,16 +115,46 @@ final class LibraryModel {
         // The one build on the main actor: the app opens with its saved posts already in place.
         rows = buildTimeline(library)
         lastRebuild = .now // the first blygs to answer wait out the pace like any others, and share a rebuild
+        reader.studio = { [weak self] in self?.studio }
+        reader.connection = { [weak self] in self?.studioConnection }
+        reader.source = { [weak self] in self?.studioSource }
+        reader.readTheme = { origin, known in await Syncer(fetcher: fetcher).readTheme(ofStudioAt: origin, known: known, now: .now) }
+        reader.onListChanged = { [weak self] in self?.publishFollows(); self?.settleEmptyOffer() }
+        readingStudio = studio?.origin
         publishFollows()
     }
 
     var isRefreshingAny: Bool { !refreshing.isEmpty || refreshingTogether > 0 }
+
+    /// Which connected Studio this device reads from when two can be (Settings), kept with the library.
+    func setReadingFrom(_ origin: URL?) {
+        library.readingFrom = origin
+        save()
+        reconsiderSource()
+    }
+
+    /// Takes the access a Studio just reported for a connection.
+    func setStudioAccess(_ access: StudioAccess?, for origin: URL) {
+        guard let index = library.blygs.firstIndex(where: { $0.origin == origin }), library.blygs[index].studioAccess != access else { return }
+        library.blygs[index].studioAccess = access
+        save()
+    }
+
+    /// The Studio isn't offered this device's follows again while it stays connected.
+    func settleOffer() {
+        guard let index = library.blygs.firstIndex(where: { $0.origin == studio?.origin }), library.blygs[index].followsOffered != true else { return }
+        library.blygs[index].followsOffered = true
+        save()
+    }
 
     func blyg(_ origin: URL) -> SavedBlyg? { library.blygs.first { $0.origin == origin } }
 
     /// Resolves a URL to a blyg (or a plain feed), adds it, then fetches its items. Returns the identity origin.
     @discardableResult
     func add(_ input: String) async throws -> URL { try await add(input, in: nil) }
+
+    /// The same, unless `wanted` has stopped being so by the time the address is looked up.
+    func add(_ input: String, if wanted: () -> Bool) async throws -> URL { try await add(input, in: nil, if: wanted) }
 
     /// blygger.com's directory of blygs (`Directory`): fetched when a search first needs it, never at launch, and
     /// kept in memory for `Directory.freshFor`. A failure isn't kept, so the next search asks again.
@@ -121,7 +172,13 @@ final class LibraryModel {
 
     /// The blygs followed already, as directory listings, so a search also finds one that isn't listed there.
     var followedListings: [Directory.Listing] {
-        library.blygs.map { blyg in
+        if readsFromStudio {
+            return reader.subscriptions.compactMap { sub in
+                guard sub.kind == "blyg", let address = StudioReader.address(of: sub) else { return nil }
+                return Directory.Listing(origin: address, title: sub.title ?? BlygURL.short(address.absoluteString), author: nil, lastPost: nil)
+            }
+        }
+        return library.blygs.map { blyg in
             let title = blyg.manifest.title?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             return Directory.Listing(origin: blyg.origin, title: title.isEmpty ? BlygURL.short(blyg.origin.absoluteString) : title,
                                      author: blyg.manifest.author?.name, lastPost: nil)
@@ -129,40 +186,38 @@ final class LibraryModel {
     }
 
     /// After adding `input` failed with `error`: a blyg one domain up to offer instead, if nothing answered at the
-    /// address (`Resolver.nearby`). Only Add a blyg asks; a Studio's list or a blogroll never follows a guess.
+    /// address (`Resolver.nearby`). Only Add a blyg asks; a blogroll never follows a guess.
     func nearby(_ input: String, after error: Error) async -> Resolver.Resolved? {
         await Resolver(fetcher: fetcher).nearby(after: error, for: input)
     }
 
-    /// Who asked for a follow: the person, or a list followed on their behalf, a Studio's (`followFromStudio`) or
-    /// a blogroll (`followBlogroll`).
-    private enum Asker { case person, studioList, blogroll }
+    /// Who asked for a follow: the person, or a blogroll followed on their behalf (`followBlogroll`).
+    private enum Asker { case person, blogroll }
 
     /// A share sheet request's address no longer leads to the blyg the sheet named.
     private struct NotTheBlygAskedFor: Error {}
 
-    /// The blygs unfollowed by hand while lists of this kind were being worked through: a follow such a list asks
-    /// for doesn't bring them back. The person can always follow one again.
+    /// The blygs unfollowed by hand while a blogroll was being worked through: a follow it asks for doesn't bring
+    /// them back. The person can always follow one again.
     private func unfollowedMeanwhile(for asker: Asker) -> Set<URL> {
         switch asker {
         case .person: []
-        case .studioList: unfollowedDuringStudioFollow
         case .blogroll: unfollowedDuringBlogroll
         }
     }
 
-    /// `asker`: who asked for this follow. `whenFollowed` runs once the blyg is in the library (or is found there
-    /// already, or is left out as unfollowed meanwhile), before its posts are fetched.
+    /// `asker`: who asked for this follow.
     @discardableResult
     private func add(_ input: String, in batch: Batch?, by asker: Asker = .person, for request: FollowRequest? = nil,
-                     whenFollowed: () -> Void = {}) async throws -> URL {
-        // The app's own lookups, a share sheet request's and a Studio's list's, are shared (`lookUp`); what each
-        // does with the answer is its own. A first try at a request is the person's tap, which is looked up anew.
-        let resolved: Resolver.Resolved = if asker == .studioList || request != nil, let address = URL(string: input) {
+                     if wanted: () -> Bool = { true }) async throws -> URL {
+        // A share sheet request's lookups are shared (`lookUp`); the person's own are never (`lookUpAlone`).
+        // A first try at a request is the person's tap, which is looked up anew.
+        let resolved: Resolver.Resolved = if request != nil, let address = URL(string: input) {
             try await lookUp(address, anew: request?.tries == 0)
         } else {
             try await lookUpAlone(input)
         }
+        guard wanted() else { throw CancellationError() }
         if let request {
             // Follow approved the blyg the sheet showed, not whatever its address leads to by now. A plain feed
             // already saved at that address stays as it is, so the blyg can't be added beside it.
@@ -171,13 +226,9 @@ final class LibraryModel {
             // Unfollowed, added by hand and saved, or asked for afresh while it was looked up: this request is gone.
             guard follows.requests().contains(where: { $0.id == request.id }) else { return resolved.origin }
         }
-        // Unfollowed by hand while a list was still asking after it: it stays unfollowed. Checked once the address
+        // Unfollowed by hand while a blogroll was still asking after it: it stays unfollowed. Checked once the address
         // has resolved, since that's the blyg the answer would follow, and an unfollow may have come during the lookup.
-        if unfollowedMeanwhile(for: asker).contains(resolved.origin) {
-            whenFollowed()
-            return resolved.origin
-        }
-        let forStudio = asker == .studioList
+        if unfollowedMeanwhile(for: asker).contains(resolved.origin) { return resolved.origin }
         let isNew = blyg(resolved.origin) == nil
         if isNew {
             var added = SavedBlyg(origin: resolved.origin, manifest: resolved.manifest, addedAt: .now)
@@ -191,19 +242,10 @@ final class LibraryModel {
             publishFollows()
             save(in: batch)
         }
-        // Under the address it turned out to have and the one that was asked for: a Studio lists a blyg by the
-        // address typed there, which may redirect. A feed's address is spelled as a feed's (`FeedURL`), not as a blyg's.
+        // Under the address it turned out to have and the one that was asked for: it may redirect.
+        // A feed's address is spelled as a feed's (`FeedURL`), not as a blyg's.
         let asked = resolved.feed != nil ? FeedURL.normalized(from: input) : BlygURL.candidateOrigin(from: input)
-        for address in Set([resolved.origin, asked].compactMap { $0 }) {
-            unreachableThisLaunch[address] = nil
-            noLongerPending(address, in: batch)
-            // A Studio's list is asking after this same address right now: whatever its own answer, it's been dealt with.
-            if !forStudio, followsUnderWay[address] != nil { followedByHandDuringStudioFollow.insert(address) }
-        }
-        whenFollowed()
-        // A blyg a Studio's list asked for that was followed already (under another address, say) has nothing new
-        // to fetch here. And it mustn't be refreshed from here: if it's a Studio itself, keeping in step, with this
-        // same address on its own list, that refresh would wait for this very follow to finish.
+        for address in Set([resolved.origin, asked].compactMap { $0 }) { unreachableThisLaunch[address] = nil }
         if isNew, resolved.feed != nil {
             // Its entries are saved already: they only need showing.
             if let batch {
@@ -212,33 +254,21 @@ final class LibraryModel {
             } else {
                 await rebuildTimeline()
             }
-        } else if isNew || !forStudio {
+        } else {
             await refreshWithTheme(resolved.origin, in: batch)
         }
         return resolved.origin
     }
 
-    /// `followed` is followed now, by whatever route (by hand, too). If a Studio's list had it waiting to be tried
-    /// again, it stops waiting and is remembered as dealt with: unfollowed later, it mustn't be retried and come back.
-    private func noLongerPending(_ followed: URL, in batch: Batch?) {
-        for index in library.blygs.indices where library.blygs[index].pendingFollows?.contains(where: { $0.origin == followed }) == true {
-            library.blygs[index].pendingFollows?.removeAll { $0.origin == followed }
-            if library.blygs[index].pendingFollows?.isEmpty == true { library.blygs[index].pendingFollows = nil }
-            if library.blygs[index].studioFollows?.contains(followed) == false { library.blygs[index].studioFollows?.append(followed) }
-            save(in: batch)
-        }
-    }
-
     func remove(_ origin: URL) {
+        if isConnected(origin) { reader.cache.forget(studio: origin) }
+        defer { if readingStudio == origin { reconsiderSource() } }
         tokens.remove(for: origin)
         forgetConnection(origin)
         tokenHolders.remove(origin)
         onConnectionsChanged?()
         library.blygs.removeAll { $0.origin == origin }
         publishFollows()
-        // A Studio's list may be asking after this very blyg right now: its answer mustn't follow it again.
-        // (Or it may be further down a list being worked through, its turn still to come.)
-        if studioListsUnderWay > 0 || !followsUnderWay.isEmpty { unfollowedDuringStudioFollow.insert(origin) }
         if blogrollsUnderWay > 0 { unfollowedDuringBlogroll.insert(origin) }
         // A share sheet request still waiting for this blyg would bring it back.
         follows.removeRequest(origin)
@@ -262,14 +292,24 @@ final class LibraryModel {
 
     /// Follows what was asked for from the share sheet (`FollowRequest`), oldest first, as Add a blyg does. Called
     /// at launch and on coming to the foreground. A request that fails waits for the next launch, and is given up
-    /// after as many tries as a Studio's list gets; one whose blyg is in the saved library is cleared (`acknowledge`).
+    /// after `maxFollowTries`; one whose blyg is in the saved library is cleared (`acknowledge`).
     func followRequested() async {
         let waiting = follows.requests().filter { triedRequests.insert($0.id).inserted }
+        if !waiting.isEmpty { await sourceSettled() }
         for request in waiting { await follow(request) }
         await saveFinished()
     }
 
     private func follow(_ request: FollowRequest) async {
+        let connection = studioConnection, session = reader.session
+        /// Whether its answer still counts. With no Studio before and after, only the session tells that one was read in between.
+        func isSame() -> Bool { studioConnection == connection && reader.session == session }
+        if readsFromStudio { await followInStudio(request, while: isSame) } else { await followHere(request, while: isSame) }
+        // An answer that no longer counts has settled nothing, so the request can be asked again this launch.
+        if !isSame() { triedRequests.remove(request.id) }
+    }
+
+    private func followHere(_ request: FollowRequest, while isSame: () -> Bool) async {
         let address = request.address
         // Gone if it was unfollowed, or added by hand, while the ones before it were followed.
         guard follows.requests().contains(where: { $0.id == request.id }) else { return }
@@ -277,21 +317,24 @@ final class LibraryModel {
         // A retry is one of the app's own lookups, and an address gets one of those per launch.
         if request.tries > 0, unreachableThisLaunch[address] != nil { return countFailure(of: request) }
         do {
-            try await add(address.absoluteString, in: nil, for: request)
+            try await add(address.absoluteString, in: nil, for: request, if: isSame)
             save() // also when nothing changed: the write is what clears the request
         } catch {
-            // Counted on every Studio's list this address is waiting on, once however many wanted the answer.
-            if case Resolver.Failure.notFound = error, unreachableThisLaunch[address] == nil {
-                let tries = recordFollow(.unreachable, of: address, for: address, wasPending: true, in: nil)
-                unreachableThisLaunch[address] = tries ?? 1
-            }
+            guard isSame() else { return }
+            if case Resolver.Failure.notFound = error { unreachableThisLaunch[address] = 1 }
             countFailure(of: request)
         }
     }
 
+    /// Share sheet addresses that couldn't be reached since the app opened: each gets one retry per launch.
+    @ObservationIgnored private var unreachableThisLaunch: [URL: Int] = [:]
+    /// The app's own lookups for share sheet requests under way, by address.
+    @ObservationIgnored private var lookups: [URL: Task<Resolver.Resolved, Error>] = [:]
+    /// Answers that weren't a blyg at the address asked, this launch: whoever else wants that address gets the same.
+    @ObservationIgnored private var otherAnswers: [URL: Resolver.Resolved] = [:]
+
     private func lookUp(_ address: URL, anew: Bool) async throws -> Resolver.Resolved {
         if let underWay = lookups[address] {
-            joinedLookups += 1
             return try await underWay.value
         }
         if !anew, let known = otherAnswers[address] { return known }
@@ -301,7 +344,7 @@ final class LibraryModel {
         lookups[address] = task
         defer { lookups[address] = nil }
         let found = try await task.value
-        // Kept only while a request waits on the address, so a Studio's long list of feeds isn't held in memory.
+        // Kept only while a request waits on the address.
         let isThatBlyg = found.feed == nil && found.origin == address
         if !isThatBlyg, follows.requests().contains(where: { $0.address == address }) { otherAnswers[address] = found }
         return found
@@ -314,18 +357,23 @@ final class LibraryModel {
         return found
     }
 
-    private func countFailure(of request: FollowRequest) {
+    /// How many tries a share sheet request gets, the first one included, before it's given up on.
+    static let maxFollowTries = 3
+
+    func countFailure(of request: FollowRequest) {
         var tried = request
         tried.tries += 1
-        if tried.tries >= PendingFollow.maxAttempts {
+        if tried.tries >= Self.maxFollowTries {
             follows.remove(request)
         } else {
             try? follows.update(tried)
         }
     }
 
-    /// Clears the requests whose blyg is in `written`, the library now on disk, by whatever route it got there.
+    /// Clears the requests whose blyg is in `written`, the library now on disk, by whatever route it got there. While a
+    /// Studio is the source its list is the one that counts, and `followInStudio` clears them.
     private func acknowledge(_ written: Library) {
+        guard !readsFromStudio else { return }
         for request in follows.requests()
         where written.blygs.contains(where: { $0.origin == request.address && !$0.isFeed }) && blyg(request.address) != nil {
             follows.remove(request)
@@ -333,9 +381,16 @@ final class LibraryModel {
     }
 
     /// Tells the share sheet which blygs are followed, so it says so instead of offering. Called when that changes.
-    private func publishFollows() {
+    func publishFollows() {
+        var followed = Set(library.blygs.filter { !$0.isFeed }.map(\.origin))
+        if readsFromStudio {
+            guard reader.listRead != nil else { return } // not known yet: what was last published stands
+            followed = Set(postingBlygs.map(\.origin) + reader.subscriptions.filter { $0.kind == "blyg" }.compactMap(StudioReader.address(of:)))
+        }
+        guard followed != publishedFollows || followsUnpublished else { return }
         do {
-            try follows.saveFollowed(Set(library.blygs.filter { !$0.isFeed }.map(\.origin)))
+            try follows.saveFollowed(followed)
+            publishedFollows = followed
             followsUnpublished = false
         } catch {
             followsUnpublished = true
@@ -343,25 +398,34 @@ final class LibraryModel {
         }
     }
 
+    /// Pull to refresh: a connected Studio is asked to look for new posts (when the token may) and its feed read again;
+    /// with none, every blyg this device follows is fetched.
     func refreshAll() async {
+        // A task of its own: SwiftUI cancels a pull to refresh when its list is redrawn, as each answer redraws this one.
+        if readsFromStudio { return await Task { await reader.refresh() }.value }
         await refreshTogether(library.blygs.map(\.origin))
     }
 
-    /// The refresh as the app opens: `refreshAll`, and also the one time a blyg a Studio follows that couldn't be
-    /// reached before is tried again. Once per launch: only the first call retries, and pull to refresh or
-    /// coming back to the app never does, so an address that's gone isn't asked over and over.
+    /// The refresh as the app opens: this device's own blygs, or a connected Studio's feed.
     func refreshAtLaunch() async {
-        let retry = !retriedPendingThisLaunch
-        retriedPendingThisLaunch = true
-        await refreshTogether(library.blygs.map(\.origin), retryingPending: retry)
+        openStudioFeed()
+        if postingBlygs.contains(where: { $0.studioAccess == nil }) {
+            await sourceSettled()
+        } else {
+            Task { await refreshStudioAccess() }
+        }
+        if !readsFromStudio { await refreshAll() }
     }
 
-    /// Whether this launch's one retry of pending follows has been used (see `refreshAtLaunch`).
-    @ObservationIgnored private var retriedPendingThisLaunch = false
-
     /// Coming back to the app: catch up without hammering anyone. Your own blygs are refreshed after 30 seconds,
-    /// so a post made from the share sheet (which can't tell the app) shows up; the others after 10 minutes.
+    /// so a post made from the share sheet (which can't tell the app) shows up; the others after 10 minutes. A Studio's
+    /// feed holds your own posts too, and one request tells whether it has changed: after 30 seconds.
     func refreshStale(now: Date = .now) async {
+        if readsFromStudio {
+            guard let feed = reader.feed, !feed.loading else { return }
+            if let updated = feed.updated, now.timeIntervalSince(updated) < 30 { return }
+            return await feed.read()
+        }
         let own = Set(postingBlygs.map(\.origin))
         let stale = library.blygs.filter { blyg in
             guard let last = blyg.lastRefresh else { return true }
@@ -374,10 +438,10 @@ final class LibraryModel {
     /// timeline and saving the file both cost time in proportion to the whole library, so doing them per blyg
     /// made a refresh of many blygs cost many times over. Instead the timeline is rebuilt at a pace while blygs
     /// arrive (`rebuildTimelineSoon`) and once more when all have answered, and the file is saved once, at the end.
-    private func refreshTogether(_ origins: [URL], retryingPending: Bool = false) async {
+    private func refreshTogether(_ origins: [URL]) async {
         guard !origins.isEmpty else { return }
         refreshingTogether += 1
-        let batch = Batch(retriesPending: retryingPending)
+        let batch = Batch()
         await withTaskGroup(of: Void.self) { group in
             for origin in origins {
                 group.addTask { await self.refreshWithTheme(origin, in: batch) }
@@ -404,14 +468,11 @@ final class LibraryModel {
     /// One refresh of several blygs. Its blygs leave the save for its end, and the timeline for the next paced
     /// rebuild or its end, whichever comes first (see `awaitingSave` and `awaitingTimeline`).
     private final class Batch {
-        /// The launch refresh: blygs a Studio follows that couldn't be reached before get their one retry in it.
-        let retriesPending: Bool
         let began = ContinuousClock.now
         /// One of its blygs couldn't be refreshed.
         var failed = false
         /// Blygs whose posts it refreshed, to have their daily color read once it has published them and asked for their save.
         var followsToRead: [Follow] = []
-        init(retriesPending: Bool) { self.retriesPending = retriesPending }
         var id: ObjectIdentifier { ObjectIdentifier(self) }
     }
 
@@ -455,7 +516,8 @@ final class LibraryModel {
     /// `batch`: this is one of several blygs in `refreshTogether`, which rebuilds the timeline and saves at its end.
     /// The follow whose posts were refreshed and kept; nil when nothing was.
     private func refresh(_ origin: URL, in batch: Batch?) async -> Follow? {
-        guard let current = blyg(origin) else { return nil }
+        // While a Studio is the source it fetches what's followed, and this device asks no blyg for its posts.
+        guard !readsFromStudio, let current = blyg(origin) else { return nil }
         let follow = Follow(origin: origin, addedAt: current.addedAt)
         // One refresh at a time per subscription: a replacement of the same address isn't held up by the old one's.
         guard !refreshingFollows.contains(follow) else { return nil }
@@ -485,8 +547,7 @@ final class LibraryModel {
         // The sync worked on a copy taken before the network: keep settings changed while it ran.
         var merged = updated
         merged.postingAPI = library.blygs[index].postingAPI
-        merged.studioFollows = library.blygs[index].studioFollows
-        merged.pendingFollows = library.blygs[index].pendingFollows
+        merged.studioAccess = library.blygs[index].studioAccess
         // A color read since the sync began is the newer; a blyg that no longer says it is a Studio has none.
         merged.publicTheme = PublicTheme.isStudio(merged.manifest) ? library.blygs[index].publicTheme : nil
         library.blygs[index] = merged
@@ -496,9 +557,6 @@ final class LibraryModel {
             rebuildTimelineSoon()
         } else {
             await rebuildTimeline()
-        }
-        if merged.studioFollows != nil {
-            await followStudiosNewSubscriptions(origin, in: batch, retryingPending: batch?.retriesPending ?? false)
         }
         return follow
     }
@@ -528,16 +586,6 @@ final class LibraryModel {
     /// Runs work that blocks or takes long off the main actor, on Swift's shared pool.
     @concurrent nonisolated private static func offMain<T: Sendable>(_ work: @Sendable () throws -> T) async rethrows -> T {
         try work()
-    }
-
-    /// The Studio's subscription list, fetched and decoded off the main actor (the client's own calls stay on their caller's).
-    @concurrent nonisolated private static func subscriptions(of client: StudioClient) async throws -> [StudioSubscription] {
-        try await client.listSubscriptions()
-    }
-
-    /// The blygs a Studio follows, with the list fetched, decoded and turned into addresses off the main actor.
-    @concurrent nonisolated private static func blygsFollowed(by client: StudioClient) async throws -> [URL] {
-        followableAddresses(in: try await client.listSubscriptions())
     }
 
     @ObservationIgnored private var timelineTask: Task<Void, Never>?
@@ -624,7 +672,9 @@ final class LibraryModel {
     /// Saves the library soon, off the main actor. `batch`: the caller is one of several blygs being
     /// refreshed at once, and one save at their end covers them all. Not in the background, though: there iOS
     /// may stop the app before that end comes, so each blyg is saved as it arrives, as it always was.
-    private func save(in batch: Batch? = nil) {
+    func save() { save(in: nil) }
+
+    private func save(in batch: Batch?) {
         if followsUnpublished { publishFollows() }
         guard store != nil else { return acknowledge(library) }
         if let batch, !inBackground {
@@ -730,7 +780,7 @@ final class LibraryModel {
     func knownReplyPage(for document: ItemDocument) -> URL? {
         guard let stub = document.stubOf else { return nil }
         guard let target = stub.item else { return stub.link }
-        if let saved = blyg(target.origin)?.items[target.id]?.document { return BlygURL.page(for: saved, origin: target.origin) }
+        if let held = heldPost(target) { return BlygURL.page(for: held.document, origin: target.origin) }
         return linkedCache[Self.cacheKey(target)]?.link ?? stub.citedPage
     }
 
@@ -750,7 +800,7 @@ final class LibraryModel {
     /// page, from the saved post, an earlier fetch or the quoting post's citation. Nil when only the quoted post's
     /// data can say. `origin` is the quoting post's.
     func knownQuotePage(_ quote: LinkedPosts.Candidate, in document: ItemDocument, origin: URL) -> URL? {
-        if let saved = blyg(quote.origin)?.items[quote.id]?.document { return BlygURL.page(for: saved, origin: quote.origin) }
+        if let held = heldPost(quote) { return BlygURL.page(for: held.document, origin: quote.origin) }
         return linkedCache[Self.cacheKey(quote)]?.link ?? document.citedPage(ofQuote: quote, origin: origin)
     }
 
@@ -782,24 +832,40 @@ final class LibraryModel {
     /// id: a thread's differs from a fragment's, and only the post says which it is.
     func quoteSource(_ quote: LinkedPosts.Candidate, in document: ItemDocument, origin: URL,
                      pages: [LinkedPosts.Candidate: URL] = [:]) -> QuoteSources.Source {
-        let title = blyg(quote.origin)?.title ?? quote.origin.host() ?? quote.origin.absoluteString
+        let title = followedTitle(of: quote.origin) ?? quote.origin.host() ?? quote.origin.absoluteString
         return .init(title: title, page: pages[quote] ?? knownQuotePage(quote, in: document, origin: origin) ?? quote.origin)
+    }
+
+    private func followedTitle(of origin: URL) -> String? {
+        if let blyg = blyg(origin) { return blyg.title }
+        guard readsFromStudio else { return nil }
+        return reader.subscriptions.first { StudioReader.address(of: $0) == origin }.map(StudioReader.name(of:))
+    }
+
+    /// A post this phone holds now: from any of the Studio's feeds, else in the library. While a Studio is the source the
+    /// library isn't kept up to date, so it isn't asked.
+    private func heldPost(_ candidate: LinkedPosts.Candidate) -> (document: ItemDocument, blygTitle: String)? {
+        if readsFromStudio {
+            return reader.post(candidate.id, of: candidate.origin).map { ($0.document, $0.blygTitle) }
+        }
+        guard let blyg = blyg(candidate.origin), let document = blyg.items[candidate.id]?.document else { return nil }
+        return (document, blyg.title)
     }
 
     /// `.some(card)` or `.some(nil)` (known not to be a card) when the answer is already here; nil when it needs a fetch.
     private func savedLinkedPost(_ candidate: LinkedPosts.Candidate) -> LinkedPost?? {
         if let cached = linkedCache[Self.cacheKey(candidate)] { return .some(cached) }
-        guard let blyg = blyg(candidate.origin), let item = blyg.items[candidate.id] else { return nil }
-        if item.kind == ItemKind.withdrawn.rawValue {
+        if !readsFromStudio, let blyg = blyg(candidate.origin), let item = blyg.items[candidate.id], !item.isShowable {
+            guard item.kind == ItemKind.withdrawn.rawValue else { return nil }
             // A withdrawn post's page is named only in its document, which isn't kept (§13.4): a link names it, or a fetch.
             guard let href = candidate.href else { return nil }
             return .some(LinkedPost.from(nil, id: candidate.id, origin: candidate.origin, blygTitle: blyg.title, fallbackLink: href))
         }
-        guard item.isShowable, let document = item.document else { return nil }
+        guard let (document, title) = heldPost(candidate) else { return nil }
         if let href = candidate.href {
             guard let page = BlygURL.page(for: document, origin: candidate.origin), LinkedPosts.samePage(page, href) else { return .some(nil) }
         }
-        return .some(LinkedPost.from(document, id: candidate.id, origin: candidate.origin, blygTitle: blyg.title,
+        return .some(LinkedPost.from(document, id: candidate.id, origin: candidate.origin, blygTitle: title,
                                      fallbackLink: candidate.href ?? candidate.origin))
     }
 
@@ -810,7 +876,13 @@ final class LibraryModel {
     /// The saved post a link points to, so links to posts on blygs you follow open in the app. Looked up in the
     /// library, not the timeline: a post too old for the main feed is still saved, and still opens here.
     func entry(forPage url: URL) -> TimelineEntry? {
-        guard let (origin, id) = LinkedPosts.itemPage(url), let blyg = blyg(origin), let item = blyg.items[id],
+        guard let (origin, id) = LinkedPosts.itemPage(url) else { return nil }
+        if readsFromStudio {
+            guard let held = reader.post(id, of: origin),
+                  BlygURL.page(for: held.document, origin: origin).map({ LinkedPosts.samePage($0, url) }) == true else { return nil }
+            return held
+        }
+        guard let blyg = blyg(origin), let item = blyg.items[id],
               item.isShowable, let document = item.document,
               BlygURL.page(for: document, origin: origin).map({ LinkedPosts.samePage($0, url) }) == true else { return nil }
         return TimelineEntry(blyg: blyg, document: document, sortDate: item.sortDate(of: document))
@@ -870,7 +942,14 @@ final class LibraryModel {
         tokenHolders.insert(origin)
         onConnectionsChanged?()
         library.blygs[index].postingAPI = advertised
+        library.blygs[index].studioAccess = StudioAccess(capabilities, token: token)
         save()
+        reconsiderSource(newToken: readingStudio == origin)
+        if studio?.studioAccess?.canManage == true, !waitingForManage.isEmpty {
+            waitingForManage = []
+            triedRequests = []
+            Task { await followRequested() }
+        }
     }
 
     func disconnect(_ origin: URL) {
@@ -880,9 +959,12 @@ final class LibraryModel {
         onConnectionsChanged?()
         guard let index = library.blygs.firstIndex(where: { $0.origin == origin }) else { return }
         library.blygs[index].postingAPI = nil
-        library.blygs[index].studioFollows = nil
-        library.blygs[index].pendingFollows = nil
+        library.blygs[index].studioAccess = nil
+        library.blygs[index].followsOffered = nil
+        if library.readingFrom == origin { library.readingFrom = nil }
+        reader.cache.forget(studio: origin)
         save()
+        reconsiderSource()
     }
 
     // MARK: Blogrolls
@@ -892,6 +974,8 @@ final class LibraryModel {
         /// The entries to try, in the blogroll's order: not this blyg itself, nor one followed already.
         var toFollow: [Blogroll.Entry] = []
         var alreadyFollowing = 0
+        /// The Studio it was compared with and will be followed through, nil for this device's own list.
+        var studio: StudioReader.Connection?
     }
 
     /// Something that couldn't be followed, named for the person to read, with a page to open instead.
@@ -918,12 +1002,16 @@ final class LibraryModel {
 
     /// Fetches and reads the blyg's blogroll (§11). Nothing is followed yet.
     func blogrollPlan(of origin: URL) async throws -> BlogrollPlan {
+        if readsFromStudio { return try await studioBlogrollPlan(of: origin) }
         guard let blyg = blyg(origin), let url = Blogroll.url(of: blyg.manifest, origin: origin) else { throw BlogrollFailure.none }
         let fetched: FetchResult
         do { fetched = try await fetcher.get(url) } catch { throw BlogrollFailure.unreadable(status: nil) }
         guard fetched.isOK else { throw BlogrollFailure.unreadable(status: fetched.status) }
-        let entries = await Self.readBlogroll(fetched.data)
-        let followed = Set(library.blygs.map(\.origin))
+        return await plan(Self.readBlogroll(fetched.data), of: origin, followed: Set(library.blygs.map(\.origin)))
+    }
+
+    /// Sorts a blogroll's entries into those to follow and those `followed` already.
+    func plan(_ entries: [Blogroll.Entry], of origin: URL, followed: Set<URL>) -> BlogrollPlan {
         var plan = BlogrollPlan()
         for entry in entries {
             // Checked by the addresses it's listed under, without fetching anything. One listed some other way
@@ -935,12 +1023,13 @@ final class LibraryModel {
         return plan
     }
 
-    @concurrent nonisolated private static func readBlogroll(_ data: Data) async -> [Blogroll.Entry] { Blogroll.entries(in: data) }
+    @concurrent nonisolated static func readBlogroll(_ data: Data) async -> [Blogroll.Entry] { Blogroll.entries(in: data) }
 
     /// Follows the blygs and plain feeds a blogroll lists, one at a time, as if each had been added by hand. Once,
     /// and add-only: nothing about the blogroll is remembered, and later changes to it aren't followed. A blyg
     /// unfollowed while this runs isn't followed again by it.
     func followBlogroll(_ plan: BlogrollPlan, of origin: URL, progress: (Int, Int) -> Void = { _, _ in }) async -> BlogrollResult {
+        if readsFromStudio || plan.studio != nil { return await followBlogrollInStudio(plan, progress: progress) }
         var result = BlogrollResult(alreadyFollowing: plan.alreadyFollowing)
         blogrollsUnderWay += 1
         defer {
@@ -969,358 +1058,6 @@ final class LibraryModel {
         }
         progress(plan.toFollow.count, plan.toFollow.count)
         return result
-    }
-
-    /// What following a Studio's subscriptions did, for the person to read.
-    struct ImportResult: Equatable {
-        /// Blygs followed, and plain feeds followed.
-        var added = 0
-        var addedFeeds = 0
-        var alreadyFollowing = 0
-        var failed: [NotFollowed] = []
-        /// How many of `failed` couldn't be reached and will be tried again when the app next opens.
-        var retrying = 0
-        /// Subscriptions to one hopper of a blyg (spec §16.12), which this app can't follow.
-        var skippedHoppers = 0
-    }
-
-    /// Starts keeping in step with the connected Studio: follows, in this app, the blygs it subscribes to now,
-    /// and remembers the list so later refreshes add only blygs new to it. Plain feeds are followed too (§13.6);
-    /// hopper subscriptions are skipped. Added one at a time, so a big list doesn't flood anyone's server.
-    func importSubscriptions(from origin: URL, progress: (Int, Int) -> Void = { _, _ in }) async throws -> ImportResult {
-        guard let blyg = blyg(origin), let api = blyg.postingAPI, let token = tokens.token(for: origin) else {
-            throw ConnectFailure.other("Connect this blyg first.")
-        }
-        // While this runs, a refresh leaves this Studio's list alone: both would try the same blygs.
-        importing.insert(origin)
-        studioListsUnderWay += 1
-        defer {
-            importing.remove(origin)
-            studioListsUnderWay -= 1
-            forgetStudioFollowNotesIfIdle()
-        }
-        setStudioFollows(origin, []) // on at once, so the switch doesn't flick back while the list loads
-        let subscriptions: [StudioSubscription]
-        do {
-            subscriptions = try await Self.subscriptions(of: StudioClient(api: api, token: token, transport: transport))
-        } catch {
-            setStudioFollows(origin, nil)
-            throw error
-        }
-        var result = ImportResult()
-        result.skippedHoppers = subscriptions.count(where: \.isHopper)
-        let candidates = Self.followableAddresses(in: subscriptions)
-        let names = Self.names(in: subscriptions)
-        // Each is remembered as it's dealt with, and not before, as on any later refresh: if the app is closed
-        // part-way, the next refresh takes up the ones not yet tried. Those followed here already need nothing
-        // more, so they're remembered at once, together: one unfollowed while the others are tried doesn't come back.
-        let followed = Set(library.blygs.map(\.origin))
-        rememberStudioFollows(origin, candidates.filter(followed.contains), in: nil)
-        for (index, candidate) in candidates.enumerated() {
-            // Disconnected, unfollowed or switched off since (the list may still have been on its way): nothing more is followed.
-            guard self.blyg(origin)?.studioFollows != nil else { break }
-            progress(index, candidates.count)
-            if followed.contains(candidate) {
-                result.alreadyFollowing += 1
-                continue
-            }
-            // Resolution can land on an origin already followed under another spelling: count what changed.
-            let before = library.blygs.count
-            let outcome = await followFromStudio(candidate, for: origin, wasPending: false, in: nil)
-            if outcome == .followed {
-                if library.blygs.count <= before {
-                    result.alreadyFollowing += 1
-                } else if library.blygs.last?.isFeed == true {
-                    result.addedFeeds += 1
-                } else {
-                    result.added += 1
-                }
-            } else {
-                result.failed.append(names[candidate] ?? NotFollowed(name: candidate.host() ?? candidate.absoluteString,
-                                                                     link: FeedURL.site(of: candidate)))
-                if self.blyg(origin)?.pendingFollows?.contains(where: { $0.origin == candidate }) == true { result.retrying += 1 }
-            }
-        }
-        progress(candidates.count, candidates.count)
-        return result
-    }
-
-    #if DEBUG
-    /// For the UI test of the launch retry (`-seedPendingFollow`): as if `candidate`, on the list of this
-    /// connected blyg's Studio, had been tried once before and not reached.
-    func seedPendingFollow(_ candidate: URL, for origin: URL) {
-        guard let index = library.blygs.firstIndex(where: { $0.origin == origin }) else { return }
-        library.blygs[index].studioFollows = library.blygs[index].studioFollows ?? []
-        library.blygs[index].pendingFollows = [PendingFollow(origin: candidate, attempts: 1)]
-        save()
-    }
-    #endif
-
-    /// Stops keeping in step. Blygs already followed stay followed.
-    func stopKeepingInStep(_ origin: URL) { setStudioFollows(origin, nil) }
-
-    /// On refresh, while keeping in step: follow the blygs new to the Studio's list since last time. Never
-    /// unfollows, and never re-adds one the person unfollowed here. Fails quietly; the next refresh tries again.
-    ///
-    /// A blyg that can't be reached isn't remembered as dealt with: it goes on the pending list with a count of
-    /// tries. `retryingPending` (the launch refresh, once per launch) tries those again; no other refresh does.
-    /// One that answers is followed and leaves the list; after `PendingFollow.maxAttempts` tries in all it's
-    /// remembered as dealt with and left alone. One the Studio no longer lists leaves the list untried.
-    func followStudiosNewSubscriptions(_ origin: URL, retryingPending: Bool = false) async {
-        await followStudiosNewSubscriptions(origin, in: nil, retryingPending: retryingPending)
-    }
-
-    private func followStudiosNewSubscriptions(_ origin: URL, in batch: Batch?, retryingPending: Bool) async {
-        // Not while the first import is working through the same list: both would try the same blygs.
-        guard let blyg = blyg(origin), blyg.studioFollows != nil, !importing.contains(origin), let api = blyg.postingAPI,
-              let token = tokens.token(for: origin) else { return }
-        // From before the list is asked for until the last of it is dealt with, unfollows are noted (see `remove`).
-        studioListsUnderWay += 1
-        defer {
-            studioListsUnderWay -= 1
-            forgetStudioFollowNotesIfIdle()
-        }
-        guard let now = try? await Self.blygsFollowed(by: StudioClient(api: api, token: token, transport: transport)) else { return }
-        // As things stand now the list has arrived, not as they were when it was asked for.
-        guard let current = self.blyg(origin), let known = current.studioFollows, !importing.contains(origin) else { return } // switched off meanwhile
-        // Sets, so a list of thousands isn't searched once per entry on the main actor.
-        let listed = Set(now)
-        var pending = current.pendingFollows ?? []
-        if pending.contains(where: { !listed.contains($0.origin) }) {
-            // The Studio has stopped following these: there's nothing left to try.
-            pending.removeAll { !listed.contains($0.origin) }
-            setPendingFollows(origin, pending, in: batch)
-        }
-        let waiting = Set(pending.map(\.origin))
-        let retries = retryingPending ? pending.map(\.origin) : []
-        // New to the Studio's list: not dealt with before, and not already waiting for the next launch.
-        // (A list remembered by an earlier build may hold a blyg's address as the Studio spelled it: compared as it's
-        // spelled now too. Only a blyg's is spelled again, since `candidateOrigin` would change a feed's address.)
-        let seen = Set(known).union(known.map { BlygURL.candidateOrigin(from: $0.absoluteString) ?? $0 })
-        let fresh = now.filter { !seen.contains($0) && !waiting.contains($0) }
-        if !fresh.isEmpty || !retries.isEmpty { // most refreshes find nothing new, and needn't look through the library at all
-            // Remembered as soon as each has been dealt with, and not before. If the app is closed part-way, the next
-            // refresh takes up the ones not yet tried and leaves alone the ones that were (one unfollowed here
-            // since doesn't come back). Those already followed here need nothing more, so they're remembered at once.
-            let followed = Set(library.blygs.map(\.origin))
-            rememberStudioFollows(origin, fresh.filter(followed.contains), in: batch)
-            // One at a time, the retries first; each is tried once in this pass.
-            for candidate in retries + fresh.filter({ !followed.contains($0) }) {
-                // Switched off, disconnected or unfollowed meanwhile: nothing more is followed.
-                guard let state = self.blyg(origin), state.studioFollows != nil else { return }
-                // A retry that stopped waiting while the earlier ones were tried (followed by hand, say) is done with.
-                let isRetry = waiting.contains(candidate)
-                if isRetry, state.pendingFollows?.contains(where: { $0.origin == candidate }) != true { continue }
-                _ = await followFromStudio(candidate, for: origin, wasPending: isRetry, in: batch)
-            }
-        }
-        guard let after = self.blyg(origin), after.studioFollows != nil else { return } // switched off during the adds
-        // The Studio's own order, without any it has dropped, and without those still waiting to be tried again.
-        let stillWaiting = Set((after.pendingFollows ?? []).map(\.origin))
-        setStudioFollows(origin, stillWaiting.isEmpty ? now : now.filter { !stillWaiting.contains($0) }, in: batch)
-    }
-
-    /// How a try at following a blyg from a Studio's list went.
-    private enum FollowOutcome {
-        case followed
-        /// No blyg answered at its address: a network error, a timeout, or something there that isn't a blyg.
-        /// It may answer another day.
-        case unreachable
-        /// It isn't an address this app can follow at all, so trying again can't help.
-        case impossible
-    }
-
-    /// The first imports under way: a refresh leaves those Studios' lists to them.
-    @ObservationIgnored private var importing: Set<URL> = []
-    /// How many Studios' lists are being worked through right now, by a refresh or a first import.
-    @ObservationIgnored private var studioListsUnderWay = 0
-    /// The addresses from Studios' lists being asked after right now, each by one request that every list wanting it shares.
-    @ObservationIgnored private var followsUnderWay: [URL: Task<FollowOutcome, Never>] = [:]
-    /// Blygs unfollowed by hand while a Studio's list was being worked through: neither an answer still on its
-    /// way nor a later turn on that list follows them again.
-    @ObservationIgnored private var unfollowedDuringStudioFollow: Set<URL> = []
-    /// Addresses followed by hand while a Studio's list was asking after them: dealt with, even if the list's own request then fails.
-    @ObservationIgnored private var followedByHandDuringStudioFollow: Set<URL> = []
-    /// Addresses from Studios' lists tried since the app opened that couldn't be reached, with the tries counted
-    /// against each so far. None is asked twice in one launch, whichever list or refresh wants it: two Studios
-    /// listing one dead address make one try between them, and a list that meets it later takes up the same count.
-    @ObservationIgnored private var unreachableThisLaunch: [URL: Int] = [:]
-    /// The app's own lookups under way, by address.
-    @ObservationIgnored private var lookups: [URL: Task<Resolver.Resolved, Error>] = [:]
-    /// How many callers have waited on a lookup already under way: how a test knows two of them overlapped.
-    @ObservationIgnored private(set) var joinedLookups = 0
-    /// Answers that weren't a blyg at the address asked, this launch: whoever else wants that address gets the same.
-    @ObservationIgnored private var otherAnswers: [URL: Resolver.Resolved] = [:]
-
-    private func forgetStudioFollowNotesIfIdle() {
-        guard studioListsUnderWay == 0, followsUnderWay.isEmpty else { return }
-        unfollowedDuringStudioFollow = []
-        followedByHandDuringStudioFollow = []
-    }
-
-    /// Follows `candidate`, which is on the list of `origin`'s Studio, and writes down how it went: one try at
-    /// most per address per launch of the app, shared by every list it's on. `wasPending`: this is a retry of
-    /// one that list had waiting, not a blyg new to it.
-    private func followFromStudio(_ candidate: URL, for origin: URL, wasPending: Bool, in batch: Batch?) async -> FollowOutcome {
-        // One followed already (by hand, perhaps while the earlier ones were being added) needs no adding, but it
-        // has been dealt with and is remembered like the rest: unfollowed later, it mustn't look new next time.
-        // The same for one unfollowed by hand since this list began to be worked through: it stays unfollowed.
-        if blyg(candidate) != nil || unfollowedDuringStudioFollow.contains(candidate) {
-            recordFollow(.followed, of: candidate, for: origin, wasPending: wasPending, in: batch)
-            return .followed
-        }
-        // Tried already since the app opened, and counted then on every list it was waiting on.
-        if unreachableThisLaunch[candidate] != nil {
-            if !wasPending { waitWithoutTrying(candidate, for: origin, in: batch) }
-            return .unreachable
-        }
-        // Another list is asking after this address right now. Its answer serves both, and the try is counted
-        // once, by the list that asked, on every list the address waits on.
-        if let underWay = followsUnderWay[candidate] {
-            let outcome = await underWay.value
-            if outcome != .unreachable {
-                recordFollow(outcome, of: candidate, for: origin, wasPending: wasPending, in: batch)
-            } else if !wasPending {
-                waitWithoutTrying(candidate, for: origin, in: batch)
-            }
-            return outcome
-        }
-        let task = Task { () -> FollowOutcome in
-            var outcome = FollowOutcome.followed
-            var recorded = false
-            do {
-                try await self.add(candidate.absoluteString, in: batch, by: .studioList) {
-                    // Remembered the moment the blyg is in the library, in the same save, and before its posts are
-                    // fetched: unfollowed during that fetch with the app then closed, it mustn't look new next time.
-                    self.recordFollow(.followed, of: candidate, for: origin, wasPending: wasPending, in: batch)
-                    recorded = true
-                }
-            } catch Resolver.Failure.notFound {
-                // Followed by hand while this request was out: dealt with, though this request found nothing.
-                let byHand = self.followedByHandDuringStudioFollow.contains(candidate) || self.blyg(candidate) != nil
-                outcome = byHand ? .followed : .unreachable
-            } catch {
-                outcome = .impossible
-            }
-            // Written down before any other list waiting on this answer hears it.
-            if !recorded, outcome == .unreachable, self.unreachableThisLaunch[candidate] != nil {
-                // A share sheet request shared this lookup and has counted the try already.
-                if !wasPending { self.waitWithoutTrying(candidate, for: origin, in: batch) }
-            } else if !recorded {
-                let tries = self.recordFollow(outcome, of: candidate, for: origin, wasPending: wasPending, in: batch)
-                if outcome == .unreachable { self.unreachableThisLaunch[candidate] = tries ?? 1 }
-            }
-            return outcome
-        }
-        followsUnderWay[candidate] = task
-        let outcome = await task.value
-        followsUnderWay[candidate] = nil
-        forgetStudioFollowNotesIfIdle()
-        return outcome
-    }
-
-    /// Writes down how a try at following `candidate`, from the list of `origin`'s Studio, went: dealt with for
-    /// good (followed, impossible, or out of tries), or kept pending with one more try counted against it.
-    /// It's one address and it was asked once, so the try counts on every list it's waiting on, not only this one.
-    /// `wasPending`: it was a retry. If it has stopped waiting on this list since (followed by hand while the
-    /// answer was on its way), it has been dealt with here, and a late answer changes nothing.
-    /// Returns the tries now counted against it, or nil if no list was there to count them.
-    @discardableResult
-    private func recordFollow(_ outcome: FollowOutcome, of candidate: URL, for origin: URL, wasPending: Bool, in batch: Batch?) -> Int? {
-        func tries(_ index: Int) -> Int? { library.blygs[index].pendingFollows?.first { $0.origin == candidate }?.attempts }
-        let lists = library.blygs.indices.filter { index in
-            guard library.blygs[index].studioFollows != nil else { return false } // switched off meanwhile: nothing is kept
-            return tries(index) != nil || (library.blygs[index].origin == origin && !wasPending)
-        }
-        guard !lists.isEmpty else { return nil }
-        let attempts = (lists.compactMap(tries).max() ?? 0) + 1
-        for index in lists {
-            var pending = library.blygs[index].pendingFollows ?? []
-            pending.removeAll { $0.origin == candidate }
-            if outcome == .unreachable, attempts < PendingFollow.maxAttempts {
-                pending.append(PendingFollow(origin: candidate, attempts: attempts))
-                library.blygs[index].studioFollows?.removeAll { $0 == candidate }
-            } else if library.blygs[index].studioFollows?.contains(candidate) == false {
-                library.blygs[index].studioFollows?.append(candidate)
-            }
-            library.blygs[index].pendingFollows = pending.isEmpty ? nil : pending
-        }
-        save(in: batch)
-        return attempts
-    }
-
-    /// `candidate` is new to the list of `origin`'s Studio, and has already been tried since the app opened and not
-    /// reached. It isn't asked again in this launch: it waits on this list too, with the tries already counted
-    /// against it; or, if they were its last, it's remembered here as dealt with as well.
-    private func waitWithoutTrying(_ candidate: URL, for origin: URL, in batch: Batch?) {
-        guard let index = library.blygs.firstIndex(where: { $0.origin == origin }), library.blygs[index].studioFollows != nil,
-              library.blygs[index].pendingFollows?.contains(where: { $0.origin == candidate }) != true else { return }
-        // The count as it stood after this launch's try, kept apart from the lists: the list that made the try
-        // may have been switched off or disconnected since.
-        let counted = unreachableThisLaunch[candidate] ?? 1
-        if counted >= PendingFollow.maxAttempts {
-            if library.blygs[index].studioFollows?.contains(candidate) == false { library.blygs[index].studioFollows?.append(candidate) }
-        } else {
-            library.blygs[index].pendingFollows = (library.blygs[index].pendingFollows ?? []) + [PendingFollow(origin: candidate, attempts: counted)]
-            library.blygs[index].studioFollows?.removeAll { $0 == candidate }
-        }
-        save(in: batch)
-    }
-
-    private func setPendingFollows(_ origin: URL, _ pending: [PendingFollow], in batch: Batch?) {
-        guard let index = library.blygs.firstIndex(where: { $0.origin == origin }) else { return }
-        library.blygs[index].pendingFollows = pending.isEmpty ? nil : pending
-        save(in: batch)
-    }
-
-    /// The blygs and plain feeds in a Studio's list, in its order, each once: one listed twice is still tried, and
-    /// counted, once. Hopper subscriptions are left out (`StudioSubscription.isHopper`).
-    nonisolated private static func followableAddresses(in subscriptions: [StudioSubscription]) -> [URL] {
-        var listed: Set<URL> = []
-        return subscriptions.compactMap(address).filter { listed.insert($0).inserted }
-    }
-
-    /// Where this app follows a subscription. A blyg's address is spelled the way this app spells one typed in (a
-    /// trailing slash, no query); a plain feed's is its feed URL, spelled as `FeedURL` spells it, query and all.
-    /// So "the same address" means the same thing on every list, in the pending list, and when followed by hand.
-    nonisolated private static func address(of subscription: StudioSubscription) -> URL? {
-        switch subscription.kind {
-        case "blyg":
-            guard let text = subscription.origin?.trimmingCharacters(in: .whitespaces) else { return nil }
-            return BlygURL.candidateOrigin(from: text) ?? URL(string: text)
-        case "rss" where !subscription.isHopper:
-            return (subscription.feedUrl ?? subscription.origin).flatMap(FeedURL.normalized(from:))
-        default:
-            return nil
-        }
-    }
-
-    /// The Studio's own names for its subscriptions, by address, for saying which couldn't be followed.
-    nonisolated private static func names(in subscriptions: [StudioSubscription]) -> [URL: NotFollowed] {
-        var names: [URL: NotFollowed] = [:]
-        for subscription in subscriptions {
-            guard let address = address(of: subscription), names[address] == nil else { continue }
-            let title = subscription.title?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            let link = subscription.kind == "blyg" ? address : FeedURL.site(of: address)
-            names[address] = NotFollowed(name: title.isEmpty ? (address.host() ?? address.absoluteString) : title, link: link)
-        }
-        return names
-    }
-
-    /// Adds to the remembered list, if keeping in step is still on.
-    private func rememberStudioFollows(_ origin: URL, _ more: [URL], in batch: Batch?) {
-        guard !more.isEmpty, let index = library.blygs.firstIndex(where: { $0.origin == origin }),
-              library.blygs[index].studioFollows != nil else { return }
-        library.blygs[index].studioFollows?.append(contentsOf: more)
-        save(in: batch)
-    }
-
-    private func setStudioFollows(_ origin: URL, _ follows: [URL]?, in batch: Batch? = nil) {
-        guard let index = library.blygs.firstIndex(where: { $0.origin == origin }) else { return }
-        library.blygs[index].studioFollows = follows
-        // Off: nothing waits to be tried again. (Switching on again starts from the Studio's list as it is then.)
-        if follows == nil { library.blygs[index].pendingFollows = nil }
-        save(in: batch)
     }
 
     func poster(for origin: URL) -> Poster? {
@@ -1376,7 +1113,7 @@ final class LibraryModel {
     }
 
     /// What was read over a connection goes when it does: the book is the owner's own, and the access was the old token's.
-    private func forgetConnection(_ origin: URL) {
+    func forgetConnection(_ origin: URL) {
         contactBooks[origin] = nil
         tokenAccess[origin] = nil
         connectionChanges[origin, default: 0] += 1
@@ -1390,7 +1127,7 @@ final class LibraryModel {
         if postingFrom == replyingTo { return .available(subscriptionId: ReplyQuote.ownSubscription) }
         guard let client = poster(for: postingFrom)?.client else { return .unknown("This phone isn't connected to that blyg any more.") }
         do {
-            let subscriptions = try await Self.subscriptions(of: client)
+            let subscriptions = try await StudioReader.subscriptions(of: client)
             return Self.subscriptionId(for: replyingTo, in: subscriptions).map { .available(subscriptionId: $0) } ?? .notFollowed
         } catch {
             return .unknown((error as? StudioError)?.message ?? error.localizedDescription)
@@ -1421,6 +1158,8 @@ final class LibraryModel {
 
     static func describe(_ error: Error) -> String {
         switch error {
+        // A `catch` without a pattern hands on `any Error`, though `connect` throws only these.
+        case let failure as ConnectFailure: return describe(failure)
         case Syncer.Failure.manifest(let status): return status.map { "Its blyg.json answered \($0)." } ?? "Couldn't reach it."
         case Syncer.Failure.index(let status): return status.map { "Its archive index answered \($0)." } ?? "Couldn't read its archive index."
         case Syncer.Failure.rateLimited: return "It asked us to slow down. Try again later."

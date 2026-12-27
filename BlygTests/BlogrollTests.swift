@@ -56,8 +56,6 @@ import Testing
         #expect(model.blyg(Fixtures.plainFeedURL)?.isFeed == true)
         #expect(model.timeline.contains { $0.isFeed && $0.excerpt.hasPrefix("Notes on pressing flowers") })
         #expect(model.timeline.contains { $0.document.id == Fixtures.elsewherePost })
-        // Nothing about the blogroll is kept on the blyg: it isn't keeping in step with anything.
-        #expect(model.blyg(Fixtures.origin)?.studioFollows == nil)
 
         // Asked again, what's followed is counted without being fetched.
         let before = fetcher.requestCount

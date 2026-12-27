@@ -49,7 +49,7 @@ final class BlygUITests: XCTestCase {
         XCTAssertFalse(app.secureTextFields["tokenField"].exists, "no token field until asked for")
         startConnect.tap()
         let tokenField = app.secureTextFields["tokenField"]
-        XCTAssertTrue(tokenField.waitForExistence(timeout: 5))
+        XCTAssertTrue(tokenField.scrollIntoView(in: app), "the token field sits under the explainer")
         tokenField.tap()
         tokenField.typeText("fixture-token")
         app.buttons["connectButton"].tap()
@@ -91,18 +91,6 @@ final class BlygUITests: XCTestCase {
         let posts = app.buttons.matching(identifier: "blygPostRow")
         XCTAssertTrue(posts.firstMatch.waitForExistence(timeout: 5), "the blyg's own page lists its posts")
         XCTAssertEqual(posts.count, 3)
-    }
-
-    /// The refresh as the app opens is the one that tries again a blyg a Studio follows that couldn't be reached
-    /// before. Here the seeded blyg's Studio follows the second fixture blyg, which is waiting as if it had failed once.
-    @MainActor
-    func testOpeningTheAppTriesAgainABlygItsStudioFollows() throws {
-        let app = XCUIApplication()
-        app.launchArguments = ["-useFixtures", "-inMemoryLibrary", "-seedBlyg", "sample.example", "-connectToken", "fixture-token",
-                               "-seedPendingFollow", "https://elsewhere.example/blyg/"]
-        app.launch()
-        let following = app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "Following 2 blygs")).firstMatch
-        XCTAssertTrue(following.waitForExistence(timeout: 15), "the launch refresh should have followed the waiting blyg")
     }
 
     /// A blyg that publishes a blogroll (§11) offers to follow it, with no token. The fixture blogroll lists the second
@@ -189,7 +177,7 @@ final class BlygUITests: XCTestCase {
         XCTAssertTrue(field.waitForExistence(timeout: 5))
         field.typeText("sample.example")
         app.buttons["confirmAddButton"].tap()
-        XCTAssertTrue(app.secureTextFields["tokenField"].waitForExistence(timeout: 10), "it goes straight to the connect steps")
+        XCTAssertTrue(app.secureTextFields["tokenField"].scrollIntoView(in: app), "it goes straight to the connect steps")
         app.navigationBars.buttons.element(boundBy: 0).tap()
         app.buttons["nudgeDismissButton"].tap()
         XCTAssertFalse(app.buttons["nudgeConnectButton"].waitForExistence(timeout: 2), "Not now puts it away")
@@ -300,5 +288,14 @@ extension XCUIElement {
         let current = value as? String ?? ""
         coordinate(withNormalizedOffset: CGVector(dx: 0.97, dy: 0.5)).tap() // the cursor at the end
         typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: current.count) + text)
+    }
+}
+
+extension XCUIElement {
+    /// The token field sits under the long token explainer, and a list builds only the rows near the screen.
+    func scrollIntoView(in app: XCUIApplication) -> Bool {
+        _ = waitForExistence(timeout: 5)
+        for _ in 0..<8 where !isHittable { app.swipeUp() }
+        return exists && isHittable
     }
 }

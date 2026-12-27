@@ -733,7 +733,7 @@ struct ComposerView: View {
                     step = nil
                     dismiss()
                 }
-                await model.refresh(target)
+                await model.refreshAfterPosting(from: target)
             } catch {
                 step = nil
                 self.error = quote != nil ? Self.describeQuoting(error) ?? Poster.describe(error, blygTitle: title)
