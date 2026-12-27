@@ -15,16 +15,23 @@ struct ComposerView: View {
     @State private var text: String
     @State private var link: String
     @State private var linkTitle: String
-    /// What the picker hands back; emptied as soon as each pick is read into `photos`.
+    /// What the photo picker hands back; emptied as soon as each pick is read into `attachments`.
     @State private var pickedItems: [PhotosPickerItem] = []
+    /// The same for the video picker. A video has its row at once, and is read and converted there.
+    @State private var pickedVideos: [PhotosPickerItem] = []
     /// True while picked photos are being read; Add and Post wait for it, so no photo is missed or reordered.
     @State private var importing = false
-    @State private var photos: [PickedPhoto] = []
+    /// Photos and clips, in the order added.
+    @State private var attachments: [Attachment] = []
+    private var photos: [PickedPhoto] { attachments.photos }
+    private var room: Int { PostLimits.maxPhotos - attachments.count }
     @State private var showingCamera = false
     /// What each blyg's Studio said when asked whether it bakes photo widths, by blyg. Only a confirmed answer for the
     /// blyg being posted to shows the Size control or writes a width.
     @State private var bakesWidth: [URL: Bool] = [:]
     private var canSizePhotos: Bool { target.flatMap { bakesWidth[$0] } ?? false }
+    /// Which clips each blyg takes, as its Studio said. Asked only when there's a clip.
+    @State private var clipLimits: [URL: ClipLimit] = [:]
     /// Whether each blyg's token can post, as its Studio said. Only a confirmed no shows the warning.
     @State private var access: [URL: PostingAccess] = [:]
     @State private var step: PostStep?
@@ -69,7 +76,7 @@ struct ComposerView: View {
         return url
     }
     private var draft: PostDraft {
-        PostDraft(text: text, link: linkURL, linkTitle: linkTitle, photos: photos.map(\.upload)).sizing(canSizePhotos)
+        PostDraft(text: text, link: linkURL, linkTitle: linkTitle, photos: attachments.compactMap(\.upload)).sizing(canSizePhotos)
     }
     /// The `@` word at the cursor, when someone in the posting blyg's address book matches it.
     private var mention: (query: Mentions.Query, people: [StudioContact])? {
@@ -134,15 +141,18 @@ struct ComposerView: View {
                                 .font(theme.apparatus).foregroundStyle(.orange)
                         }
                     }
-                    section(photos.count > 1 ? "Photos" : "Photo") {
-                        ForEach($photos) { $photo in
-                            photoRow($photo)
+                    section(attachments.title) {
+                        ForEach(attachments) { attachment in
+                            switch attachment {
+                            case .photo(let photo): photoRow(binding(photo))
+                            case .clip(let clip): clipRow(clip)
+                            }
                         }
-                        if photos.count < PostLimits.maxPhotos {
+                        if room > 0 {
                             // Side by side, or one under the other where the text is too large for that.
                             ViewThatFits(in: .horizontal) {
-                                HStack(spacing: 24) { addPhotoButtons }
-                                VStack(alignment: .leading, spacing: 0) { addPhotoButtons }
+                                HStack(spacing: 20) { addButtons }
+                                VStack(alignment: .leading, spacing: 0) { addButtons }
                             }
                             if importing {
                                 HStack(spacing: 6) {
@@ -151,7 +161,7 @@ struct ComposerView: View {
                                 }
                             }
                         } else {
-                            Text("Up to \(PostLimits.maxPhotos) photos in a post.")
+                            Text("Up to \(PostLimits.maxPhotos) photos and videos in a post.")
                                 .font(theme.apparatus).foregroundStyle(theme.soft)
                         }
                     }
@@ -194,8 +204,8 @@ struct ComposerView: View {
             }
             #if DEBUG
             // At once, not after a wait: a later scroll can move the screen between a UI test finding a button and tapping it.
-            .task(id: photos.count) {
-                if photos.count > 0, LaunchFlags.has(LaunchFlags.seedPhotos) { scroller.scrollTo("photos", anchor: .top) }
+            .task(id: attachments.count + attachments.clips.count { !$0.blocksPosting }) {
+                if attachments.count > 0, LaunchFlags.has(LaunchFlags.seedPhotos) || LaunchFlags.has(LaunchFlags.seedClip) { scroller.scrollTo("photos", anchor: .top) }
             }
             #endif
             }
@@ -209,7 +219,11 @@ struct ComposerView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { dismiss() }.disabled(step != nil)
+                    Button("Cancel") {
+                        for index in attachments.indices { attachments[index].cancel() }
+                        dismiss()
+                    }
+                    .disabled(step != nil)
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     if let step {
@@ -218,7 +232,7 @@ struct ComposerView: View {
                             Text(label(for: step)).font(.footnote)
                         }
                     } else {
-                        let canPost = !(importing || photos.contains(where: \.blocksPosting) || draft.isEmpty || linkIsInvalid || target == nil || (passage != nil && quoteSubscription == nil))
+                        let canPost = !(importing || attachments.contains(where: \.blocksPosting) || draft.isEmpty || linkIsInvalid || target == nil || (passage != nil && quoteSubscription == nil))
                         // Text on blue only when enabled; disabled, the system's own gray reads properly.
                         Button(action: post) { Text("Post").foregroundStyle(canPost ? AnyShapeStyle(theme.onPencil) : AnyShapeStyle(.secondary)) }
                             .buttonStyle(.borderedProminent)
@@ -228,23 +242,28 @@ struct ComposerView: View {
                     }
                 }
             }
-            .interactiveDismissDisabled(step != nil || !draft.isEmpty || passage != nil)
+            .interactiveDismissDisabled(step != nil || !draft.isEmpty || !attachments.isEmpty || passage != nil)
             .alert("Posted", isPresented: Binding(get: { copyNote != nil }, set: { if !$0 { copyNote = nil } })) {
                 Button("OK") { dismiss() }
             } message: {
                 Text(copyNote ?? "")
             }
-            .onDisappear { for index in photos.indices { photos[index].withdrawLookup() } }
+            .onDisappear { for photo in photos { updatePhoto(photo.id) { $0.withdrawLookup() } } }
             .onAppear {
                 if target == nil {
                     target = PostTarget.choose(replyingTo: replyTo?.origin, connected: blygs.map(\.origin),
                                                lastUsed: PostTarget.lastUsed)
                 }
                 #if DEBUG
-                textFocused = !LaunchFlags.has(LaunchFlags.seedPhotos)
+                textFocused = !LaunchFlags.has(LaunchFlags.seedPhotos) && !LaunchFlags.has(LaunchFlags.seedClip)
                 if LaunchFlags.has(LaunchFlags.forgetStamp) { PhotoStamp.forget() }
-                if photos.isEmpty, let count = LaunchFlags.value(after: LaunchFlags.seedPhotos).flatMap(Int.init) { photos = Self.seededPhotos(count) }
-                if photos.isEmpty, LaunchFlags.has(LaunchFlags.seedTakenPhoto) {
+                if attachments.isEmpty, let count = LaunchFlags.value(after: LaunchFlags.seedPhotos).flatMap(Int.init) {
+                    attachments = Self.seededPhotos(count).map(Attachment.photo)
+                }
+                if attachments.clips.isEmpty, let seconds = LaunchFlags.value(after: LaunchFlags.seedClip).flatMap(Double.init) {
+                    attachments.append(.clip(Self.seededClip(seconds)))
+                }
+                if attachments.isEmpty, LaunchFlags.has(LaunchFlags.seedTakenPhoto) {
                     let (image, metadata) = SeededPhoto.taken()
                     take(image, metadata: metadata)
                 }
@@ -256,11 +275,24 @@ struct ComposerView: View {
                 CameraPicker(onTake: take).ignoresSafeArea()
             }
             .onChange(of: pickedItems) { _, items in loadPhotos(items) }
+            .onChange(of: pickedVideos) { _, items in addVideos(items) }
             .task(id: SizeProbe(target: target, hasPhotos: !photos.isEmpty)) {
                 guard let target, !photos.isEmpty, bakesWidth[target] == nil else { return }
                 let answer = await model.bakesPhotoWidth(postingFrom: target)
                 guard !Task.isCancelled else { return }
                 bakesWidth[target] = answer
+            }
+            .task(id: ClipProbe(target: target, clips: attachments.clips.map(\.id))) {
+                guard let target, !attachments.clips.isEmpty else { return }
+                let title = targetTitle ?? "your blyg"
+                if clipLimits[target] == nil {
+                    // A clip made for the last blyg's limit mustn't go to this one meanwhile.
+                    for clip in attachments.clips { clip.fit(nil, blygTitle: title) }
+                    let answer = await model.clipLimit(postingTo: target)
+                    guard !Task.isCancelled else { return }
+                    clipLimits[target] = answer
+                }
+                for clip in attachments.clips { clip.fit(clipLimits[target], blygTitle: title) }
             }
             .task(id: target) {
                 guard let target, access[target] == nil else { return }
@@ -287,11 +319,12 @@ struct ComposerView: View {
         }
     }
 
-    /// The system picker, and beside it the camera where there is one.
-    @ViewBuilder private var addPhotoButtons: some View {
+    /// The system's pickers for photos and for videos, and the camera where there is one. Videos have a picker of their own
+    /// because they're asked for as filmed, and photos as the system sees fit.
+    @ViewBuilder private var addButtons: some View {
         let pickLabel = photos.isEmpty ? "Add photos" : "Add more photos"
         let pickFont = theme.apparatus
-        PhotosPicker(selection: $pickedItems, maxSelectionCount: PostLimits.maxPhotos - photos.count,
+        PhotosPicker(selection: $pickedItems, maxSelectionCount: room,
                      selectionBehavior: .ordered, matching: .images) {
             Label(pickLabel, systemImage: "photo")
                 .font(pickFont)
@@ -299,6 +332,14 @@ struct ComposerView: View {
         }
         .disabled(importing)
         .accessibilityIdentifier("addPhotos")
+        PhotosPicker(selection: $pickedVideos, maxSelectionCount: room, selectionBehavior: .ordered, matching: .videos,
+                     preferredItemEncoding: .current) {
+            Label("Add video", systemImage: "video")
+                .font(pickFont)
+                .frame(minHeight: 44)
+        }
+        .disabled(importing)
+        .accessibilityIdentifier("addVideo")
         if hasCamera {
             Button(action: openCamera) {
                 Label("Take photo", systemImage: "camera")
@@ -342,7 +383,7 @@ struct ComposerView: View {
     /// A taken photo joins the picked ones, and its file goes to Photos as taken straight away, posted or not,
     /// so cancelling the post doesn't lose it. A stamped copy follows at Post.
     private func take(_ image: UIImage, metadata: [String: Any]) {
-        guard photos.count < PostLimits.maxPhotos else { return }
+        guard room > 0 else { return }
         importing = true // Add and Post wait, as for picked photos
         nonisolated(unsafe) let metadata = metadata // the camera's own values, which nothing changes once handed over
         Task {
@@ -352,7 +393,7 @@ struct ComposerView: View {
                 error = "Couldn't use that photo."
                 return
             }
-            photos.append(photo)
+            attachments.append(.photo(photo))
             Task { // apart from the import, so Post doesn't wait on the Photos permission
                 let saved = await PhotoLibrary.add(file, takenAt: photo.metadata.date, location: nil)
                 updatePhoto(photo.id) { $0.taken?.originalSaved = saved }
@@ -566,6 +607,18 @@ struct ComposerView: View {
     }
     #endif
 
+    #if DEBUG
+    /// A generated video, for the UI tests and screenshots. With `-holdClip` its conversion never ends.
+    private static func seededClip(_ seconds: Double) -> PickedClip {
+        let load = { (_: @escaping @Sendable (Progress) -> Void) async throws in try await SeededClip.make(seconds: seconds, width: 1280, height: 720) }
+        guard LaunchFlags.has(LaunchFlags.holdClip) else { return PickedClip(load: load) }
+        return PickedClip(load: load, convert: { _, _, _ in
+            try await Task.sleep(for: .seconds(3600))
+            throw CancellationError()
+        })
+    }
+    #endif
+
     /// Previews are decorative (the description beside each says what the photo shows): only the fixture UI tests,
     /// which measure them, expose one to accessibility.
     private var measuresPreviews: Bool {
@@ -605,14 +658,44 @@ struct ComposerView: View {
             StampControls(photo: photo.wrappedValue, editor: stampEditor, soft: theme.soft)
             let id = photo.wrappedValue.id // read before the list changes, not from the row's binding while it does
             Button("Remove photo", role: .destructive) {
-                photos.first { $0.id == id }?.lookup?.cancel()
-                photos.removeAll { $0.id == id }
+                remove(id)
             }
                 .font(theme.apparatus)
                 .frame(minHeight: 44)
         }
         .padding(.bottom, 8)
         .accessibilityElement(children: .contain)
+    }
+
+    /// One clip with its frame, how its conversion is going, its description, "Remove sound" and Remove.
+    private func clipRow(_ clip: PickedClip) -> some View {
+        @Bindable var clip = clip
+        return VStack(alignment: .leading, spacing: 4) {
+            ClipPicture(clip: clip, maxHeight: 220)
+                .clipShape(.rect(cornerRadius: 2))
+            ClipStatus(clip: clip, soft: theme.soft)
+            TextField("Describe the video for people who can't see it", text: $clip.alt, axis: .vertical)
+                .font(theme.prose().italic())
+                .frame(minHeight: 44)
+            RemoveSoundToggle(clip: clip, soft: theme.soft)
+            let id = clip.id
+            Button("Remove video", role: .destructive) { remove(id) }
+                .font(theme.apparatus)
+                .frame(minHeight: 44)
+        }
+        .padding(.bottom, 8)
+        .accessibilityElement(children: .contain)
+    }
+
+    private func remove(_ id: UUID) {
+        guard let index = attachments.firstIndex(where: { $0.id == id }) else { return }
+        attachments[index].cancel()
+        attachments.remove(at: index)
+    }
+
+    /// Reads and writes the photo by its id, never its place in a list that may have changed.
+    private func binding(_ photo: PickedPhoto) -> Binding<PickedPhoto> {
+        Binding(get: { photos.first { $0.id == photo.id } ?? photo }, set: { new in updatePhoto(photo.id) { $0 = new } })
     }
 
     private var stampEditor: StampEditor {
@@ -641,8 +724,9 @@ struct ComposerView: View {
     }
 
     private func updatePhoto(_ id: UUID, _ change: (inout PickedPhoto) -> Void) {
-        guard let index = photos.firstIndex(where: { $0.id == id }) else { return }
-        change(&photos[index])
+        guard let index = attachments.firstIndex(where: { $0.id == id }), case .photo(var photo) = attachments[index] else { return }
+        change(&photo)
+        attachments[index] = .photo(photo)
     }
 
     /// What to say under a taken photo, and the identifier the note is found by. A refusal or failed write is a warning;
@@ -690,10 +774,25 @@ struct ComposerView: View {
                     failed = true
                 }
             }
-            photos = Array((photos + added).prefix(PostLimits.maxPhotos))
+            attachments += added.prefix(max(0, room)).map(Attachment.photo)
             pickedItems = []
             if failed { error = "Couldn't use some of those photos." }
         }
+    }
+
+    private func addVideos(_ items: [PhotosPickerItem]) {
+        guard !items.isEmpty else { return }
+        error = nil
+        for item in items.prefix(max(0, room)) {
+            attachments.append(.clip(PickedClip(load: { started in
+                try await withCheckedThrowingContinuation { waiting in
+                    started(item.loadTransferable(type: PickedMovie.self) { result in
+                        waiting.resume(with: result.flatMap { $0.map { .success($0.file) } ?? .failure(ClipPrep.Failure.unreadable) })
+                    })
+                }
+            })))
+        }
+        pickedVideos = []
     }
 
     /// Why a quoting reply wasn't made, when it's the quote: nothing was posted either way.
@@ -708,7 +807,7 @@ struct ComposerView: View {
 
     private func post() {
         // A tap already queued can arrive after the button was disabled.
-        guard !photos.contains(where: \.blocksPosting) else { return }
+        guard !attachments.contains(where: \.blocksPosting) else { return }
         guard let target, let poster = model.poster(for: target) else {
             error = "This phone isn't connected to that blyg any more. Connect it again in Your blygs."
             return

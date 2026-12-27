@@ -6,6 +6,15 @@
 
 ## Versions
 
+### Unreleased: short video clips in posts (2026-12-27)
+- **Add video** in the composer, and videos in the share sheet. A post holds up to four photos and clips together. Each clip has a frame, its length and the size it will post at ("0:14 · 720p"), a description, **Remove sound** and Remove. Videos have a picker of their own, asked for as filmed (`.current`), so the photo picker is unchanged.
+- **Every clip is converted on the phone** (`ClipPrep`) to an H.264 MP4 that fits the blyg's own limit: 720p to about 15 s, 540p to about 25 s and 360p to about 60 s at Studio's default 7 MB, and longer where the limit is higher. A longer clip says about how many seconds fit and to trim it in Photos. Decision below.
+- **The location is always removed,** and each finished clip is checked for one before it can be posted. The filming date can stay (not with Remove sound). Remove sound exports the picture alone.
+- **The limit** is `videoClipMb` from `GET {api}/settings` (`owner:read`; Studio 0.81.0 and later), asked only when there's a clip. Clips turned off, or a Studio from before clips, is said on the clip, and Post waits. Settings that can't be read mean 7 MB. A Studio that reports `videoClipMbCeiling` (0.82.0 and later) also gets a poster frame; 0.81.0 refuses that field.
+- **Uploads go from a file,** not memory, with up to 10 minutes.
+- Tried on the sandbox with Studio's SDK first (0.86.0, 2026-12-27): the settings, a clip with a poster on a draft, the refusal over 7 MB, and the preview's `<video poster>`; the draft was then deleted.
+- **Not tried yet:** the finished feature on a phone (the conversion was, in a separate test app), an iCloud-only clip, slow motion, clips shared from other apps, and playback of a posted clip.
+
 ### Unreleased: lists and video clips in feed rows (2026-12-27)
 - **Lists keep their bullets and numbers** in feed rows and quote cards (a build 17 report, "formatting missing in main feed"): • for an item, ◦ for one in a nested list, and a numbered list's own numbers, `start` and `value` included. Studio's task items keep the box they come with. A long item's second line isn't indented, because a row is one `Text`.
 - **A post with a video clip** (Studio 0.81.0 and later) says "Video" under its words and shows the clip's still as its picture. Before, the row ended with a stray "video", the fallback link Studio writes inside the clip, and had no picture. The clip plays on the post page, as before.
@@ -194,6 +203,7 @@
 
 ## Decisions
 
+- **A clip too big for its blyg is shrunk, not refused, and Apple's exporter does the fitting** (Jenna, 2026-12-27: shrink, about 60 s at most on a 7 MB blyg, trim in Photos, Remove sound in the first version). `AVAssetExportSession.fileLengthLimit` lowers the quality to meet a size, so there's no encoder of our own. It's a target, not a promise, and leaves out the sound, so the app allows 200 kbps for sound, aims for 95% of the limit, measures the result and goes down a size if it's over. The three sizes and where they change came from comparing frames of a hard clip (a forest walk). On an iPhone 18 Pro Max (iOS 27.2.1), 15 test clips all fitted 7 MB on the first try in under 5 s, and the share sheet converted 4K 60 fps HDR with a 15 MB peak.
 - **Agents' tests take turns on one simulator (2026-12-17).** Every checkout of this repo on a Mac uses `Blyglet-agent`, and agents often test from several at once. `scripts/simulator.sh` runs a command once the simulator is free, holding a lock in `~/Library/Caches/blyg-ios/simulator-turns/` for as long as the command runs; `scripts/test.sh` builds first, then takes its turn for the test step only.
   - The lock is an fcntl lock owned by the command's process, so it ends when the command ends, however it ends; nothing is left to clean up.
   - `BLYG_SIMULATOR` names another simulator, which takes turns of its own.
@@ -404,6 +414,7 @@
 
 ## Lessons
 
+- **Keep the original asset alive while exporting a composition made from it.** Remove sound exports a composition holding only the picture, which doesn't keep the `AVURLAsset` it reads from. With that let go, the export failed in the app with -11800 (-12780 underneath), while the same code run outside the app's sandbox, on the Mac and on the simulator, worked every time. Only the unit test inside the app showed it.
 - **A newly made simulator can say it's in dark mode and stay light.** Three simulators made the same morning failed the dark-tint test 18 times out of 18, and Apple's own Settings app stayed light on one of them too. After a restart (`simctl shutdown`, then `boot`) the test passed. Restart a new simulator once before testing on it.
 - **Starting several simulators at once takes the whole Mac.** Five together left the processor 0% idle for minutes, enough to upset another session's tests. Three were fine, each started once the one before had settled.
 - **Two test runs on one simulator break each other.** Several agents tested on `Blyglet-agent` at once, from separate checkouts. Installing the app or the UI test runner ends the other run's copy ("Test crashed with signal kill before establishing connection"), a unit-test run's host app takes the screen from a UI test, which then reads the wrong app, and xcodebuild shuts down a simulator it booted when its own run ends, in the middle of the other's test. The failures moved from test to test between runs, so they looked like flaky tests. Two runs now take turns (`scripts/simulator.sh`).

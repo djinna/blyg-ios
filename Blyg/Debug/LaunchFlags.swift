@@ -48,6 +48,13 @@ nonisolated enum LaunchFlags {
     /// `-seedPhotos <n>` (DEBUG), with the composer open: it starts with n generated photos, since simctl can't use the picker,
     /// scrolled to them with the keyboard down.
     static let seedPhotos = "-seedPhotos"
+    /// `-seedClip <seconds>` (DEBUG), with the composer open: it starts with a generated video this long, after any seeded photos.
+    static let seedClip = "-seedClip"
+    /// `-holdClip`, with -seedClip: its conversion never ends.
+    static let holdClip = "-holdClip"
+    /// `-clipLimit <MB>|off|none` (DEBUG, with `-useFixtures`): the clip size the fixture Studio at sample.example allows (7 without
+    /// this), clips turned off, or a Studio from before clips.
+    static let clipLimit = "-clipLimit"
     /// `-datedPhotos`, with -seedPhotos: the first two photos carry a date and a public spot's location,
     /// and any others nothing.
     static let datedPhotos = "-datedPhotos"

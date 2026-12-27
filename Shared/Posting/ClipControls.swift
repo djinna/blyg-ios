@@ -23,28 +23,35 @@ struct ClipPicture: View {
     }
 }
 
-/// Under a clip: how it's getting on or what it will post as, then "Remove sound".
-struct ClipControls: View {
+/// Under a clip, its sound is public unless it's removed here.
+struct RemoveSoundToggle: View {
     let clip: PickedClip
     var soft = Color.secondary
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            status.accessibilityIdentifier("clipStatus")
-            if let source = clip.source {
-                Toggle(isOn: Binding(get: { clip.removesSound }, set: { clip.setRemovesSound($0) })) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Remove sound")
-                        Text(!source.hasSound ? "This video has no sound" : clip.removesSound ? "Posts without its sound" : "Posts with its sound")
-                            .foregroundStyle(soft)
-                    }
+        if let source = clip.source {
+            Toggle(isOn: Binding(get: { clip.removesSound }, set: { clip.setRemovesSound($0) })) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Remove sound")
+                    Text(!source.hasSound ? "This video has no sound" : clip.removesSound ? "Posts without its sound" : "Posts with its sound")
+                        .foregroundStyle(soft)
                 }
-                .disabled(!source.hasSound)
-                .frame(minHeight: 44)
-                .accessibilityIdentifier("removeSound")
             }
+            .disabled(!source.hasSound)
+            .font(.footnote)
+            .frame(minHeight: 44)
+            .accessibilityIdentifier("removeSound")
         }
-        .font(.footnote)
+    }
+}
+
+/// How a clip's conversion is going, or the length and size it will post at, or why it can't.
+struct ClipStatus: View {
+    let clip: PickedClip
+    var soft = Color.secondary
+
+    var body: some View {
+        status.font(.footnote).accessibilityIdentifier("clipStatus")
     }
 
     @ViewBuilder private var status: some View {

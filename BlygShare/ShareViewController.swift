@@ -2,7 +2,7 @@ import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
 
-/// "Post to blyg" from any app's share sheet. It reads the shared page, text or up to four photos,
+/// "Post to blyg" from any app's share sheet. It reads the shared page, text, or up to four photos and videos,
 /// and the blygs this phone is connected to from the shared Keychain, then posts with the same code as the app.
 /// A shared page that belongs to a blyg is also offered for following (`FollowOffer`).
 final class ShareViewController: UIViewController {
@@ -38,7 +38,10 @@ final class ShareModel {
     /// The page as it was shared. Following asks about this one, never what has since been typed in the Link field.
     private var sharedPage: URL?
     var linkTitle = ""
-    var photos: [PickedPhoto] = []
+    /// Photos and clips, in the order shared.
+    var attachments: [Attachment] = []
+    /// Which clips each blyg takes, as its Studio said. Asked only when there's a clip.
+    private var clipLimits: [URL: ClipLimit] = [:]
     var step: PostStep?
     var error: String?
     var loading = true
@@ -71,10 +74,10 @@ final class ShareModel {
     }
 
     var draft: PostDraft {
-        PostDraft(text: text, link: linkURL, linkTitle: linkTitle, photos: photos.map(\.upload)).sizing(canSizePhotos)
+        PostDraft(text: text, link: linkURL, linkTitle: linkTitle, photos: attachments.compactMap(\.upload)).sizing(canSizePhotos)
     }
 
-    /// Reads what was shared: a page (URL plus title), text, or photos.
+    /// Reads what was shared: a page (URL plus title), text, or photos and videos.
     func load() async {
         defer { loading = false }
         let items = context?.inputItems.compactMap { $0 as? NSExtensionItem } ?? []
@@ -96,14 +99,33 @@ final class ShareModel {
                         text = string
                     }
                 } else if provider.hasItemConformingToTypeIdentifier(UTType.image.identifier) {
-                    if photos.count < PostLimits.maxPhotos {
-                        await loadImage(provider)
-                    } else {
-                        error = "A post takes up to \(PostLimits.maxPhotos) photos. The rest weren't added."
-                    }
+                    if hasRoom { await loadImage(provider) }
+                } else if provider.hasItemConformingToTypeIdentifier(UTType.movie.identifier) {
+                    if hasRoom { attachments.append(.clip(Self.clip(provider))) }
                 }
             }
         }
+    }
+
+    /// Says so when there's none left.
+    private var hasRoom: Bool {
+        if attachments.count < PostLimits.maxPhotos { return true }
+        error = "A post takes up to \(PostLimits.maxPhotos) photos and videos. The rest weren't added."
+        return false
+    }
+
+    private static func clip(_ provider: NSItemProvider) -> PickedClip {
+        PickedClip(load: { started in
+            try await withCheckedThrowingContinuation { waiting in
+                started(provider.loadFileRepresentation(forTypeIdentifier: UTType.movie.identifier) { lent, error in
+                    // The file is only there until this returns.
+                    waiting.resume(with: Result {
+                        guard let lent else { throw error ?? ClipPrep.Failure.unreadable }
+                        return try TemporaryFile(copying: lent)
+                    })
+                })
+            }
+        })
     }
 
     /// Asks the shared page's own site whether it's a blyg. Posting doesn't wait for the answer.
@@ -136,18 +158,42 @@ final class ShareModel {
             error = "Couldn't read that photo."
             return
         }
-        photos.append(photo)
+        attachments.append(.photo(photo))
     }
 
     var stampEditor: StampEditor {
         StampEditor { id, change in
-            guard let index = self.photos.firstIndex(where: { $0.id == id }) else { return }
-            change(&self.photos[index])
+            guard let index = self.attachments.firstIndex(where: { $0.id == id }), case .photo(var photo) = self.attachments[index] else { return }
+            change(&photo)
+            self.attachments[index] = .photo(photo)
         }
     }
 
+    /// Reads and writes the photo by its id, never its place in a list that may have changed.
+    func binding(_ photo: PickedPhoto) -> Binding<PickedPhoto> {
+        Binding(get: { self.attachments.photos.first { $0.id == photo.id } ?? photo }, set: { new in self.stampEditor.update(photo.id) { $0 = new } })
+    }
+
+    func remove(_ id: UUID) {
+        guard let index = attachments.firstIndex(where: { $0.id == id }) else { return }
+        attachments[index].cancel()
+        attachments.remove(at: index)
+    }
+
+    func fitClips() async {
+        guard let target, let title = connections.first(where: { $0.origin == target })?.title, !attachments.clips.isEmpty else { return }
+        if clipLimits[target] == nil {
+            // A clip made for the last blyg's limit mustn't go to this one meanwhile.
+            for clip in attachments.clips { clip.fit(nil, blygTitle: title) }
+            let answer = await client(for: target)?.clipLimit() ?? .assumed
+            guard !Task.isCancelled else { return }
+            clipLimits[target] = answer
+        }
+        for clip in attachments.clips { clip.fit(clipLimits[target], blygTitle: title) }
+    }
+
     func checkPhotoSizing() async {
-        guard let target, !photos.isEmpty, bakesWidth[target] == nil, let client = client(for: target) else { return }
+        guard let target, !attachments.photos.isEmpty, bakesWidth[target] == nil, let client = client(for: target) else { return }
         let answer = await client.bakesPhotoWidth()
         guard !Task.isCancelled else { return }
         bakesWidth[target] = answer
@@ -173,7 +219,7 @@ final class ShareModel {
 
     func post() {
         // A tap already queued can arrive after the button was disabled.
-        guard !photos.contains(where: \.blocksPosting) else { return }
+        guard !attachments.contains(where: \.blocksPosting) else { return }
         guard let target, let connection = connections.first(where: { $0.origin == target }),
               let token = tokens.token(for: target) else {
             error = "This phone isn't connected to that blyg any more. Open Blyglet and connect it again."
@@ -198,7 +244,7 @@ final class ShareModel {
     }
 
     func stopLookups() {
-        for index in photos.indices { photos[index].withdrawLookup() }
+        for index in attachments.indices { attachments[index].cancel() }
     }
 
     func cancel() {
@@ -231,7 +277,8 @@ struct ShareView: View {
             .onDisappear { model.stopLookups() }
             .navigationTitle(title)
             .navigationBarTitleDisplayMode(.inline)
-            .task(id: SizeProbe(target: model.target, hasPhotos: !model.photos.isEmpty)) { await model.checkPhotoSizing() }
+            .task(id: SizeProbe(target: model.target, hasPhotos: !model.attachments.photos.isEmpty)) { await model.checkPhotoSizing() }
+            .task(id: ClipProbe(target: model.target, clips: model.attachments.clips.map(\.id))) { await model.fitClips() }
             .task(id: model.target) { await model.checkAccess() }
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -248,7 +295,7 @@ struct ShareView: View {
                             }
                         } else {
                             Button("Post") { model.post() }
-                                .disabled(model.loading || model.photos.contains(where: \.blocksPosting) || model.draft.isEmpty || model.target == nil
+                                .disabled(model.loading || model.attachments.contains(where: \.blocksPosting) || model.draft.isEmpty || model.target == nil
                                           || (!model.link.isEmpty && model.linkURL == nil))
                         }
                     }
@@ -325,22 +372,14 @@ struct ShareView: View {
                         .font(.footnote).foregroundStyle(.orange)
                 }
             }
-            ForEach($model.photos) { $photo in
-                Section(model.photos.count > 1 ? "Photo \((model.photos.firstIndex { $0.id == photo.id } ?? 0) + 1)" : "Photo") {
-                    photo.preview.resizable().scaledToFit()
-                        .photoPreviewSize(model.canSizePhotos ? photo.size : .full, maxHeight: 200)
-                        .accessibilityHidden(true)
-                    TextField("Describe the photo for people who can't see it", text: $photo.alt, axis: .vertical)
-                    if let sentence = photo.stampSentence {
-                        Text("The description ends: \(sentence)").font(.footnote).foregroundStyle(.secondary)
+            ForEach(model.attachments) { attachment in
+                Section(heading(attachment)) {
+                    switch attachment {
+                    case .photo(let photo): photoRows(model.binding(photo))
+                    case .clip(let clip): clipRows(clip)
                     }
-                    if model.canSizePhotos { PhotoSizePicker(size: $photo.size) }
-                    StampControls(photo: photo, editor: model.stampEditor)
-                    let id = photo.id
-                    Button("Remove photo", role: .destructive) {
-                        model.photos.first { $0.id == id }?.lookup?.cancel()
-                        model.photos.removeAll { $0.id == id }
-                    }
+                    let id = attachment.id
+                    Button(attachment.clip == nil ? "Remove photo" : "Remove video", role: .destructive) { model.remove(id) }
                 }
             }
             if let error = model.error {
@@ -348,5 +387,32 @@ struct ShareView: View {
             }
         }
         .disabled(model.step != nil)
+    }
+
+    /// "Photo" or "Video", with its place in the post when there are several.
+    private func heading(_ attachment: Attachment) -> String {
+        let word = attachment.clip == nil ? "Photo" : "Video"
+        guard model.attachments.count > 1 else { return word }
+        return "\(word) \((model.attachments.firstIndex { $0.id == attachment.id } ?? 0) + 1)"
+    }
+
+    @ViewBuilder private func photoRows(_ photo: Binding<PickedPhoto>) -> some View {
+        photo.wrappedValue.preview.resizable().scaledToFit()
+            .photoPreviewSize(model.canSizePhotos ? photo.wrappedValue.size : .full, maxHeight: 200)
+            .accessibilityHidden(true)
+        TextField("Describe the photo for people who can't see it", text: photo.alt, axis: .vertical)
+        if let sentence = photo.wrappedValue.stampSentence {
+            Text("The description ends: \(sentence)").font(.footnote).foregroundStyle(.secondary)
+        }
+        if model.canSizePhotos { PhotoSizePicker(size: photo.size) }
+        StampControls(photo: photo.wrappedValue, editor: model.stampEditor)
+    }
+
+    @ViewBuilder private func clipRows(_ clip: PickedClip) -> some View {
+        @Bindable var clip = clip
+        ClipPicture(clip: clip, maxHeight: 200)
+        ClipStatus(clip: clip)
+        TextField("Describe the video for people who can't see it", text: $clip.alt, axis: .vertical)
+        RemoveSoundToggle(clip: clip)
     }
 }

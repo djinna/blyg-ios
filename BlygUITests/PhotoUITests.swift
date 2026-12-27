@@ -18,7 +18,7 @@ final class PhotoUITests: XCTestCase {
         XCTAssertTrue(remove.firstMatch.waitForExistence(timeout: 15), "the photos show:\n\(app.debugDescription)")
         XCTAssertEqual(remove.count, 4)
         XCTAssertFalse(app.buttons["addPhotos"].exists, "no more photos can be added at the cap")
-        XCTAssertTrue(app.staticTexts["Up to 4 photos in a post."].exists)
+        XCTAssertTrue(app.staticTexts["Up to 4 photos and videos in a post."].exists)
 
         let descriptions = app.textFields.matching(NSPredicate(format: "value BEGINSWITH %@", "Sample photo"))
         XCTAssertEqual(descriptions.count, 4, "each photo has its own description")

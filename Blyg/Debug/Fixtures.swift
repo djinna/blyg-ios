@@ -448,6 +448,15 @@ nonisolated enum Fixtures {
             if let feeds = LaunchFlags.value(after: LaunchFlags.studioFeeds), let answer = studioFeedResponse(url, method: method, body: body, manage: feeds == "manage") {
                 return answer
             }
+            if method == "GET", url.absoluteString == "https://sample.example/api/settings" {
+                // Cut to the settings the app reads, as Studio 0.86.0 answered on the sandbox.
+                let body = switch LaunchFlags.value(after: LaunchFlags.clipLimit) {
+                case "none": #"{"siteTitle":"Sample Notes"}"#
+                case "off": #"{"videoClipMb":7,"videoClipsMax":0,"videoClipMbCeiling":49}"#
+                case let size: #"{"videoClipMb":\#(size.flatMap(Int.init) ?? 7),"videoClipsMax":100,"videoClipMbCeiling":49}"#
+                }
+                return Response(status: 200, contentType: "application/json", body: body)
+            }
             if method == "POST", url.absoluteString == "https://sample.example/api/preview" {
                 // Studio 0.78.1 bakes the width; 0.65.0 prints the braces. `-noPhotoWidth` plays the older one.
                 let probe = LaunchFlags.has(LaunchFlags.noPhotoWidth)

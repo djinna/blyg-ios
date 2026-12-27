@@ -7,7 +7,7 @@ nonisolated enum SeededClip {
     enum Failure: Error { case writing }
 
     /// `noisy` fills every frame with noise, which hardly compresses, so a small limit is hard to meet.
-    static func make(seconds: Double, width: Int = 640, height: Int = 360, sound: Bool = true, noisy: Bool = false,
+    @concurrent static func make(seconds: Double, width: Int = 640, height: Int = 360, sound: Bool = true, noisy: Bool = false,
                      upright: Bool = false) async throws -> TemporaryFile {
         let file = TemporaryFile(extension: "mov")
         let writer = try AVAssetWriter(outputURL: file.url, fileType: .mov)
