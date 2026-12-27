@@ -1,6 +1,6 @@
 # BUILD
 
-**Build 18 (2026-12-27):** ready on `main`, not uploaded yet. It carries every Unreleased entry from 2026-12-17 to 2026-12-27 below: Studio's feeds, tints, lists and clips in feed rows, video clips in posts, and the fix for words cut by a loading photo. The Agentic feed isn't in it: that work is unfinished, on the local branch `inf/add-the-agentic-feed-and-the-private-notes-token-0b29` (`2874f36`). `testflight/whats-to-test-build-18.md` is the What to Test draft.
+**Build 18 (2026-12-27):** uploaded to App Store Connect from `main` at `d3b6fa1` with `scripts/testflight.sh`; not yet in a tester group. It carries every Unreleased entry from 2026-12-17 to 2026-12-27 below: Studio's feeds, tints, lists and clips in feed rows, video clips in posts, and the fix for words cut by a loading photo. The Agentic feed isn't in it: that work is unfinished, on the local branch `inf/add-the-agentic-feed-and-the-private-notes-token-0b29` (`2874f36`). `testflight/whats-to-test-build-18.md` is the What to Test text. For build 19: the date stamp on videos (first), slow-motion and iCloud-only videos (untried), the video description hint cut off on the iPhone Duo's outer screen, and the Agentic feed.
 
 **Build 17 (2026-12-17):** uploaded to App Store Connect from `main` at `259ea7b` with `scripts/testflight.sh`, and testing in the 2027 Q1 and PI Blyg Hackathon 2026 external groups. It carries the feed styles, Take photo, date stamp, @ suggestions and the draft warning. `testflight/whats-to-test-build-17.md` is the draft; Jenna edited the text in App Store Connect.
 
