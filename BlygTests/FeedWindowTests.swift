@@ -57,10 +57,10 @@ struct FeedWindowTests {
             lock.withLock { self.hold = hold }
             return hold
         }
-        func build(_ library: Library) -> [TimelineEntry] {
+        func build(_ library: Library, showing shown: [TimelineEntry]) -> [TimelineEntry] {
             let (now, hold) = lock.withLock { (date, self.hold) }
             hold?.wait()
-            return library.timeline(now: now)
+            return library.timeline(now: now, reusing: shown)
         }
     }
 
@@ -69,7 +69,7 @@ struct FeedWindowTests {
         let store = CountingStore()
         try store.store.save(library)
         let now = Self.now
-        return (LibraryModel(store: store, fetcher: fetcher, buildTimeline: { $0.timeline(now: now) }), store)
+        return (LibraryModel(store: store, fetcher: fetcher, buildTimeline: { $0.timeline(now: now, reusing: $1) }), store)
     }
 
     // 1. The last 14 days, and at most 200 posts, whichever is fewer.
@@ -213,7 +213,7 @@ struct FeedWindowTests {
         try store.store.save(Library(blygs: [Self.blyg(recent + older), Self.blyg(quiet, origin: Self.other)]))
         let feed = Feed(now: Self.now)
         feed.now = Self.now.addingTimeInterval(5 * 86_400) // five days on, only the 150 are inside the window: not a full feed
-        let model = LibraryModel(store: store, fetcher: fetcher, buildTimeline: { feed.build($0) })
+        let model = LibraryModel(store: store, fetcher: fetcher, buildTimeline: { feed.build($0, showing: $1) })
         #expect(model.timeline.count == 150)
 
         feed.now = Self.now // back to where 230 posts are inside it: the next build is full, all of it the first blyg's
@@ -235,7 +235,7 @@ struct FeedWindowTests {
         defer { store.removeFiles() }
         try store.store.save(Library(blygs: [Self.blyg([try Self.post("almostOut", updated: Self.daysAgo(13.5))])]))
         let feed = Feed(now: Self.now)
-        let model = LibraryModel(store: store, fetcher: FakeFetcher(), buildTimeline: { feed.build($0) }) // nothing answers
+        let model = LibraryModel(store: store, fetcher: FakeFetcher(), buildTimeline: { feed.build($0, showing: $1) }) // nothing answers
         #expect(model.timeline.count == 1)
 
         feed.now = Self.now.addingTimeInterval(86_400) // a day passes with the app open; the post is now 14.5 days old
@@ -252,7 +252,7 @@ struct FeedWindowTests {
         defer { store.removeFiles() }
         try store.store.save(Library(blygs: [Self.blyg([try Self.post("almostOut", updated: Self.daysAgo(13.5))])]))
         let feed = Feed(now: Self.now)
-        let model = LibraryModel(store: store, fetcher: FakeFetcher(), buildTimeline: { feed.build($0) })
+        let model = LibraryModel(store: store, fetcher: FakeFetcher(), buildTimeline: { feed.build($0, showing: $1) })
         #expect(model.timeline.count == 1)
 
         feed.now = Self.now.addingTimeInterval(86_400)

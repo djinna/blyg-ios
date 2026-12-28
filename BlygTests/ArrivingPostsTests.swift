@@ -65,7 +65,7 @@ struct ArrivingPostsTests {
         let store = CountingStore()
         let timeline = TimelineCounter()
         let model = LibraryModel(store: store, fetcher: server, tokens: MemoryTokenStore(), transport: FakeTransport([:]),
-                                 buildTimeline: { timeline.build($0) }, timelinePace: pace)
+                                 buildTimeline: { timeline.build($0, showing: $1) }, timelinePace: pace)
         for host in ["second", "third"] { try await model.add("\(host).example") }
         await model.saveFinished()
         server.publish(Self.ids)
@@ -412,7 +412,7 @@ struct ArrivingPostsTests {
         func open(_ library: Library) -> (LibraryModel, KeptLibrary) {
             let store = KeptLibrary(library)
             return (LibraryModel(store: store, fetcher: server, tokens: MemoryTokenStore(), transport: FakeTransport([:]),
-                                 buildTimeline: { $0.timeline(now: feedNow) }, timelinePace: .milliseconds(1)), store)
+                                 buildTimeline: { $0.timeline(now: feedNow, reusing: $1) }, timelinePace: .milliseconds(1)), store)
         }
         func shown(_ model: LibraryModel) -> [String: ItemDocument] {
             Dictionary(uniqueKeysWithValues: model.timeline.map { ($0.document.id, $0.document) })

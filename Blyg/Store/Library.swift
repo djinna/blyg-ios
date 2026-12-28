@@ -190,6 +190,23 @@ nonisolated extension TimelineEntry {
                   imageURL: HTMLText.firstImageURL(in: own.html, origin: origin),
                   quoteCount: own.quotes, hasClip: row.hasClip, isFeed: isFeed, tint: tint)
     }
+
+    /// This main feed row as `init(blyg:document:sortDate:styled:)` would make it now, or nil when the post has to be
+    /// read again. What's read from a post comes only from its HTML, its blyg's address and whether that is a plain
+    /// feed: with those the same it's kept, and the rest (version, date, name, color) is taken anew.
+    func updated(blyg: SavedBlyg, document: ItemDocument, sortDate: Date) -> TimelineEntry? {
+        guard origin == blyg.origin, isFeed == blyg.isFeed, Self.sameBytes(self.document.contentHTML, document.contentHTML) else { return nil }
+        var row = self
+        row.blygTitle = blyg.title
+        row.document = document
+        row.sortDate = sortDate
+        row.tint = blyg.publicTheme?.tint
+        return row
+    }
+
+    /// Stricter than `==`, which takes the two ways to spell an accented letter as equal: in a picture's address they
+    /// are two addresses.
+    private static func sameBytes(_ a: String, _ b: String) -> Bool { a.utf8.elementsEqual(b.utf8) }
 }
 
 /// How much of what's saved the main feed shows: a recent window, so the feed has an end and building it
@@ -257,8 +274,11 @@ nonisolated extension Library {
     /// Rows are built only for the posts that make it in. Every saved post is still looked at, but cheaply: one
     /// first seen before the cut-off is passed over without even parsing its date (its sort date can't be later
     /// than when it was seen), and the rest are sorted by date alone before any row is made.
+    /// `shown`: the rows this feed was last built with, if any. While blygs arrive one by one the feed is built many
+    /// times and almost no post changes, so a post whose HTML is the same isn't read again (`TimelineEntry.updated`).
+    /// The rows showing are all that's needed for that: nothing else is kept between builds.
     /// `row` is `TimelineEntry.init(blyg:document:sortDate:styled:)`, styled, in the app; tests pass their own to count the rows built.
-    func timeline(now: Date = .now,
+    func timeline(now: Date = .now, reusing shown: [TimelineEntry] = [],
                   row: (SavedBlyg, ItemDocument, Date) -> TimelineEntry = { TimelineEntry(blyg: $0, document: $1, sortDate: $2, styled: true) }) -> [TimelineEntry] {
         struct Candidate {
             var blyg: Int
@@ -277,6 +297,10 @@ nonisolated extension Library {
         // The same order as the rows' own ids give (origin, then item id); the strings are only made for a tie.
         func id(_ candidate: Candidate) -> String { blygs[candidate.blyg].origin.absoluteString + "#" + candidate.document.id }
         candidates.sort { $0.sortDate != $1.sortDate ? $0.sortDate > $1.sortDate : id($0) < id($1) }
-        return candidates.prefix(FeedWindow.maxPosts).map { row(blygs[$0.blyg], $0.document, $0.sortDate) }
+        let known = Dictionary(shown.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        return candidates.prefix(FeedWindow.maxPosts).map {
+            let blyg = blygs[$0.blyg]
+            return known[id($0)]?.updated(blyg: blyg, document: $0.document, sortDate: $0.sortDate) ?? row(blyg, $0.document, $0.sortDate)
+        }
     }
 }

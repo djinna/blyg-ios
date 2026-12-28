@@ -108,7 +108,7 @@ struct StudioFeedsTests {
                tokens: any TokenStore = MemoryTokenStore(), follows: any FollowStore = MemoryFollowStore(),
                cache: ReadingCache = ReadingCache(), pace: Duration = .zero) -> LibraryModel {
         let model = LibraryModel(store: store, fetcher: fetcher, tokens: tokens, follows: follows, transport: transport,
-                                 buildTimeline: { $0.timeline(now: feedNow) }, readingCache: cache, studioFollowPace: pace)
+                                 buildTimeline: { $0.timeline(now: feedNow, reusing: $1) }, readingCache: cache, studioFollowPace: pace)
         model.reader.looksAgainAfter = []
         return model
     }
