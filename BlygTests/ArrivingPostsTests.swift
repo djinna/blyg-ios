@@ -199,7 +199,7 @@ struct ArrivingPostsTests {
     }
 
     /// The connection goes, or one document can't be read: the rest stay, and the index is read whole again, since a post
-    /// it lists isn't held (`SyncValidators.index`). Nothing claims otherwise while the posts are coming in either.
+    /// it lists isn't held (`SavedBlyg.indexValidator`). Nothing claims otherwise while the posts are coming in either.
     @Test func theIndexsValidatorWaitsForEveryPost() async throws {
         let f = try await following()
         defer { f.store.removeFiles() }
@@ -207,17 +207,17 @@ struct ArrivingPostsTests {
         let silent = holdTheLast(f)
         let refresh = Task { await f.model.refresh(Self.origin) }
         await until { f.shown.count == 3 }
-        #expect(f.model.blyg(Self.origin)?.validators?.index == nil)
+        #expect(f.model.blyg(Self.origin)?.indexValidator == nil)
         f.server.files.set(Self.document(Self.ids[3]), nil)
         silent.release()
         await refresh.value
         #expect(f.model.blyg(Self.origin)?.items.count == 3)
-        #expect(f.model.blyg(Self.origin)?.validators?.index == nil)
+        #expect(f.model.blyg(Self.origin)?.indexValidator == nil)
 
         f.server.publish(Self.ids)
         await f.model.refresh(Self.origin)
         #expect(f.model.blyg(Self.origin)?.items.count == 4)
-        #expect(f.model.blyg(Self.origin)?.validators?.index?.etag == "\"one\"")
+        #expect(f.model.blyg(Self.origin)?.indexValidator?.etag == "\"one\"")
     }
 
     // MARK: Changes meanwhile

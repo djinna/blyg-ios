@@ -35,9 +35,9 @@ nonisolated struct SavedBlyg: Codable, Sendable, Equatable, Identifiable {
     /// The color this blyg's own Studio gives its public pages, read from its `style.css` (see `PublicTheme`). Nil for
     /// a blyg that isn't a Studio, and for a file saved before this existed.
     var publicTheme: PublicTheme?
-    /// For asking whether the blyg has changed since its last refresh (see `Syncer`). Nil for a plain feed, which keeps
-    /// its own (`FeedSource`), and for a file saved before this existed; a build from before it drops them on its next save.
-    var validators: SyncValidators?
+    /// For asking whether the blyg's index has changed since it was last read (see `Syncer`). Nil for a plain feed, when a
+    /// post the index lists isn't held, and for a file saved before this existed.
+    var indexValidator: IndexValidator?
 
     var id: URL { origin }
 
@@ -58,39 +58,24 @@ nonisolated struct FeedSource: Codable, Sendable, Equatable {
     var lastModified: String?
 }
 
-/// What a blyg's files are asked with at the next refresh (spec §12.3).
-nonisolated struct SyncValidators: Codable, Sendable, Equatable {
-    /// Goes with the saved `manifest`, which stands in for the file when it hasn't changed. So a member this app starts
-    /// to read is first filled in when the file next changes, as it does with each post.
-    var manifest: Validator?
-    /// Kept only while every post the index lists is saved at its listed version: "unchanged" then means nothing to
-    /// fetch. Whatever takes a post out of `items`, or puts an older one in, must drop this too.
-    var index: Validator?
-}
+/// What a blyg's index is asked with whether it has changed, when every post it listed is held (spec §12.3).
+nonisolated struct IndexValidator: Codable, Sendable, Equatable {
+    /// The longest an index goes without being read whole.
+    static let longest: TimeInterval = 7 * 86_400
 
-/// One file's validators, as its server sent them, and the address they're for.
-nonisolated struct Validator: Codable, Sendable, Equatable {
-    var url: URL
-    var etag: String?
-    var lastModified: String?
+    var etag: String
+    /// The saved posts it goes with (`SavedBlyg.heldMark`): with any others, "unchanged" would say nothing.
+    var held: UInt64
+    /// When it's read whole all the same. Three to seven days on, so blygs read together aren't all due together again.
+    var readAgain: Date
 
-    /// Nil when the server sent none: then the file is fetched whole each time.
-    init?(of result: FetchResult, from url: URL) {
-        guard result.etag != nil || result.lastModified != nil else { return nil }
-        self.url = url
-        etag = result.etag
-        lastModified = result.lastModified
+    /// Nil without an ETag as HTTP writes them, in quotes: a bare `*`, say, would match whatever the file had become.
+    init?(of result: FetchResult, held: UInt64, now: Date) {
+        guard let etag = result.etag, etag.wholeMatch(of: /(W\/)?"[^"]*"/) != nil else { return nil }
+        self.etag = etag
+        self.held = held
+        readAgain = now.addingTimeInterval(.random(in: Self.longest * 3 / 7...Self.longest))
     }
-
-    var headers: [String: String] {
-        var headers: [String: String] = [:]
-        if let etag { headers["If-None-Match"] = etag }
-        if let lastModified { headers["If-Modified-Since"] = lastModified }
-        return headers
-    }
-
-    /// Itself for the address it came from, nil for any other.
-    func asked(of url: URL) -> Validator? { self.url == url ? self : nil }
 }
 
 nonisolated struct SavedItem: Codable, Sendable, Equatable {

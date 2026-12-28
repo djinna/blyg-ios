@@ -473,9 +473,6 @@ final class LibraryModel {
         var failed = false
         /// Blygs whose posts it refreshed, to have their daily color read once it has published them and asked for their save.
         var followsToRead: [Follow] = []
-        /// The whole indexes its blygs may have on their way at once (see `Syncer.indexTurns`). Few enough that each
-        /// arrives in time on a slow link, and enough that a normal one is hardly held up.
-        let indexTurns = Turns(atOnce: 16)
         var id: ObjectIdentifier { ObjectIdentifier(self) }
     }
 
@@ -534,7 +531,7 @@ final class LibraryModel {
         let waiting = batch ?? Batch() // what the posts that come in early wait under, for a blyg refreshed alone too
         do {
             updated = current.isFeed ? try await FeedSyncer(fetcher: fetcher).refresh(current)
-                                     : try await Syncer(fetcher: fetcher, indexTurns: batch?.indexTurns).refresh(current) {
+                                     : try await Syncer(fetcher: fetcher).refresh(current) {
                                          await self.take($0, of: follow, in: waiting)
                                      }
         } catch {
