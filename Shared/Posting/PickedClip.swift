@@ -23,7 +23,7 @@ final class PickedClip: Identifiable {
     private struct Making: Equatable {
         /// The blyg's limit less the still, whose size changes with the stamp.
         let maxBytes: Int
-        let removesSound: Bool
+        var removesSound: Bool
         let stamp: StampDrawing?
     }
 
@@ -48,12 +48,15 @@ final class PickedClip: Identifiable {
     @ObservationIgnored private var converting: Task<Void, Never>?
     /// What it has been made into, the last used at the end. A file goes with its place here, unless it's showing or uploading.
     @ObservationIgnored private var finished: [(making: Making, clip: PreparedClip)] = []
-    @ObservationIgnored private let convert: (ClipSource, Int, Bool, StampDrawing?) async throws -> PreparedClip
+    @ObservationIgnored private let convert: Convert
+
+    /// The video, the most bytes, whether to remove the sound, the stamp, and the same clip already made with its sound.
+    typealias Convert = (ClipSource, Int, Bool, StampDrawing?, PreparedClip?) async throws -> PreparedClip
 
     /// `load` hands over the video as its own file, and tells how it's getting on if it can.
     init(load: @escaping (_ started: @escaping @Sendable (Progress) -> Void) async throws -> TemporaryFile, stamp: PhotoStamp = PhotoStamp(),
-         convert: @escaping (ClipSource, Int, Bool, StampDrawing?) async throws -> PreparedClip = {
-             try await ClipPrep.convert($0, maxBytes: $1, removingSound: $2, stamp: $3)
+         convert: @escaping Convert = {
+             try await ClipPrep.convert($0, maxBytes: $1, removingSound: $2, stamp: $3, sounding: $4)
          }) {
         self.convert = convert
         reading = Task {
@@ -180,12 +183,16 @@ final class PickedClip: Identifiable {
 
     /// When the phone has no room for the new clip, the kept ones go and it's tried once more.
     private func make(_ source: ClipSource, _ making: Making) async throws -> PreparedClip {
+        var withSound = making
+        withSound.removesSound = false
+        var sounding = making.removesSound ? kept(withSound) : nil
         do {
-            return try await convert(source, making.maxBytes, making.removesSound, making.stamp)
+            return try await convert(source, making.maxBytes, making.removesSound, making.stamp, sounding)
         } catch let error as AVError where error.code == .diskFull && !finished.isEmpty {
             try Task.checkCancellation() // another conversion is under way, or none is wanted
             finished = []
-            return try await convert(source, making.maxBytes, making.removesSound, making.stamp)
+            sounding = nil
+            return try await convert(source, making.maxBytes, making.removesSound, making.stamp, nil)
         }
     }
 

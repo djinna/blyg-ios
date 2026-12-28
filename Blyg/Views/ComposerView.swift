@@ -614,7 +614,7 @@ struct ComposerView: View {
             try await SeededClip.make(seconds: seconds, width: 1280, height: 720, dated: !LaunchFlags.has(LaunchFlags.undatedClip))
         }
         guard LaunchFlags.has(LaunchFlags.holdClip) else { return PickedClip(load: load, stamp: .remembered) }
-        return PickedClip(load: load, stamp: .remembered, convert: { _, _, _, _ in
+        return PickedClip(load: load, stamp: .remembered, convert: { _, _, _, _, _ in
             try await Task.sleep(for: .seconds(3600))
             throw CancellationError()
         })
