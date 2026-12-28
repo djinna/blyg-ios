@@ -286,7 +286,6 @@ struct PostLink: View {
     /// Replying to a feed entry: the list showing the row presents the composer, once for all its rows.
     var reply: (ReplyTarget) -> Void = { _ in }
     @AppStorage(RowWash.storageKey) private var tintPosts = true
-    @Environment(LibraryModel.self) private var model
     @Environment(\.theme) private var theme
     @Environment(\.openURL) private var openURL
 
@@ -298,7 +297,15 @@ struct PostLink: View {
         return identifier
     }
 
+    #if DEBUG
+    /// Told each time a row is drawn, for `FeedRowRedrawTests`.
+    static var drawn: ((TimelineEntry) -> Void)?
+    #endif
+
     var body: some View {
+        #if DEBUG
+        let _ = Self.drawn?(entry)
+        #endif
         Group {
             if let link = entry.feedLink {
                 Button { openURL(link) } label: {
@@ -308,16 +315,7 @@ struct PostLink: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityHint("Opens in Safari")
-                .contextMenu {
-                    if !model.postingBlygs.isEmpty {
-                        Button { reply(ReplyTarget(feedEntry: entry, page: link)) } label: {
-                            Label("Reply", systemImage: "arrowshape.turn.up.left")
-                        }
-                        .accessibilityIdentifier("feedReplyButton")
-                    }
-                    ShareLink(item: link)
-                    Button { openInSafari(link) } label: { Label("Open in Safari", systemImage: "safari") }
-                }
+                .contextMenu { FeedEntryMenu(entry: entry, link: link, reply: reply) }
             } else {
                 NavigationLink(value: Route.post(entry)) {
                     TimelineRow(entry: entry)
@@ -329,6 +327,26 @@ struct PostLink: View {
         .listRowBackground(RowBackground(tint: wash))
         .listRowSeparatorTint(theme.rule)
         .listRowInsets(EdgeInsets(top: 0, leading: 24, bottom: 0, trailing: 16))
+    }
+}
+
+/// What a long press on a plain feed's entry offers. A view of its own because it asks the model whether there's a blyg
+/// to reply from: asked in the row, every change to the library drew every row of the feed again (`FeedRowRedrawTests`).
+private struct FeedEntryMenu: View {
+    let entry: TimelineEntry
+    let link: URL
+    let reply: (ReplyTarget) -> Void
+    @Environment(LibraryModel.self) private var model
+
+    var body: some View {
+        if !model.postingBlygs.isEmpty {
+            Button { reply(ReplyTarget(feedEntry: entry, page: link)) } label: {
+                Label("Reply", systemImage: "arrowshape.turn.up.left")
+            }
+            .accessibilityIdentifier("feedReplyButton")
+        }
+        ShareLink(item: link)
+        Button { openInSafari(link) } label: { Label("Open in Safari", systemImage: "safari") }
     }
 }
 
