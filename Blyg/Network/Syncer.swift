@@ -2,7 +2,8 @@ import Foundation
 
 /// Brings one saved blyg up to date from its archive index (§6.2, §13.2).
 /// The index is lossless, so diffing it against what's saved is complete recovery;
-/// only items whose version changed are fetched.
+/// only items whose version changed are fetched. A blyg that hasn't changed costs its manifest and a bodyless answer
+/// for the index (§12.3).
 nonisolated struct Syncer: Sendable {
     let fetcher: any Fetching
     /// Item documents fetched per refresh, newest first; the rest follow on later refreshes.
@@ -21,7 +22,7 @@ nonisolated struct Syncer: Sendable {
     @concurrent func refresh(_ blyg: SavedBlyg, now: Date = .now) async throws -> SavedBlyg {
         var blyg = blyg
 
-        let manifestResult = try? await fetcher.get(BlygURL.manifest(origin: blyg.origin))
+        let manifestResult = await ask(BlygURL.manifest(origin: blyg.origin))
         if let status = manifestResult?.status, status == 429 || status == 503 { throw Failure.rateLimited }
         guard let manifestResult, manifestResult.isOK,
               let manifest = try? JSONDecoder().decode(Manifest.self, from: manifestResult.data) else {
@@ -29,22 +30,55 @@ nonisolated struct Syncer: Sendable {
         }
 
         guard let indexURL = BlygURL.index(origin: blyg.origin, manifest: manifest) else { throw Failure.index(status: nil) }
-        let indexResult = try? await fetcher.get(indexURL)
+        let known = knownETag(of: blyg, manifest: manifest, now: now)
+        let indexResult = await ask(indexURL, ifNot: known)
         if let status = indexResult?.status, status == 429 || status == 503 { throw Failure.rateLimited }
-        guard let indexResult, indexResult.isOK,
-              let index = try? JSONDecoder().decode(ItemIndex.self, from: indexResult.data) else {
-            throw Failure.index(status: indexResult?.status)
+        if known == nil || indexResult?.status != 304 { // a 304: unchanged, and everything it lists is held
+            guard let indexResult, indexResult.isOK,
+                  let index = try? JSONDecoder().decode(ItemIndex.self, from: indexResult.data) else {
+                throw Failure.index(status: indexResult?.status)
+            }
+            try await fetchChanges(in: index, manifest: manifest, into: &blyg, now: now)
+            // Posts past this refresh's cap, and those that failed, are found by reading the index again. So it's asked
+            // whether it has changed only once everything it lists is held. A kind this build doesn't know never is:
+            // the build that does must find it.
+            let isComplete = index.items.allSatisfy { isHeld($0, in: blyg) }
+            blyg.indexValidator = isComplete ? IndexValidator(of: indexResult, held: blyg.heldMark, now: now) : nil
         }
 
-        // Which items need their document fetched?
-        var wanted: [ItemIndex.Entry] = []
-        for entry in index.items {
-            guard ItemKind(rawValue: entry.kind) != nil else { continue } // unknown kind: ignore (§5.3)
-            if let saved = blyg.items[entry.id] {
-                if entry.version < saved.version { continue } // a replay below the watermark (§13.3)
-                if entry.version == saved.version, saved.document != nil || saved.kind == ItemKind.withdrawn.rawValue { continue }
-            }
-            wanted.append(entry)
+        blyg.manifest = manifest
+        blyg.lastRefresh = now
+        blyg.lastError = nil
+        return blyg
+    }
+
+    /// A request the server answers, never the session's own cache, which on a host that lets files be kept for a while
+    /// would hide a new post for that long. With an `etag`, the file comes only if it's no longer that one; if it is, a 304.
+    private func ask(_ url: URL, ifNot etag: String? = nil) async -> FetchResult? {
+        try? await fetcher.get(url, headers: etag.map { ["If-None-Match": $0] } ?? ["Cache-Control": "no-cache"])
+    }
+
+    /// What to ask with whether the index has changed. Nil when it's to be read whole whatever its server would say: the
+    /// manifest has changed (a new post changes it too, and it may have moved the index), the posts saved aren't those that
+    /// were when the index was read, or that was days ago. So a wrong "unchanged", the server's or ours, can't last.
+    private func knownETag(of blyg: SavedBlyg, manifest: Manifest, now: Date) -> String? {
+        guard let known = blyg.indexValidator, manifest == blyg.manifest, known.held == blyg.heldMark else { return nil }
+        // After a refresh that failed, the small question goes first: on a slow link the whole index may be why it did.
+        let isDue = !(now...now.addingTimeInterval(IndexValidator.longest)).contains(known.readAgain)
+        return isDue && blyg.lastError == nil ? nil : known.etag
+    }
+
+    /// Whether what's saved is what the index lists, or newer, so its document needn't be fetched.
+    private func isHeld(_ entry: ItemIndex.Entry, in blyg: SavedBlyg) -> Bool {
+        guard let saved = blyg.items[entry.id] else { return false }
+        if entry.version < saved.version { return true } // a replay below the watermark (§13.3)
+        return entry.version == saved.version && saved.isSettled
+    }
+
+    /// Fetches the documents of the items that changed, newest first, and puts them in `blyg`.
+    private func fetchChanges(in index: ItemIndex, manifest: Manifest, into blyg: inout SavedBlyg, now: Date) async throws {
+        var wanted = index.items.filter { entry in
+            ItemKind(rawValue: entry.kind) != nil && !isHeld(entry, in: blyg) // unknown kind: ignore (§5.3)
         }
         wanted.sort { (BlygDate.parse($0.updated) ?? .distantPast) > (BlygDate.parse($1.updated) ?? .distantPast) }
         let batch = Array(wanted.prefix(maxDocumentsPerRefresh))
@@ -53,11 +87,6 @@ nonisolated struct Syncer: Sendable {
         for (entry, document) in fetched {
             apply(document, entry: entry, to: &blyg, now: now)
         }
-
-        blyg.manifest = manifest
-        blyg.lastRefresh = now
-        blyg.lastError = nil
-        return blyg
     }
 
     private func fetchDocuments(_ entries: [ItemIndex.Entry], origin: URL, manifest: Manifest) async throws -> [(ItemIndex.Entry, ItemDocument)] {
@@ -71,7 +100,7 @@ nonisolated struct Syncer: Sendable {
                 next += 1
                 group.addTask {
                     guard let url = BlygURL.itemDocument(id: entry.id, origin: origin, manifest: manifest),
-                          let result = try? await fetcher.get(url) else { return (entry, nil, false) }
+                          let result = await ask(url) else { return (entry, nil, false) }
                     if result.status == 429 || result.status == 503 { return (entry, nil, true) }
                     guard result.isOK else { return (entry, nil, false) }
                     return (entry, try? JSONDecoder().decode(ItemDocument.self, from: result.data), false)
@@ -103,6 +132,23 @@ nonisolated struct Syncer: Sendable {
         case .fragment, .thread:
             blyg.items[document.id] = SavedItem(id: document.id, kind: kind.rawValue, version: document.version,
                                                 versionSeenAt: seenAt, document: document)
+        }
+    }
+}
+
+private nonisolated extension SavedItem {
+    /// Nothing more to fetch for this version: its document is held, or it's withdrawn and has none.
+    var isSettled: Bool { document != nil || kind == ItemKind.withdrawn.rawValue }
+}
+
+nonisolated extension SavedBlyg {
+    /// One number for all that `Syncer` goes by to tell which posts are held: it changes when a post is taken out, put
+    /// back at another version or loses its document, whatever did it. The same at every launch, so it can be saved.
+    var heldMark: UInt64 {
+        items.reduce(0) { sum, item in
+            var hash: UInt64 = 0xcbf2_9ce4_8422_2325 // FNV-1a; added up, so the order doesn't count
+            for byte in "\(item.key) \(item.value.version) \(item.value.isSettled)".utf8 { hash = (hash ^ UInt64(byte)) &* 0x100_0000_01b3 }
+            return sum &+ hash
         }
     }
 }

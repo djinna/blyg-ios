@@ -35,6 +35,9 @@ nonisolated struct SavedBlyg: Codable, Sendable, Equatable, Identifiable {
     /// The color this blyg's own Studio gives its public pages, read from its `style.css` (see `PublicTheme`). Nil for
     /// a blyg that isn't a Studio, and for a file saved before this existed.
     var publicTheme: PublicTheme?
+    /// For asking whether the blyg's index has changed since it was last read (see `Syncer`). Nil for a plain feed, when a
+    /// post the index lists isn't held, and for a file saved before this existed.
+    var indexValidator: IndexValidator?
 
     var id: URL { origin }
 
@@ -53,6 +56,26 @@ nonisolated struct FeedSource: Codable, Sendable, Equatable {
     /// For asking the feed whether it has changed: a 304 costs nothing to send (Studio asks the same way).
     var etag: String?
     var lastModified: String?
+}
+
+/// What a blyg's index is asked with whether it has changed, when every post it listed is held (spec §12.3).
+nonisolated struct IndexValidator: Codable, Sendable, Equatable {
+    /// The longest an index goes without being read whole.
+    static let longest: TimeInterval = 7 * 86_400
+
+    var etag: String
+    /// The saved posts it goes with (`SavedBlyg.heldMark`): with any others, "unchanged" would say nothing.
+    var held: UInt64
+    /// When it's read whole all the same. Three to seven days on, so blygs read together aren't all due together again.
+    var readAgain: Date
+
+    /// Nil without an ETag as HTTP writes them, in quotes: a bare `*`, say, would match whatever the file had become.
+    init?(of result: FetchResult, held: UInt64, now: Date) {
+        guard let etag = result.etag, etag.wholeMatch(of: /(W\/)?"[^"]*"/) != nil else { return nil }
+        self.etag = etag
+        self.held = held
+        readAgain = now.addingTimeInterval(.random(in: Self.longest * 3 / 7...Self.longest))
+    }
 }
 
 nonisolated struct SavedItem: Codable, Sendable, Equatable {
