@@ -55,9 +55,13 @@ struct TimelineScreen: View {
     @ViewBuilder private var content: some View {
         if !model.readsFromStudio && model.library.blygs.isEmpty {
             ScrollingIfNeeded { ContentUnavailableView {
-                Label("No blygs yet", systemImage: "text.quote")
+                if model.loadProblem == .unreadable {
+                    Label("Your saved blygs couldn't be read", systemImage: "exclamationmark.triangle")
+                } else {
+                    Label("No blygs yet", systemImage: "text.quote")
+                }
             } description: {
-                Text("Read the blygs you follow, and post to your own from your phone. Blygs are public, so reading needs no account.")
+                Text(model.loadProblem?.notice ?? "Read the blygs you follow, and post to your own from your phone. Blygs are public, so reading needs no account.")
             } actions: {
                 Button { showingAdd = true } label: { Text("Add a blyg to read").foregroundStyle(theme.onPencil) }
                     .buttonStyle(.borderedProminent)
@@ -81,8 +85,8 @@ struct TimelineScreen: View {
             List {
                 masthead
                 if model.postingBlygs.isEmpty && !nudgeDismissed { connectNudge }
-                if model.loadProblem != nil {
-                    notice("Your saved copy couldn't be read, so Blyglet loaded its backup.", systemImage: "exclamationmark.triangle")
+                if let problem = model.loadProblem?.notice {
+                    notice(problem, systemImage: "exclamationmark.triangle")
                 }
                 if model.readsFromStudio {
                     studioRows

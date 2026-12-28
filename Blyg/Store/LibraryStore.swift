@@ -47,8 +47,27 @@ nonisolated struct LibraryStore: LibraryPersisting {
         return LibraryStore(directory: base.appending(path: "Blyg", directoryHint: .isDirectory))
     }
 
+    #if DEBUG
+    /// One in a temporary folder whose files can't be read (`LaunchFlags.unreadableLibrary`).
+    static func damaged() -> LibraryStore {
+        let store = LibraryStore(directory: FileManager.default.temporaryDirectory.appending(path: "damaged \(UUID().uuidString)"))
+        try? FileManager.default.createDirectory(at: store.directory, withIntermediateDirectories: true)
+        for url in [store.fileURL, store.backupURL] { try? Data("damaged".utf8).write(to: url) }
+        return store
+    }
+    #endif
+
     enum LoadOutcome: Equatable {
         case loaded, empty, recoveredFromBackup, unreadable
+
+        /// What the feed says when the saved library didn't load as it was saved.
+        var notice: String? {
+            switch self {
+            case .loaded, .empty: nil
+            case .recoveredFromBackup: "Your saved copy couldn't be read, so Blyglet loaded its backup."
+            case .unreadable: "The blygs saved on this phone couldn't be read, and neither could their backup. Add them again to read them. Nothing on your own blyg has changed."
+            }
+        }
     }
 
     func load() -> (Library, LoadOutcome) {
@@ -66,7 +85,8 @@ nonisolated struct LibraryStore: LibraryPersisting {
                 report("library.json missing or unreadable; loaded the backup")
                 return (withChanges(found), .recoveredFromBackup)
             }
-            guard file != nil else { return (Library(), .empty) }
+            // A backup alone, unreadable: the first file was set aside at an earlier launch, and nothing has been saved since.
+            guard file != nil || backup != nil else { return (Library(), .empty) }
             report("library.json and its backup are unreadable; starting empty")
             return (Library(), .unreadable)
         }
