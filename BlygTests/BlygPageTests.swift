@@ -102,7 +102,7 @@ struct BlygPageTests {
         init(_ blyg: SavedBlyg, holding: Int? = nil) async throws {
             try store.store.save(Library(blygs: [blyg]))
             let now = BlygPageTests.now
-            model = LibraryModel(store: store, fetcher: fetcher, buildTimeline: { $0.timeline(now: now) })
+            model = LibraryModel(store: store, fetcher: fetcher, buildTimeline: { $0.timeline(now: now, reusing: $1) })
             let builds = self.builds
             hold = holding.map { builds.hold($0) }
             model.buildPosts = { builds.build($0, $1) }

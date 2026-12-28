@@ -152,7 +152,7 @@ struct RowEqualityTests {
         fetcher.set(page + "blyg.json", .init(body: #"{"blyg":"0.4","title":"Sample"}"#))
         publish("<p>one <em>two</em></p>", version: 1, on: fetcher)
         let model = LibraryModel(store: nil, fetcher: fetcher, tokens: MemoryTokenStore(), transport: FakeTransport([:]),
-                                 buildTimeline: { $0.timeline(now: feedNow) })
+                                 buildTimeline: { $0.timeline(now: feedNow, reusing: $1) })
         try await model.add("sample.example")
         await model.refreshAll()
         let shown = try #require(model.timeline.first)
