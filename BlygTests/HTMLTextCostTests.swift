@@ -86,7 +86,7 @@ struct HTMLTextCostTests {
             "<![CDATA[", "]]>", "<!---->", "\u{0}", "<li\n>", "\r\n<li>\r\n", "title='a\"b'", "title=\"a>b\"", "\"'\"", ">\u{301}", "\"\u{301}", "&#0;", "&#xD;",
             "<li title=\"" + String(repeating: "ab > c' ", count: 100) + "\">", "<a href='" + String(repeating: "x/", count: 200),
         ]
-        var random = SplitMix(state: seed)
+        var random = MarkupRandom(state: seed)
         for _ in 0..<250 {
             // Every third draws on a few pieces only, so that the same ones meet often.
             let from = random.next() % 3 == 0 ? (0..<4).map { _ in pieces.randomElement(using: &random)! } : pieces
@@ -113,7 +113,7 @@ struct HTMLTextCostTests {
 }
 
 /// The same numbers on every run, from a seed.
-private struct SplitMix: RandomNumberGenerator {
+private struct MarkupRandom: RandomNumberGenerator {
     var state: UInt64
     mutating func next() -> UInt64 {
         state &+= 0x9E37_79B9_7F4A_7C15
