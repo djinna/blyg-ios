@@ -25,6 +25,8 @@ nonisolated struct LibraryStore: LibraryPersisting {
     var backupChangesURL: URL { directory.appending(path: "library.backup.changes") }
     /// The most the changes may take, in bytes: they're read as the app opens, on the main actor.
     var changesLimit = 128 * 1024
+    /// Where problems go: the log, except in tests.
+    var report: @Sendable (String) -> Void = { Log.store.error("\($0, privacy: .public)") }
 
     /// library.json as this process last read or wrote it, by folder: what a save's changes are measured from. The lock is
     /// also what lets only one store at a time use the files.
@@ -61,11 +63,11 @@ nonisolated struct LibraryStore: LibraryPersisting {
             }
             if file != nil { setAside(fileURL) }
             if let found = read(backupURL) {
-                Log.store.error("library.json missing or unreadable; loaded the backup")
+                report("library.json missing or unreadable; loaded the backup")
                 return (withChanges(found), .recoveredFromBackup)
             }
             guard file != nil else { return (Library(), .empty) }
-            Log.store.error("library.json and its backup are unreadable; starting empty")
+            report("library.json and its backup are unreadable; starting empty")
             return (Library(), .unreadable)
         }
     }
@@ -96,7 +98,7 @@ nonisolated struct LibraryStore: LibraryPersisting {
         guard let changes = LibraryChanges(from: was.library, to: library, base: was.saveID) else { return nil }
         guard let data = try? changes.data(), changes.applied(to: was.library) == library,
               (try? LibraryChanges(data, for: was.saveID)?.data()) == data else {
-            Log.store.error("library.changes would be wrong; writing everything")
+            report("library.changes would be wrong; writing everything")
             return nil
         }
         return data.count <= changesLimit ? data : nil
@@ -162,7 +164,7 @@ nonisolated struct LibraryStore: LibraryPersisting {
             sizes.append(data.count)
         }
         if let size = sizes.max() {
-            Log.store.error("library.changes (\(size) bytes) is damaged, or goes with another library.json; loaded without it")
+            report("library.changes (\(size) bytes) is damaged, or goes with another library.json; loaded without it")
         }
         return file.library
     }

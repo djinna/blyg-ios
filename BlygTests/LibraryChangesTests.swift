@@ -1,5 +1,5 @@
 import Foundation
-import OSLog
+import os
 import Testing
 @testable import Blyg
 
@@ -351,14 +351,15 @@ struct LibraryChangesTests {
         #expect(store.load() == (library, .recoveredFromBackup))
     }
 
-    /// Posts that went missing leave no other trace. Not logged when one of the two copies is good.
-    @Test(arguments: [(["library.changes"], 12_345), (["library.changes", "library.backup.changes"], 12_347)])
-    func changesThatCouldntBeUsedAreLogged(_ damaged: [String], size: Int) throws {
-        let (store, _, _) = try refreshed(), log = try OSLogStore(scope: .currentProcessIdentifier), from = log.position(date: .now)
-        for name in damaged { try Data(count: size).write(to: store.directory.appending(path: name)) }
+    /// Posts that went missing leave no other trace. Nothing is said when one of the two copies is good.
+    @Test(arguments: [[], ["library.changes"], ["library.changes", "library.backup.changes"]])
+    func changesThatCouldntBeUsedAreReported(_ damaged: [String]) throws {
+        let reports = OSAllocatedUnfairLock<[String]>(initialState: [])
+        var (store, _, _) = try refreshed()
+        store.report = { report in reports.withLock { $0.append(report) } }
+        for name in damaged { try Data("not it".utf8).write(to: store.directory.appending(path: name)) }
         _ = store.load()
-        let entries = try log.getEntries(at: from, matching: NSPredicate(format: "category == 'store'"))
-        #expect(entries.filter { $0.composedMessage.contains("library.changes (\(size) bytes)") }.count == damaged.count - 1)
+        #expect(reports.withLock { $0.count { $0.hasPrefix("library.changes (6 bytes) is damaged") } } == (damaged.count == 2 ? 1 : 0))
     }
 
     @Test func aDamagedLibraryIsSetAsideNotOverwritten() throws {
