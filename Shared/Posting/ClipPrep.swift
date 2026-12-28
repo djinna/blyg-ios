@@ -42,7 +42,8 @@ nonisolated struct PreparedClip: Sendable, Equatable {
 /// Turns a picked clip into one Studio takes: an H.264 MP4 within the blyg's limit, without its location.
 ///
 /// Apple's exporter lowers the quality to meet `fileLengthLimit`, but treats it as a target and doesn't count the sound.
-/// So the sound is allowed for, the finished file is measured, and one that's over goes down a size. Measured on an
+/// So the sound is allowed for, the finished file is measured, and one that's over is made again a little smaller, then goes
+/// down a size. A picture already at the size asked for it hands on as it is, whatever the target. Measured on an
 /// iPhone 18 Pro Max (iOS 27.2.1, 2026-12-27): clips of 8 to 60 s all fitted 7 MB on the first try, in under 5 s each.
 nonisolated enum ClipPrep {
     enum Failure: Error, Equatable {
@@ -124,22 +125,32 @@ nonisolated enum ClipPrep {
         defer { withExtendedLifetime((original, small)) {} }
         let target = Double(maxBytes) * margin - (hasSound ? soundRate * source.seconds / 8 : 0)
         for size in sizes.drop(while: { $0 != first }) + [lastResort] {
-            let stamped = if let stamp { try await laidOut(asset, stamp: stamp, size: size) } else { nil as LaidOut? }
-            defer { withExtendedLifetime(stamped) {} }
-            guard let session = AVAssetExportSession(asset: stamped?.asset ?? asset, presetName: size.preset) else { throw Failure.unreadable }
-            session.videoComposition = stamped?.layout
-            session.shouldOptimizeForNetworkUse = true // the index goes first, so it plays before it's all downloaded
-            session.metadataItemFilter = .forSharing() // drops the location; clearing `metadata` alone keeps it
-            session.fileLengthLimit = Int64(target)
-            let made = TemporaryFile(extension: "mp4")
-            try await session.export(to: made.url, as: .mp4)
-            try Task.checkCancellation()
-            guard made.byteCount <= maxBytes else { continue }
-            let result = AVURLAsset(url: made.url)
-            guard try await !saysWhere(result) else { throw Failure.keptLocation }
-            guard let track = try await result.loadTracks(withMediaType: .video).first else { throw Failure.unreadable }
-            let size = try await track.load(.naturalSize)
-            return PreparedClip(file: made, seconds: source.seconds, lines: Int(min(size.width, size.height)))
+            var asked = target, encodes = 0, laysOut = stamp != nil
+            while encodes < 2 {
+                let laid = laysOut ? try await laidOut(asset, stamp: stamp, size: size) : nil
+                defer { withExtendedLifetime(laid) {} }
+                guard let session = AVAssetExportSession(asset: laid?.asset ?? asset, presetName: size.preset) else { throw Failure.unreadable }
+                session.videoComposition = laid?.layout
+                session.shouldOptimizeForNetworkUse = true // the index goes first, so it plays before it's all downloaded
+                session.metadataItemFilter = .forSharing() // drops the location; clearing `metadata` alone keeps it
+                session.fileLengthLimit = Int64(asked)
+                let made = TemporaryFile(extension: "mp4")
+                try await session.export(to: made.url, as: .mp4)
+                try Task.checkCancellation()
+                let result = AVURLAsset(url: made.url)
+                guard let track = try await result.loadTracks(withMediaType: .video).first else { throw Failure.unreadable }
+                let (picture, bytes) = try await track.load(.naturalSize, .totalSampleDataLength)
+                if made.byteCount <= maxBytes {
+                    guard try await !saysWhere(result) else { throw Failure.keptLocation }
+                    return PreparedClip(file: made, seconds: source.seconds, lines: Int(min(picture.width, picture.height)))
+                }
+                if !laysOut {
+                    laysOut = true // it may have been handed on; a layout makes the exporter encode it
+                } else {
+                    encodes += 1
+                    asked *= target / Double(bytes) * 0.98
+                }
+            }
         }
         throw Failure.tooLong(fits: longest(maxBytes: maxBytes, hasSound: hasSound) * 0.8)
     }

@@ -131,6 +131,27 @@ struct ClipPrepTests {
         #expect(try await ClipPrep.convert(long, maxBytes: Self.sevenMB, removingSound: false).lines == 540)
     }
 
+    /// The exporter hands a picture already at the size asked for straight on, whatever the limit says, and one over the limit
+    /// went down a size. The small copy is just such a picture.
+    @Test(arguments: [(true, false), (false, false), (false, true)])
+    func aClipMadeFromTheSmallCopyKeepsItsSize(removingSound: Bool, stamped: Bool) async throws {
+        var source = try await ClipPrep.inspect(SeededClip.make(seconds: 1, width: 3840, height: 2160, noisy: true))
+        let small = try #require(try await ClipPrep.small(of: source, size: ClipPrep.sizes[0]))
+        let limit = small.file.byteCount * 2 / 3
+        source.small = small
+        let made = try await ClipPrep.convert(source, maxBytes: limit, removingSound: removingSound, stamp: stamped ? StampDrawing(lines: ["Dec 6, 2026"], corner: .topLeft) : nil)
+        #expect(made.lines == 720 && made.file.byteCount <= limit, "\(made.label), \(made.file.byteCount) bytes from a copy of \(small.file.byteCount)")
+    }
+
+    /// The same without a copy: a clip shared at the size it posts at. (Pure noise at 720p can't be made to fit, so this is noise shrunk from 4K.)
+    @Test func aClipAlreadyAtItsSizeKeepsIt() async throws {
+        let large = try await ClipPrep.inspect(SeededClip.make(seconds: 1, width: 3840, height: 2160, noisy: true))
+        let source = try await ClipPrep.inspect(#require(try await ClipPrep.small(of: large, size: ClipPrep.sizes[0])).file)
+        let limit = source.file.byteCount * 2 / 3
+        let made = try await ClipPrep.convert(source, maxBytes: limit, removingSound: false)
+        #expect(made.lines == 720 && made.file.byteCount <= limit, "\(made.label), \(made.file.byteCount) bytes from \(source.file.byteCount)")
+    }
+
     @Test func aClipThatsQuickToReadGetsNoSmallCopy() async throws {
         let source = try await ClipPrep.inspect(SeededClip.make(seconds: 0.2, width: 1920, height: 1080))
         #expect(try await ClipPrep.small(of: source, size: ClipPrep.sizes[0]) == nil)
