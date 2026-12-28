@@ -109,7 +109,9 @@ import WebKit
         let first = process(post.web)
         kill(first, SIGKILL)
         await until { self.process(post.web) > 0 && self.process(post.web) != first && post.web.title == "v1" && !post.web.isLoading }
-        kill(process(post.web), SIGKILL)
+        let second = process(post.web)
+        try #require(second > 0 && second != first) // 0 would end the tests themselves
+        kill(second, SIGKILL)
         try await Task.sleep(for: .seconds(2))
         #expect(post.web.title != "v1")
     }
@@ -117,11 +119,11 @@ import WebKit
     // MARK: What a post opened with the spare may and may not do
 
     /// Opens a post in the app's own spare, once there is one.
-    private func openWarm(_ html: String, style: UIUserInterfaceStyle = .light, open: @escaping (URL) -> Void = { _ in }) async -> OpenPost {
+    private func openWarm(_ html: String, from origin: URL = OpenPost.origin, style: UIUserInterfaceStyle = .light, open: @escaping (URL) -> Void = { _ in }) async -> OpenPost {
         let shared = SparePostPage.shared
         shared.start()
         await waitForSpare(shared)
-        let spare = shared.spare, post = OpenPost(html, style: style, open: open)
+        let spare = shared.spare, post = OpenPost(html, from: origin, style: style, open: open)
         #expect(post.web === spare)
         return post
     }
@@ -159,10 +161,13 @@ import WebKit
         #expect(post.web.title == "v1")
     }
 
-    /// Seen by the width of a line, which is a fixed-width font's until the app's own arrives.
+    /// Seen by the width of a line, which is a fixed-width font's until the app's own arrives. The size is set because WebKit
+    /// draws "monospace" on its own smaller than "monospace" after another font, and the widths would always differ.
+    /// The page is an http one: WebKit doesn't ask for these fonts from an https page, in a new web view either.
     @Test func fontsComeFromTheApp() async throws {
         let post = await openWarm(page("<span id=\"ours\">William</span><br><span id=\"plain\">William</span>",
-                                       css: BundledFonts.fontFace(for: .geist) + "span { font-family: monospace } #ours { font-family: '\(BundledFonts.cssFamily)', monospace }"))
+                                       css: BundledFonts.fontFace(for: .geist) + "span { font: 16px monospace } #ours { font-family: '\(BundledFonts.cssFamily)', monospace }"),
+                                  from: URL(string: "http://sample.example/")!)
         await post.shows(1)
         var widths: [Double] = [0, 0]
         for _ in 0..<100 where widths[0] == widths[1] {
