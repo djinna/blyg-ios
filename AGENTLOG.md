@@ -1,6 +1,9 @@
 # AGENTLOG
 
 - 2026-12-28 · claude-code (in T3 Code) · anthropic/claude-opus-5-6
+  `main` at `c44a5ae` (the clip size fix and the speed round) was installed on the Duo with Jenna's OK; Jenna tried it and said it looks good, without saying which parts. Then two small changes for slow-motion and iCloud-only videos: no more than 60 frames a second, and a message of its own for a video that never arrives (`BUILD.md`, Unreleased). Jenna chose to stop there, and to keep build 19 for the weekly slot. All 617 unit tests and 72 UI tests pass, with the 5 opt-in ones skipped. `backup.sh` had failed since a worktree of mine was put in `workdocs/`, which it copies; the worktree was moved out and its copies removed from the private repo's folder. Not done: either kind of video on a phone, and an upload.
+
+- 2026-12-28 · claude-code (in T3 Code) · anthropic/claude-opus-5-6
   Fixed: removing the sound from an unstamped 4K clip could drop it from 720p to 540p. 10x Win Hunt's clips builder found it in `b3a7986`, and guessed the cause rightly: the exporter hands on a picture already at the size asked for and ignores the limit. Unstamped 720p videos over the limit had the same fault without a small copy, and an export can overshoot by itself, so a clip that's too big now gets more tries at its size before going down one (details in `BUILD.md`, Decisions and Lessons). The new tests fail on `0ae789f`. On the speed round's `main` (`a9d44fc`) with the fix, all 616 unit tests and 72 UI tests pass, with the 5 opt-in ones skipped, on three simulators side by side. Not done: the fix on a phone (the Duo has the version with the fault).
 
 - 2026-12-28 · claude-code (in T3 Code) · anthropic/claude-opus-5-6
