@@ -98,6 +98,9 @@ nonisolated struct TimelineEntry: Sendable, Identifiable, Hashable {
     var studioItem: StudioItem?
     /// Set for a post of the owner's own that nobody else can read: it has no page, and nothing can reply to it.
     var notPublic: NotPublic?
+    /// Whether the app keeps this post on the phone. False for what `ReadingCache` leaves out: the owner's drafts and private
+    /// posts, and a Studio feed's posts after the first 200. Its picture isn't kept either.
+    var isSaved = true
 
     nonisolated struct StudioItem: Sendable, Hashable {
         /// The Studio whose feed it came in.

@@ -45,6 +45,8 @@ final class LibraryModel {
     let transport: any HTTPTransport
     /// The connected Studio's feeds, read in place of the device's own follows while one is the source (`studio`).
     let reader: StudioReader
+    /// The pictures in the feeds' rows.
+    let pictures: PictureLoader
     /// Set when the person put off adding this device's follows to Studio: asked again at the next launch.
     var offerPutOff = false
     /// The Studio the app was reading from when it last looked (`reconsiderSource`).
@@ -88,8 +90,9 @@ final class LibraryModel {
          follows: any FollowStore = MemoryFollowStore(), transport: any HTTPTransport = URLSessionTransport(),
          buildTimeline: @escaping @Sendable (Library) -> [TimelineEntry] = { $0.timeline() },
          timelinePace: Duration = .milliseconds(500), readingCache: ReadingCache = ReadingCache(),
-         studioFollowPace: Duration = .seconds(1)) {
+         studioFollowPace: Duration = .seconds(1), pictures: PictureLoader = PictureLoader()) {
         self.reader = StudioReader(cache: readingCache)
+        self.pictures = pictures
         self.store = store
         self.fetcher = fetcher
         self.tokens = tokens
@@ -120,6 +123,9 @@ final class LibraryModel {
         reader.source = { [weak self] in self?.studioSource }
         reader.readTheme = { origin, known in await Syncer(fetcher: fetcher).readTheme(ofStudioAt: origin, known: known, now: .now) }
         reader.onListChanged = { [weak self] in self?.publishFollows(); self?.settleEmptyOffer() }
+        reader.onLetGo = { [pictures] studio, gone in for id in gone { pictures.forget(.studio(studio, subscription: id)) } }
+        pictures.isKept = { [weak self] in self?.keepsPosts(of: $0) == true }
+        pictures.tidy(keeping: library.blygs.map { .blyg($0.origin) }, studios: library.blygs.filter { $0.postingAPI != nil }.map(\.origin))
         readingStudio = studio?.origin
         publishFollows()
     }
@@ -260,8 +266,19 @@ final class LibraryModel {
         return resolved.origin
     }
 
+    /// Whether posts from `place` are still kept on the phone, and so their pictures.
+    private func keepsPosts(of place: PicturePlace) -> Bool {
+        switch place {
+        case .blyg(let origin): blyg(origin) != nil
+        // Connected as the library has it, whatever the Keychain says: a token that has merely ended isn't a disconnection.
+        case .studio(let origin, let subscription): blyg(origin)?.postingAPI != nil && !reader.isLetGo(subscription)
+        }
+    }
+
     func remove(_ origin: URL) {
         if isConnected(origin) { reader.cache.forget(studio: origin) }
+        // Once it's off the list, so that a picture still arriving isn't kept.
+        defer { pictures.forget(.blyg(origin)); pictures.forget(studio: origin) }
         defer { if readingStudio == origin { reconsiderSource() } }
         tokens.remove(for: origin)
         forgetConnection(origin)
@@ -963,6 +980,7 @@ final class LibraryModel {
         library.blygs[index].followsOffered = nil
         if library.readingFrom == origin { library.readingFrom = nil }
         reader.cache.forget(studio: origin)
+        pictures.forget(studio: origin)
         save()
         reconsiderSource()
     }

@@ -29,10 +29,12 @@ struct BlygApp: App {
         var follows: any FollowStore = KeychainFollowStore()
         var buildTimeline: @Sendable (Library) -> [TimelineEntry] = { $0.timeline() }
         var readingCache = ReadingCache(directory: store?.directory)
+        var pictureFolder: URL? = PictureLoader.caches()
         #if DEBUG
         if LaunchFlags.has(LaunchFlags.inMemory) {
             store = nil
             readingCache = ReadingCache()
+            pictureFolder = nil
             tokens = MemoryTokenStore()
             follows = MemoryFollowStore()
         }
@@ -44,7 +46,16 @@ struct BlygApp: App {
         }
         #endif
         return LibraryModel(store: store, fetcher: fetcher(), tokens: tokens, follows: follows, transport: apiTransport(),
-                            buildTimeline: buildTimeline, readingCache: readingCache)
+                            buildTimeline: buildTimeline, readingCache: readingCache, pictures: PictureLoader(fetcher: pictureFetcher(), directory: pictureFolder))
+    }
+
+    /// The fetcher of pictures in the feeds, with the DEBUG fixture network when the app runs with -useFixtures.
+    static func pictureFetcher() -> URLSessionFetcher {
+        let config = PictureLoader.configuration()
+        #if DEBUG
+        if LaunchFlags.has(LaunchFlags.useFixtures) { config.protocolClasses = [FixtureURLProtocol.self] }
+        #endif
+        return PictureLoader.fetcher(config)
     }
 
     /// The public-file fetcher, with the DEBUG fixture network when the app runs with -useFixtures.

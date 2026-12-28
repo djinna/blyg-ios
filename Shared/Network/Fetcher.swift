@@ -10,6 +10,8 @@ nonisolated struct FetchResult: Sendable {
     /// The validators the server sent, for asking next time whether it has changed.
     var etag: String? = nil
     var lastModified: String? = nil
+    /// How long the server says its answer may be kept, for a picture kept on the phone.
+    var cacheControl: String? = nil
 
     var isOK: Bool { (200..<300).contains(status) }
 }
@@ -45,10 +47,13 @@ nonisolated struct URLSessionFetcher: Fetching {
     /// When set, only this page's own site is asked, redirects included: the Share extension looks before anyone
     /// has tapped anything.
     let confinedTo: URL?
+    /// The most one answer may hold: a picture's limit is its own.
+    let limit: Int
 
-    init(configuration: URLSessionConfiguration = Self.defaultConfiguration(), confinedTo: URL? = nil) {
+    init(configuration: URLSessionConfiguration = Self.defaultConfiguration(), confinedTo: URL? = nil, limit: Int = Self.maxBytes) {
         session = URLSession(configuration: configuration)
         self.confinedTo = confinedTo
+        self.limit = limit
     }
 
     /// The same host and port, and no step down from https.
@@ -85,12 +90,13 @@ nonisolated struct URLSessionFetcher: Fetching {
         let pages = [confinedTo, site].compactMap { $0 }
         let allows: @Sendable (URL) -> Bool = { url in pages.allSatisfy { Self.isOnSite(url, of: $0) } }
         guard allows(url) else { throw FetchError.offSite }
-        let (data, response) = try await CappedDownload(limit: Self.maxBytes, allows: allows).run(session.dataTask(with: request))
+        let (data, response) = try await CappedDownload(limit: limit, allows: allows).run(session.dataTask(with: request))
         guard let http = response as? HTTPURLResponse else { throw FetchError.notHTTP }
         return FetchResult(data: data, finalURL: http.url ?? url, status: http.statusCode,
                            contentType: http.value(forHTTPHeaderField: "Content-Type"),
                            etag: http.value(forHTTPHeaderField: "ETag"),
-                           lastModified: http.value(forHTTPHeaderField: "Last-Modified"))
+                           lastModified: http.value(forHTTPHeaderField: "Last-Modified"),
+                           cacheControl: http.value(forHTTPHeaderField: "Cache-Control"))
     }
 }
 
