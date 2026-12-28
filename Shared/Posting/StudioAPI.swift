@@ -379,6 +379,10 @@ nonisolated struct StudioClient: Sendable {
         return ContactBook(contacts: answer.contacts, etag: response.value(forHTTPHeaderField: "ETag"))
     }
 
+    func getItem(id: String) async throws -> StudioItem {
+        try await send(Requests.getItem(api: api, token: token, id: id))
+    }
+
     func updateItem(id: String, contentMd: String, expectedRevision: Int) async throws -> StudioItem {
         try await send(Requests.updateItem(api: api, token: token, id: id, contentMd: contentMd, expectedRevision: expectedRevision))
     }
@@ -505,6 +509,12 @@ nonisolated enum Requests {
             // Otherwise URLSession's own cache may answer in place of the 304.
             req.cachePolicy = .reloadIgnoringLocalCacheData
         }
+        return req
+    }
+
+    static func getItem(api: URL, token: String, id: String) -> URLRequest {
+        var req = request("GET", api.appending(path: "items").appending(path: id), token: token)
+        req.cachePolicy = .reloadIgnoringLocalCacheData // asked to learn what has changed
         return req
     }
 

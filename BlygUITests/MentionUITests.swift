@@ -11,7 +11,7 @@ final class MentionUITests: XCTestCase {
     @MainActor
     private func type(_ words: String, in app: XCUIApplication) -> XCUIElement {
         let editor = app.textViews["composerText"]
-        XCTAssertTrue(editor.waitForExistence(timeout: 15), "the composer shows:\n\(app.debugDescription)")
+        XCTAssertTrue(editor.appears(within: 15), "the composer shows:\n\(app.debugDescription)")
         editor.typeText(words)
         return editor
     }
@@ -32,7 +32,7 @@ final class MentionUITests: XCTestCase {
 
         let editor = type("Lunch with @a", in: app)
         let suggestion = app.buttons.matching(identifier: "mentionSuggestion").firstMatch
-        XCTAssertTrue(suggestion.waitForExistence(timeout: 10), "someone is suggested:\n\(app.debugDescription)")
+        XCTAssertTrue(suggestion.appears(within: 10), "someone is suggested:\n\(app.debugDescription)")
         XCTAssertEqual(suggestion.label, "Mention Ada Example, @ada")
         XCTAssertTrue(app.keyboards.firstMatch.exists)
         XCTAssertLessThanOrEqual(suggestion.frame.maxY, app.keyboards.firstMatch.frame.minY, "the bar sits above the keyboard")
@@ -53,21 +53,21 @@ final class MentionUITests: XCTestCase {
         app.launch()
 
         let picker = app.buttons["postToPicker"]
-        XCTAssertTrue(picker.waitForExistence(timeout: 15), "a choice of blygs:\n\(app.debugDescription)")
+        XCTAssertTrue(picker.appears(within: 15), "a choice of blygs:\n\(app.debugDescription)")
         func post(to title: String) {
             picker.tap()
             let choice = app.buttons[title]
-            XCTAssertTrue(choice.waitForExistence(timeout: 5), "\(title) is offered:\n\(app.debugDescription)")
+            XCTAssertTrue(choice.appears(within: 5), "\(title) is offered:\n\(app.debugDescription)")
             choice.tap()
         }
         post(to: "Sample Notes")
         let editor = type("@a", in: app)
         let suggestion = app.buttons.matching(identifier: "mentionSuggestion").firstMatch
-        XCTAssertTrue(suggestion.waitForExistence(timeout: 10), "someone is suggested:\n\(app.debugDescription)")
+        XCTAssertTrue(suggestion.appears(within: 10), "someone is suggested:\n\(app.debugDescription)")
         XCTAssertEqual(suggestion.label, "Mention Ada Example, @ada")
 
         post(to: "Reply Notes")
-        XCTAssertTrue(app.buttons["Mention Abe Replies, @abe"].waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertTrue(app.buttons["Mention Abe Replies, @abe"].appears(within: 10), app.debugDescription)
         XCTAssertFalse(app.buttons["Mention Ada Example, @ada"].exists, "the other blyg's people are gone")
 
         post(to: "Elsewhere Journal")
@@ -78,7 +78,7 @@ final class MentionUITests: XCTestCase {
         XCTAssertFalse(app.staticTexts["composerError"].exists, "nothing is said about it")
 
         post(to: "Sample Notes")
-        XCTAssertTrue(app.buttons["Mention Alan Placeholder, @alan"].waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertTrue(app.buttons["Mention Alan Placeholder, @alan"].appears(within: 10), app.debugDescription)
     }
 
     @MainActor
@@ -89,7 +89,7 @@ final class MentionUITests: XCTestCase {
 
         let editor = type("Agreed, @gr", in: app)
         let suggestion = app.buttons.matching(identifier: "mentionSuggestion").firstMatch
-        XCTAssertTrue(suggestion.waitForExistence(timeout: 10), "someone is suggested:\n\(app.debugDescription)")
+        XCTAssertTrue(suggestion.appears(within: 10), "someone is suggested:\n\(app.debugDescription)")
         keep(app, as: "mention-bar-reply")
         suggestion.tap()
         XCTAssertEqual(editor.value as? String, "Agreed, @grace ")
@@ -104,7 +104,7 @@ final class MentionUITests: XCTestCase {
 
         let editor = type("Hi @a", in: app)
         let suggestion = app.buttons.matching(identifier: "mentionSuggestion").firstMatch
-        XCTAssertTrue(suggestion.waitForExistence(timeout: 10), "someone is suggested:\n\(app.debugDescription)")
+        XCTAssertTrue(suggestion.appears(within: 10), "someone is suggested:\n\(app.debugDescription)")
         XCTAssertLessThanOrEqual(suggestion.frame.maxY, app.keyboards.firstMatch.frame.minY, "the bar sits above the keyboard")
         XCTAssertTrue(suggestion.isHittable)
         let bar = app.descendants(matching: .any)["mentionBar"].firstMatch

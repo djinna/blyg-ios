@@ -63,6 +63,8 @@ final class LibraryModel {
     /// While several blygs are being refreshed at once, the least time between one timeline rebuild finishing
     /// and the next starting: posts appear as blygs arrive, without a rebuild for every blyg.
     private let timelinePace: Duration
+    /// Makes the rows of a blyg's own page (`posts(of:first:)`). Tests set their own, to hold a build.
+    @ObservationIgnored var buildPosts: @Sendable (SavedBlyg, _ limit: Int) -> [TimelineEntry] = { $0.posts(first: $1) }
     /// The blygs with a token in the Keychain. Remembered here because asking the Keychain is a blocking call
     /// to another process, and views ask on every redraw: once per blyg during a refresh. Only this model
     /// saves or removes tokens (the Share extension just reads them), so it can't go stale while the app runs.
@@ -528,9 +530,15 @@ final class LibraryModel {
             if !refreshingFollows.contains(where: { $0.origin == origin }) { refreshing.remove(origin) }
         }
         let updated: SavedBlyg
+        // Only a blyg with nothing saved shows its posts as they come in: any other has something to read meanwhile, and
+        // rows that move under the reader once, when its refresh ends.
+        let waiting = batch ?? Batch() // what those posts wait under, for a blyg refreshed alone too
+        let arrived: (@Sendable (SavedItem) async -> Void)? = !current.items.isEmpty ? nil : { @Sendable post in
+            await self.take(post, of: follow, in: waiting)
+        }
         do {
             updated = current.isFeed ? try await FeedSyncer(fetcher: fetcher).refresh(current)
-                                     : try await Syncer(fetcher: fetcher).refresh(current)
+                                     : try await Syncer(fetcher: fetcher).refresh(current, arrived: arrived)
         } catch {
             // A failed refresh records why and changes nothing else (§13.2).
             batch?.failed = true
@@ -542,6 +550,7 @@ final class LibraryModel {
             if batch == nil { Task { await rebuildTimeline() } }
             return nil
         }
+        arrivals[follow] = nil // `updated` has them all
         // Removed meanwhile, or removed and followed again: that is another subscription, and these posts aren't its own.
         guard let index = library.blygs.firstIndex(where: { $0.origin == origin && $0.addedAt == follow.addedAt }) else { return nil }
         // The sync worked on a copy taken before the network: keep settings changed while it ran.
@@ -559,6 +568,31 @@ final class LibraryModel {
             await rebuildTimeline()
         }
         return follow
+    }
+
+    /// Posts of first refreshes still under way, until the next rebuild or save takes them into the library.
+    @ObservationIgnored private var arrivals: [Follow: [SavedItem]] = [:]
+
+    /// One post of a first refresh still under way: it shows at the next paced rebuild, so nothing that has arrived waits
+    /// for a post that is slow to come, or never does. Saved with the refresh, or sooner if the app leaves the screen.
+    private func take(_ item: SavedItem, of follow: Follow, in batch: Batch) {
+        arrivals[follow, default: []].append(item)
+        awaitingTimeline.insert(batch.id)
+        if store != nil { awaitingSave.insert(batch.id) }
+        rebuildTimelineSoon()
+    }
+
+    /// Puts the posts that have arrived in the library, together: one by one, each would have every view that reads it
+    /// draw again. Those of a blyg unfollowed meanwhile, or followed again, belong to a subscription that's gone, and go
+    /// with it.
+    private func takeArrivals() {
+        guard !arrivals.isEmpty else { return }
+        let taken = arrivals
+        arrivals = [:]
+        for index in library.blygs.indices {
+            let follow = Follow(origin: library.blygs[index].origin, addedAt: library.blygs[index].addedAt)
+            for item in taken[follow] ?? [] { library.blygs[index].items[item.id] = item }
+        }
     }
 
     /// The blyg's own color, read on a task of its own after its posts are published and their save requested: a slow `style.css` holds
@@ -615,6 +649,8 @@ final class LibraryModel {
                     timelineStale = false
                     unfollowedDuringRebuild = []
                     awaitingTimeline = [] // this copy of the library has everything they were waiting to show
+                    takeArrivals()
+                    if inBackground, !awaitingSave.isEmpty { startSaving() } // the end of their refresh may never come
                     let snapshot = library
                     let shown = rows
                     let build = buildTimeline
@@ -699,6 +735,7 @@ final class LibraryModel {
                 unsaved = false
                 let covered = awaitingSave // this copy of the library has everything they were waiting to save
                 awaitingSave = []
+                takeArrivals()
                 let snapshot = library
                 do {
                     try await Self.offMain { try store.save(snapshot) }
@@ -890,9 +927,11 @@ final class LibraryModel {
 
     /// Every saved post of one blyg, newest first, for that blyg's own page: the main feed shows only a recent
     /// window (`FeedWindow`), and this is where the rest can be read. Built off the main actor, when asked for.
-    func posts(of origin: URL) async -> [TimelineEntry] {
+    /// `limit`: only the newest so many, which take a moment however many are saved.
+    func posts(of origin: URL, first limit: Int = .max) async -> [TimelineEntry] {
         guard let blyg = blyg(origin) else { return [] }
-        return await Self.offMain { blyg.posts() }
+        let build = buildPosts
+        return await Self.offMain { build(blyg, limit) }
     }
 
     // MARK: Posting

@@ -435,6 +435,20 @@ nonisolated enum Fixtures {
         }
     }
 
+    private static let askedOnce = Mutex(Set<String>())
+
+    /// `-failOnePublish`: nil leaves the request to the usual answers.
+    private static func failOnePublishResponse(_ request: String) -> Response? {
+        let items = "https://sample.example/api/items"
+        if request == "GET \(items)/\(draftId)" { return apiResponses["PATCH \(items)/\(draftId)"] }
+        let isFirst = askedOnce.withLock { $0.insert(request).inserted }
+        switch request {
+        case "POST \(items)" where !isFirst: return Response(status: 500, contentType: "application/json", body: #"{"code":"internal","message":"That made a second draft."}"#)
+        case "POST \(items)/\(draftId)/publish" where isFirst: return Response(status: 500, contentType: "application/json", body: #"{"code":"internal","message":"Studio is restarting."}"#)
+        default: return nil
+        }
+    }
+
     static func response(for url: URL, method: String = "GET", authorization: String? = nil, body: String = "") -> Response {
         if url.path().contains("/api/") { // a path-mounted blyg's API sits under its mount
             // A token that ends is a JWT (`fixture.<claims>.signature`), so the UI tests can make one that ends soon.
@@ -453,6 +467,7 @@ nonisolated enum Fixtures {
             if let feeds = LaunchFlags.value(after: LaunchFlags.studioFeeds), let answer = studioFeedResponse(url, method: method, body: body, manage: feeds == "manage") {
                 return answer
             }
+            if LaunchFlags.has(LaunchFlags.failOnePublish), let answer = failOnePublishResponse("\(method) \(url.absoluteString)") { return answer }
             if method == "GET", url.absoluteString == "https://sample.example/api/settings" {
                 // Cut to the settings the app reads, as Studio 0.86.0 answered on the sandbox.
                 let body = switch LaunchFlags.value(after: LaunchFlags.clipLimit) {

@@ -35,6 +35,9 @@ nonisolated struct SavedBlyg: Codable, Sendable, Equatable, Identifiable {
     /// The color this blyg's own Studio gives its public pages, read from its `style.css` (see `PublicTheme`). Nil for
     /// a blyg that isn't a Studio, and for a file saved before this existed.
     var publicTheme: PublicTheme?
+    /// For asking whether the blyg's index has changed since it was last read (see `Syncer`). Nil for a plain feed, when a
+    /// post the index lists isn't held, and for a file saved before this existed.
+    var indexValidator: IndexValidator?
 
     var id: URL { origin }
 
@@ -53,6 +56,26 @@ nonisolated struct FeedSource: Codable, Sendable, Equatable {
     /// For asking the feed whether it has changed: a 304 costs nothing to send (Studio asks the same way).
     var etag: String?
     var lastModified: String?
+}
+
+/// What a blyg's index is asked with whether it has changed, when every post it listed is held (spec §12.3).
+nonisolated struct IndexValidator: Codable, Sendable, Equatable {
+    /// The longest an index goes without being read whole.
+    static let longest: TimeInterval = 7 * 86_400
+
+    var etag: String
+    /// The saved posts it goes with (`SavedBlyg.heldMark`): with any others, "unchanged" would say nothing.
+    var held: UInt64
+    /// When it's read whole all the same. Three to seven days on, so blygs read together aren't all due together again.
+    var readAgain: Date
+
+    /// Nil without an ETag as HTTP writes them, in quotes: a bare `*`, say, would match whatever the file had become.
+    init?(of result: FetchResult, held: UInt64, now: Date) {
+        guard let etag = result.etag, etag.wholeMatch(of: /(W\/)?"[^"]*"/) != nil else { return nil }
+        self.etag = etag
+        self.held = held
+        readAgain = now.addingTimeInterval(.random(in: Self.longest * 3 / 7...Self.longest))
+    }
 }
 
 nonisolated struct SavedItem: Codable, Sendable, Equatable {
@@ -82,7 +105,8 @@ nonisolated struct TimelineEntry: Sendable, Identifiable, Hashable {
     /// `excerpt` with its links, inline styles and quoted passages marked, when it has any (only in the main feed,
     /// and not for a plain feed's entries). Kept apart from `excerpt`, which replies quote. Worked out here, with the
     /// row, and not as a row is drawn: a large post takes long enough to read to be felt while scrolling.
-    var styledExcerpt: AttributedString?
+    /// Set only as the row is made, from `document`: `==` counts on that.
+    private(set) var styledExcerpt: AttributedString?
     var imageURL: URL?
     /// How many other posts a thread quotes (baked transclusions, §10). They're kept out of `excerpt`.
     var quoteCount = 0
@@ -114,6 +138,27 @@ nonisolated struct TimelineEntry: Sendable, Identifiable, Hashable {
 
     /// Ids are scoped to their origin (§13.1 rule 7).
     var id: String { origin.absoluteString + "#" + document.id }
+}
+
+/// Written by hand to leave out the words of `styledExcerpt`. SwiftUI compares every row of the feed several times
+/// each time posts arrive, on the main actor, and comparing styled text was nearly all of what that cost. It can't differ
+/// on its own: it's made from the document's HTML alone, and only for a styled row that isn't a feed's, so two rows
+/// with the same document that both have one have the same one. Whether there is one is compared, as a blyg's own page
+/// has the same posts unstyled. A property added to `TimelineEntry` must be compared here too (`RowEqualityTests`).
+nonisolated extension TimelineEntry {
+    static func == (a: TimelineEntry, b: TimelineEntry) -> Bool {
+        a.origin == b.origin && a.blygTitle == b.blygTitle && a.document == b.document && a.sortDate == b.sortDate
+            && a.excerpt == b.excerpt && (a.styledExcerpt == nil) == (b.styledExcerpt == nil) && a.imageURL == b.imageURL
+            && a.quoteCount == b.quoteCount && a.hasClip == b.hasClip && a.isFeed == b.isFeed && a.tint == b.tint
+            && a.partLabels == b.partLabels && a.studioItem == b.studioItem && a.notPublic == b.notPublic
+    }
+
+    /// Which post it is, and its version: enough to tell rows apart, and equal rows always agree on it.
+    func hash(into hasher: inout Hasher) {
+        hasher.combine(origin)
+        hasher.combine(document.id)
+        hasher.combine(document.version)
+    }
 }
 
 nonisolated extension TimelineEntry {
@@ -202,14 +247,21 @@ nonisolated extension SavedBlyg {
     /// How many posts of this blyg are saved: all of them, not only those recent enough for the main feed.
     var postCount: Int { items.values.count(where: \.isShowable) }
 
-    /// Every saved post of this blyg, newest first, for its own page. Unlike the main feed this has no window,
-    /// so it builds a row for every post: call it off the main actor.
-    func posts() -> [TimelineEntry] {
-        items.values.compactMap { item -> TimelineEntry? in
+    /// Every saved post of this blyg, newest first, for its own page, or only the newest `limit` of them. Unlike the
+    /// main feed this has no window, so it builds a row for every post: call it off the main actor. The posts are
+    /// sorted before any row is made, so the first screenful costs little however many there are.
+    /// `row`: as in `Library.timeline`, tests pass their own to count the rows built.
+    func posts(first limit: Int = .max,
+               row: (SavedBlyg, ItemDocument, Date) -> TimelineEntry = { TimelineEntry(blyg: $0, document: $1, sortDate: $2) }) -> [TimelineEntry] {
+        // The same order as the rows' own ids give; the strings are only made for a tie.
+        func id(_ document: ItemDocument) -> String { origin.absoluteString + "#" + document.id }
+        return items.values.compactMap { item -> (document: ItemDocument, sortDate: Date)? in
             guard item.isShowable, let document = item.document else { return nil }
-            return TimelineEntry(blyg: self, document: document, sortDate: item.sortDate(of: document))
+            return (document, item.sortDate(of: document))
         }
-        .sorted { $0.sortDate != $1.sortDate ? $0.sortDate > $1.sortDate : $0.id < $1.id }
+        .sorted { $0.sortDate != $1.sortDate ? $0.sortDate > $1.sortDate : id($0.document) < id($1.document) }
+        .prefix(limit)
+        .map { row(self, $0.document, $0.sortDate) }
     }
 }
 

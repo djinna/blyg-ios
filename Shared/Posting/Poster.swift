@@ -81,6 +81,10 @@ nonisolated enum PostFailure: Error, Equatable {
     case notPosted(StudioError)
     /// A draft exists in Studio (with this id) but wasn't published: finish it there.
     case draftSaved(id: String, StudioError)
+    /// An earlier try at publishing got no answer, and this one failed before that was settled.
+    case mayBePublic(StudioError)
+    /// The post has been published, and something was done to it in Studio as well. Nothing was posted now.
+    case alreadyPublished
     case transport(String)
 }
 
@@ -157,12 +161,71 @@ nonisolated struct Poster: Sendable {
 
     /// With a `quote` (only with `replyTo`), Studio makes the draft and writes the quote; the author's words,
     /// link and photos then go above or below it in one update, before publishing.
-    func post(_ draft: PostDraft, replyTo: ReplyTarget? = nil, quote: ReplyQuote? = nil,
+    /// `unfinished` remembers how far a failed try got, so the same post tapped again carries on; without it, every try starts again.
+    func post(_ draft: PostDraft, replyTo: ReplyTarget? = nil, quote: ReplyQuote? = nil, unfinished: UnfinishedPost? = nil,
               step: @Sendable (PostStep) async -> Void = { _ in }) async throws(PostFailure) -> Result {
         await step(.creating)
-        let created: StudioItem
         let quote = replyTo == nil ? nil : quote
+        let post = UnfinishedPost.Post(api: client.api, origin: origin, draft: draft, replyTo: replyTo, quote: quote)
+        var sent: UnfinishedPost.Sent
+        if let earlier = await unfinished?.sent(for: post) {
+            switch try await standing(of: earlier) {
+            case .unchanged: sent = earlier
+            case .published(let result): return result
+            case .startAgain: sent = try await create(draft, replyTo: replyTo, quote: quote)
+            }
+        } else {
+            sent = try await create(draft, replyTo: replyTo, quote: quote)
+        }
+        await unfinished?.keep(sent, for: post)
+
+        var publishing = false
         do {
+            for (index, photo) in draft.photos.enumerated().dropFirst(sent.lines.count) {
+                let number = index + 1, total = draft.photos.count
+                await step(photo.isClip ? .uploadingVideo(number: number, total: total) : .uploadingPhoto(number: number, total: total))
+                let media: StudioMedia
+                do {
+                    media = try await client.uploadMedia(photo, itemId: sent.id, expectedRevision: sent.revision)
+                } catch let error as StudioError where photo.isClip && [413, 415].contains(error.status) {
+                    throw Self.clipRefusal(error)
+                }
+                sent.revision = media.revision ?? sent.revision
+                sent.lines.append(photo.isClip ? PostMarkdown.clip(alt: photo.alt, mediaURL: media.url) : PostMarkdown.image(alt: photo.alt, mediaURL: media.url, origin: origin, size: photo.size))
+                await unfinished?.keep(sent, for: post)
+            }
+            if !sent.isWhole {
+                if let quote {
+                    // The photos stay with the author's words, on their side of the quote.
+                    let own = ([PostMarkdown.compose(draft)] + sent.lines).filter { !$0.isEmpty }.joined(separator: "\n\n")
+                    let markdown = QuoteBody.join(own: own, quoteBlock: sent.contentMd, wordsAbove: quote.wordsAbove)
+                    sent.revision = try await client.updateItem(id: sent.id, contentMd: markdown, expectedRevision: sent.revision).revision
+                } else if !sent.lines.isEmpty {
+                    var markdown = sent.contentMd
+                    if !markdown.isEmpty { markdown += "\n\n" }
+                    markdown += sent.lines.joined(separator: "\n\n")
+                    sent.revision = try await client.updateItem(id: sent.id, contentMd: markdown, expectedRevision: sent.revision).revision
+                }
+                sent.isWhole = true
+                await unfinished?.keep(sent, for: post)
+            }
+            await step(.publishing)
+            publishing = true
+            let published = try await client.publishItem(id: sent.id, expectedRevision: sent.revision)
+            return Result(id: sent.id, version: Int(published.version))
+        } catch {
+            let failure = Self.failure(error, sent: sent, publishing: publishing)
+            if case .transport = failure { // only a publish without an answer
+                sent.mayBePublic = true
+                await unfinished?.keep(sent, for: post)
+            }
+            throw failure
+        }
+    }
+
+    private func create(_ draft: PostDraft, replyTo: ReplyTarget?, quote: ReplyQuote?) async throws(PostFailure) -> UnfinishedPost.Sent {
+        do {
+            let created: StudioItem
             if let replyTo, let quote {
                 // Studio checks the passage against the copy it holds now, so a passage it can't find posts nothing.
                 created = try await client.createResponse(subscriptionId: quote.subscriptionId, remoteId: replyTo.id,
@@ -172,44 +235,47 @@ nonisolated struct Poster: Sendable {
                 created = try await client.createItem(contentMd: PostMarkdown.compose(draft),
                                                       kind: replyTo == nil ? "fragment" : "thread", replyTo: replyTo)
             }
+            return UnfinishedPost.Sent(id: created.id, contentMd: created.contentMd, revision: created.revision)
         } catch {
             throw Self.failure(error, draftId: nil)
         }
+    }
 
-        var revision = created.revision
-        var publishing = false
+    private enum Standing {
+        /// As the app left it, or no way to tell and Studio's own check of the revision decides.
+        case unchanged
+        /// The lost answer to publishing was a yes.
+        case published(Result)
+        /// Changed or deleted in Studio: it's left alone, and the post gets a new draft.
+        case startAgain
+    }
+
+    /// Asks Studio about an earlier try's draft before anything more is sent.
+    private func standing(of sent: UnfinishedPost.Sent) async throws(PostFailure) -> Standing {
+        let item: StudioItem
         do {
-            var images: [String] = []
-            for (index, photo) in draft.photos.enumerated() {
-                let number = index + 1, total = draft.photos.count
-                await step(photo.isClip ? .uploadingVideo(number: number, total: total) : .uploadingPhoto(number: number, total: total))
-                let media: StudioMedia
-                do {
-                    media = try await client.uploadMedia(photo, itemId: created.id, expectedRevision: revision)
-                } catch let error as StudioError where photo.isClip && [413, 415].contains(error.status) {
-                    throw Self.clipRefusal(error)
-                }
-                revision = media.revision ?? revision
-                images.append(photo.isClip ? PostMarkdown.clip(alt: photo.alt, mediaURL: media.url) : PostMarkdown.image(alt: photo.alt, mediaURL: media.url, origin: origin, size: photo.size))
-            }
-            if let quote {
-                // The photos stay with the author's words, on their side of the quote.
-                let own = ([PostMarkdown.compose(draft)] + images).filter { !$0.isEmpty }.joined(separator: "\n\n")
-                let markdown = QuoteBody.join(own: own, quoteBlock: created.contentMd, wordsAbove: quote.wordsAbove)
-                revision = try await client.updateItem(id: created.id, contentMd: markdown, expectedRevision: revision).revision
-            } else if !images.isEmpty {
-                var markdown = created.contentMd
-                if !markdown.isEmpty { markdown += "\n\n" }
-                markdown += images.joined(separator: "\n\n")
-                revision = try await client.updateItem(id: created.id, contentMd: markdown, expectedRevision: revision).revision
-            }
-            await step(.publishing)
-            publishing = true
-            let published = try await client.publishItem(id: created.id, expectedRevision: revision)
-            return Result(id: created.id, version: Int(published.version))
+            item = try await client.getItem(id: sent.id)
         } catch {
-            throw Self.failure(error, draftId: created.id, publishing: publishing)
+            let studio = error as? StudioError
+            switch studio?.status {
+            case 404 where studio?.code == "not-found": return .startAgain // Studio's own words, not a page from something in between
+            // A token without the read permission can still post. A draft that may be out is never sent twice, though:
+            // publishing it again at the same revision does nothing if it went through.
+            case 403: return sent.isWhole ? .unchanged : .startAgain
+            default: throw Self.failure(error, sent: sent, publishing: false)
+            }
         }
+        if item.status == "draft" { return item.revision == sent.revision ? .unchanged : .startAgain }
+        // Public by one change since the whole post was there: that change was publishing it, as written.
+        guard item.status == "public", sent.isWhole, item.revision == sent.revision + 1 else { throw .alreadyPublished }
+        return .published(Result(id: item.id, version: Int(item.version)))
+    }
+
+    /// Once a publish has gone unanswered, no later failure can say that only a draft was saved.
+    private static func failure(_ error: Error, sent: UnfinishedPost.Sent, publishing: Bool) -> PostFailure {
+        let failure = failure(error, draftId: sent.id, publishing: publishing)
+        guard sent.mayBePublic, case .draftSaved(_, let studio) = failure else { return failure }
+        return .mayBePublic(studio)
     }
 
     /// A draft exists. Before publishing, any failure leaves it unpublished, so the recovery hint holds for a
@@ -257,6 +323,8 @@ nonisolated struct Poster: Sendable {
         switch failure {
         case .notPosted(let error): return reason(error)
         case .draftSaved(_, let error): return reason(error) + " A draft was saved in Studio; you can finish it there."
+        case .mayBePublic(let error): return reason(error) + " An earlier try may have gone through, so the post may already be public. Check before posting again."
+        case .alreadyPublished: return "This post has already been published on \(blygTitle), so it wasn't posted again. You can see it in Studio."
         case .transport(let message): return "Couldn't reach \(blygTitle): \(message)"
         }
     }
