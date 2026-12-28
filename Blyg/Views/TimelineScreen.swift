@@ -378,16 +378,7 @@ struct TimelineRow: View {
                     .foregroundStyle(theme.pencil)
             }
             if let image = entry.imageURL {
-                AsyncImage(url: image) { phase in
-                    if let picture = phase.image {
-                        picture.resizable().scaledToFill()
-                    } else {
-                        // The room most pictures take, so the row doesn't jump when this one loads.
-                        theme.sunk.frame(height: 180)
-                    }
-                }
-                // Crop from the top: a tall screenshot cropped from its middle starts mid-sentence.
-                .frame(maxWidth: .infinity, maxHeight: 180, alignment: .top)
+                RowPicture(url: image)
                 .clipShape(.rect(cornerRadius: 2))
                 .padding(.top, 2)
                 .accessibilityHidden(true)
