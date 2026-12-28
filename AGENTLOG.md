@@ -1,6 +1,9 @@
 # AGENTLOG
 
 - 2026-12-27 · claude-code (in T3 Code) · anthropic/claude-opus-5-6
+  Looked at where past sessions waited on the Mac's processor, memory and simulators. Two pull requests here: which tests to run when (`CLAUDE.md`, with a Decision in `BUILD.md`), and UI-test waits that look straight away (`appears(within:)`).
+
+- 2026-12-27 · claude-code (in T3 Code) · anthropic/claude-opus-5-6
   Build 19 started: the date stamp on videos, in the composer and the share sheet, and the description hint that was cut off on the iPhone Duo's outer screen (details in `BUILD.md`, Unreleased, Decisions and Lessons; privacy page updated). Stamped clips are tested upright and sideways, with sound, with it removed and without any, all with a camera's tracks of notes, against where the photo stamp puts its words. All 457 unit tests pass, three times in a row on the final code. Before that, with the Mac very busy, two tests that wait on a clip timed out in one run (one of them older); the conversion tests now run one at a time. The UI tests ran in three parts on three simulators, before the last small changes to the hint's color and one test's wait. Two failed there: the no-date clip test, on a busy Mac, and `testTheWashIsStrongerInDark`, on a newly made simulator. The first then passed twice; the second failed again and passed after another restart of the simulator (known, in Lessons). `ClipUITests` passed again on the final code. The 5 opt-in tests were skipped. The share sheet was driven from the simulator's Photos with a throwaway UI test, not kept. Not done: a phone, posting a stamped clip to the sandbox, a build number bump, and an upload.
 
 - 2026-12-27 · claude-code (in T3 Code) · anthropic/claude-opus-5-6
