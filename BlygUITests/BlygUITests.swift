@@ -92,6 +92,9 @@ final class BlygUITests: XCTestCase {
         let posts = app.buttons.matching(identifier: "blygPostRow")
         XCTAssertTrue(posts.firstMatch.waitForExistence(timeout: 5), "the blyg's own page lists its posts")
         XCTAssertEqual(posts.count, 3)
+        let count = app.descendants(matching: .any)["blygPostsEnd"]
+        XCTAssertTrue(count.scrollIntoView(in: app), "and ends with how many there are")
+        XCTAssertEqual(count.label, "That's all 3 posts saved from this blyg.")
     }
 
     /// A blyg that publishes a blogroll (§11) offers to follow it, with no token. The fixture blogroll lists the second

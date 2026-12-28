@@ -185,14 +185,21 @@ nonisolated extension SavedBlyg {
     /// How many posts of this blyg are saved: all of them, not only those recent enough for the main feed.
     var postCount: Int { items.values.count(where: \.isShowable) }
 
-    /// Every saved post of this blyg, newest first, for its own page. Unlike the main feed this has no window,
-    /// so it builds a row for every post: call it off the main actor.
-    func posts() -> [TimelineEntry] {
-        items.values.compactMap { item -> TimelineEntry? in
+    /// Every saved post of this blyg, newest first, for its own page, or only the newest `limit` of them. Unlike the
+    /// main feed this has no window, so it builds a row for every post: call it off the main actor. The posts are
+    /// sorted before any row is made, so the first screenful costs little however many there are.
+    /// `row`: as in `Library.timeline`, tests pass their own to count the rows built.
+    func posts(first limit: Int = .max,
+               row: (SavedBlyg, ItemDocument, Date) -> TimelineEntry = { TimelineEntry(blyg: $0, document: $1, sortDate: $2) }) -> [TimelineEntry] {
+        // The same order as the rows' own ids give; the strings are only made for a tie.
+        func id(_ document: ItemDocument) -> String { origin.absoluteString + "#" + document.id }
+        return items.values.compactMap { item -> (document: ItemDocument, sortDate: Date)? in
             guard item.isShowable, let document = item.document else { return nil }
-            return TimelineEntry(blyg: self, document: document, sortDate: item.sortDate(of: document))
+            return (document, item.sortDate(of: document))
         }
-        .sorted { $0.sortDate != $1.sortDate ? $0.sortDate > $1.sortDate : $0.id < $1.id }
+        .sorted { $0.sortDate != $1.sortDate ? $0.sortDate > $1.sortDate : id($0.document) < id($1.document) }
+        .prefix(limit)
+        .map { row(self, $0.document, $0.sortDate) }
     }
 }
 

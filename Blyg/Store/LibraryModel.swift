@@ -63,6 +63,8 @@ final class LibraryModel {
     /// While several blygs are being refreshed at once, the least time between one timeline rebuild finishing
     /// and the next starting: posts appear as blygs arrive, without a rebuild for every blyg.
     private let timelinePace: Duration
+    /// Makes the rows of a blyg's own page (`posts(of:first:)`). Tests set their own, to hold a build.
+    @ObservationIgnored var buildPosts: @Sendable (SavedBlyg, _ limit: Int) -> [TimelineEntry] = { $0.posts(first: $1) }
     /// The blygs with a token in the Keychain. Remembered here because asking the Keychain is a blocking call
     /// to another process, and views ask on every redraw: once per blyg during a refresh. Only this model
     /// saves or removes tokens (the Share extension just reads them), so it can't go stale while the app runs.
@@ -890,9 +892,11 @@ final class LibraryModel {
 
     /// Every saved post of one blyg, newest first, for that blyg's own page: the main feed shows only a recent
     /// window (`FeedWindow`), and this is where the rest can be read. Built off the main actor, when asked for.
-    func posts(of origin: URL) async -> [TimelineEntry] {
+    /// `limit`: only the newest so many, which take a moment however many are saved.
+    func posts(of origin: URL, first limit: Int = .max) async -> [TimelineEntry] {
         guard let blyg = blyg(origin) else { return [] }
-        return await Self.offMain { blyg.posts() }
+        let build = buildPosts
+        return await Self.offMain { build(blyg, limit) }
     }
 
     // MARK: Posting
