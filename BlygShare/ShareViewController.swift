@@ -402,7 +402,7 @@ struct ShareView: View {
         photo.wrappedValue.preview.resizable().scaledToFit()
             .photoPreviewSize(model.canSizePhotos ? photo.wrappedValue.size : .full, maxHeight: 200)
             .accessibilityHidden(true)
-        TextField("Describe the photo for people who can't see it", text: photo.alt, axis: .vertical)
+        DescriptionField(subject: "photo", text: photo.alt)
         stampSentence(photo.wrappedValue.stamp)
         if model.canSizePhotos { PhotoSizePicker(size: photo.size) }
         StampControls(attachment: .photo(photo.wrappedValue), editor: model.stampEditor)
@@ -418,7 +418,7 @@ struct ShareView: View {
         @Bindable var clip = clip
         ClipPicture(clip: clip, maxHeight: 200)
         ClipStatus(clip: clip)
-        TextField("Describe the video for people who can't see it", text: $clip.alt, axis: .vertical)
+        DescriptionField(subject: "video", text: $clip.alt)
         stampSentence(clip.stamp)
         RemoveSoundToggle(clip: clip)
         StampControls(attachment: .clip(clip), editor: model.stampEditor)

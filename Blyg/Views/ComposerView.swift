@@ -610,7 +610,7 @@ struct ComposerView: View {
     #if DEBUG
     /// A generated video, for the UI tests and screenshots. With `-holdClip` its conversion never ends.
     private static func seededClip(_ seconds: Double) -> PickedClip {
-        let load = { (_: @escaping @Sendable (Progress) -> Void) async throws in 
+        let load = { (_: @escaping @Sendable (Progress) -> Void) async throws in
             try await SeededClip.make(seconds: seconds, width: 1280, height: 720, dated: !LaunchFlags.has(LaunchFlags.undatedClip))
         }
         guard LaunchFlags.has(LaunchFlags.holdClip) else { return PickedClip(load: load, stamp: .remembered) }
@@ -648,7 +648,7 @@ struct ComposerView: View {
                     .font(theme.apparatus).foregroundStyle(theme.soft)
                     .accessibilityIdentifier(note.id)
             }
-            TextField("Describe the photo for people who can't see it", text: photo.alt, axis: .vertical)
+            DescriptionField(subject: "photo", text: photo.alt)
                 .font(theme.prose().italic())
                 .frame(minHeight: 44)
             stampSentence(photo.wrappedValue.stamp)
@@ -681,7 +681,7 @@ struct ComposerView: View {
             ClipPicture(clip: clip, maxHeight: 220)
                 .clipShape(.rect(cornerRadius: 2))
             ClipStatus(clip: clip, soft: theme.soft)
-            TextField("Describe the video for people who can't see it", text: $clip.alt, axis: .vertical)
+            DescriptionField(subject: "video", text: $clip.alt)
                 .font(theme.prose().italic())
                 .frame(minHeight: 44)
             stampSentence(clip.stamp)

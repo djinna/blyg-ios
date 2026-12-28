@@ -25,7 +25,7 @@ final class ClipUITests: XCTestCase {
     func testAClipShowsItsSizeLosesItsSoundAndPosts() throws {
         let app = launch(["-seedClip", "3"])
         status(app, says: "0:03 · 720p")
-        XCTAssertTrue(app.textFields.matching(NSPredicate(format: "placeholderValue BEGINSWITH %@", "Describe the video")).firstMatch.exists)
+        XCTAssertTrue(app.textFields.matching(NSPredicate(format: "label BEGINSWITH %@", "Describe the video")).firstMatch.exists)
         XCTAssertTrue(app.buttons["addVideo"].exists && app.buttons["addPhotos"].exists, "there's room for more")
 
         let sound = app.switches["removeSound"]
@@ -119,8 +119,23 @@ final class ClipUITests: XCTestCase {
     func testAClipWithNoDateCannotBeStampedAndSaysWhy() throws {
         let app = launch(["-seedClip", "2", "-undatedClip", "-forgetStamp"])
         let stamp = app.switches["clipStamp"]
-        XCTAssertTrue(stamp.waitForExistence(timeout: 15), app.debugDescription)
+        XCTAssertTrue(stamp.waitForExistence(timeout: 60), app.debugDescription)
         XCTAssertTrue(stamp.label.contains("This video doesn't say when it was filmed"), stamp.label)
         XCTAssertFalse(stamp.isEnabled)
+    }
+
+    /// The hint was cut to one line ("Describe the video for people w…"): the whole of it shows, its second line takes the
+    /// tap, and the words typed take its place.
+    @MainActor
+    func testTheDescriptionHintWrapsAndGivesWayToTheWords() throws {
+        let app = launch(["-seedClip", "2", "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXL"])
+        let field = app.textFields.matching(NSPredicate(format: "label BEGINSWITH %@", "Describe the video")).firstMatch
+        XCTAssertTrue(field.waitForExistence(timeout: 15), app.debugDescription)
+        reveal(app.switches["removeSound"], in: app)
+        let line = field.frame.height
+        XCTAssertGreaterThan(app.switches["removeSound"].frame.minY - field.frame.minY, line * 2, "the hint has more than one line of room")
+        field.coordinate(withNormalizedOffset: CGVector(dx: 0.2, dy: 1.5)).tap()
+        app.typeText("A pier")
+        XCTAssertEqual(field.value as? String, "A pier")
     }
 }

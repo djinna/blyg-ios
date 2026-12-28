@@ -75,7 +75,7 @@ final class PhotoUITests: XCTestCase {
         XCTAssertEqual(remove.count, 4)
         XCTAssertFalse(take.exists, "no more photos can be taken at the cap")
         XCTAssertFalse(app.buttons["addPhotos"].exists)
-        XCTAssertEqual(app.textFields.matching(NSPredicate(format: "placeholderValue BEGINSWITH %@", "Describe the photo")).count, 4)
+        XCTAssertEqual(app.textFields.matching(NSPredicate(format: "label BEGINSWITH %@", "Describe the photo")).count, 4)
         let sizes = app.segmentedControls.matching(identifier: "photoSize")
         XCTAssertTrue(sizes.firstMatch.waitForExistence(timeout: 15))
         XCTAssertEqual(sizes.count, 4, "one Size control per taken photo")
