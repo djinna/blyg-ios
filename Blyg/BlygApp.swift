@@ -9,7 +9,11 @@ struct BlygApp: App {
         BundledFonts.register()
         // The model and the bridge share one Keychain: the watch posts with the token this phone already holds.
         let model = BlygApp.makeModel()
-        let bridge = WatchBridge(handler: WatchPostHandler(tokens: model.tokenStore, transport: BlygApp.apiTransport()))
+        var directory: URL? = LibraryStore.appSupport().directory
+        #if DEBUG
+        if LaunchFlags.has(LaunchFlags.inMemory) { directory = nil }
+        #endif
+        let bridge = WatchBridge(handler: WatchPostHandler(tokens: model.tokenStore, transport: BlygApp.apiTransport(), directory: directory))
         model.onConnectionsChanged = { bridge.publish() }
         bridge.start()
         _model = State(initialValue: model)

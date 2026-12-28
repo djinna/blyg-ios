@@ -1,6 +1,9 @@
 # AGENTLOG
 
 - 2026-12-28 · claude-code (in T3 Code) · anthropic/claude-opus-5-6
+  Fixed the Apple Watch double post, found by the audit of 2026-12-27 and approved by Jenna: Try again could publish a second copy when the first answer was lost (details in `BUILD.md`, Unreleased and Decisions). It reuses #43's `UnfinishedPost`, one per watch draft, and saves its progress so it survives the app closing. The tests were written first and published twice without the fix. Checked with a pretend Studio only: not on a watch, an iPhone or the sandbox. Nothing uploaded, the live blyg not touched.
+
+- 2026-12-28 · claude-code (in T3 Code) · anthropic/claude-opus-5-6
   `main` at `c44a5ae` (the clip size fix and the speed round) was installed on the Duo with Jenna's OK; Jenna tried it and said it looks good, without saying which parts. Then two small changes for slow-motion and iCloud-only videos: no more than 60 frames a second, and a message of its own for a video that never arrives (`BUILD.md`, Unreleased). Jenna chose to stop there, and to keep build 19 for the weekly slot. All 617 unit tests and 72 UI tests pass, with the 5 opt-in ones skipped. `backup.sh` had failed since a worktree of mine was put in `workdocs/`, which it copies; the worktree was moved out and its copies removed from the private repo's folder. Not done: either kind of video on a phone, and an upload.
 
 - 2026-12-28 · claude-code (in T3 Code) · anthropic/claude-opus-5-6
