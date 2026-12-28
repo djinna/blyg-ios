@@ -27,10 +27,10 @@ final class FeedLinkUITests: XCTestCase {
     func testTappingALinkInAFeedRowOpensThatPost() throws {
         let app = launch()
         let row = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Reading about print on demand")).firstMatch
-        XCTAssertTrue(row.waitForExistence(timeout: 30), "the row is in the feed:\n\(app.debugDescription)")
+        XCTAssertTrue(row.appears(within: 30), "the row is in the feed:\n\(app.debugDescription)")
         row.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.3)).tap()
         let words = app.webViews.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "Margins matter more than fonts")).firstMatch
-        XCTAssertTrue(words.waitForExistence(timeout: 20), "that post's page should open:\n\(app.debugDescription)")
+        XCTAssertTrue(words.appears(within: 20), "that post's page should open:\n\(app.debugDescription)")
         XCTAssertNotEqual(XCUIApplication(bundleIdentifier: "com.apple.mobilesafari").state, .runningForeground,
                           "a link in a row should not leave the app")
     }
@@ -40,7 +40,7 @@ final class FeedLinkUITests: XCTestCase {
     func testLinksAtTheLargestTextSize() throws {
         let app = launch(["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"])
         let thread = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Elsewhere someone")).firstMatch
-        XCTAssertTrue(thread.waitForExistence(timeout: 30), "the thread row is in the feed:\n\(app.debugDescription)")
+        XCTAssertTrue(thread.appears(within: 30), "the thread row is in the feed:\n\(app.debugDescription)")
         app.swipeUp()
         sleep(1)
         keep(app, as: "largest-text-thread-links")
@@ -57,7 +57,7 @@ final class FeedLinkUITests: XCTestCase {
         for (look, palette) in [("system", "pencilBlue"), ("studio", "moss"), ("plexSans", "pigletPink"), ("geist", "ink")] {
             let app = launch(["-appearance", look, "-colorTheme", palette])
             XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Elsewhere someone")).firstMatch
-                .waitForExistence(timeout: 30), "the thread row is in the feed:\n\(app.debugDescription)")
+                .appears(within: 30), "the thread row is in the feed:\n\(app.debugDescription)")
             keep(app, as: "links-\(look)-\(palette)")
             app.terminate()
         }
@@ -68,9 +68,9 @@ final class FeedLinkUITests: XCTestCase {
     func testAPlainFeedRowIsUnchanged() throws {
         let app = launch(seed: "https://feeds.example/feed.xml")
         let row = app.buttons.matching(identifier: "timelineRow").firstMatch
-        XCTAssertTrue(row.waitForExistence(timeout: 30), "newest first")
+        XCTAssertTrue(row.appears(within: 30), "newest first")
         XCTAssertTrue(row.label.contains("Notes on pressing flowers"), row.label)
-        XCTAssertTrue(row.waitForExistence(timeout: 30), "the feed entry is in the feed:\n\(app.debugDescription)")
+        XCTAssertTrue(row.appears(within: 30), "the feed entry is in the feed:\n\(app.debugDescription)")
         keep(app, as: "plain-feed-row")
         row.tap()
         XCTAssertTrue(app.wait(for: .runningBackground, timeout: 10), "a plain feed's entry opens outside the app")

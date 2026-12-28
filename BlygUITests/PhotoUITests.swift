@@ -15,7 +15,7 @@ final class PhotoUITests: XCTestCase {
         app.launch()
 
         let remove = app.buttons.matching(identifier: "Remove photo")
-        XCTAssertTrue(remove.firstMatch.waitForExistence(timeout: 15), "the photos show:\n\(app.debugDescription)")
+        XCTAssertTrue(remove.firstMatch.appears(within: 15), "the photos show:\n\(app.debugDescription)")
         XCTAssertEqual(remove.count, 4)
         XCTAssertFalse(app.buttons["addPhotos"].exists, "no more photos can be added at the cap")
         XCTAssertTrue(app.staticTexts["Up to 4 photos and videos in a post."].exists)
@@ -31,12 +31,12 @@ final class PhotoUITests: XCTestCase {
         XCTAssertEqual(remove.count, 3)
         XCTAssertEqual(descriptions.allElementsBoundByIndex.map { $0.value as? String }, ["Sample photo 1", "Sample photo 3", "Sample photo 4"],
                        "Remove drops only the second photo; the others keep their order and descriptions")
-        XCTAssertTrue(app.buttons["addPhotos"].waitForExistence(timeout: 5), "below the cap, more can be added")
+        XCTAssertTrue(app.buttons["addPhotos"].appears(within: 5), "below the cap, more can be added")
 
         let post = app.buttons["postButton"]
         XCTAssertTrue(post.isEnabled, "photos alone are enough to post")
         post.tap()
-        XCTAssertTrue(app.buttons["composeButton"].waitForExistence(timeout: 15), "the composer closes after posting")
+        XCTAssertTrue(app.buttons["composeButton"].appears(within: 15), "the composer closes after posting")
     }
 
     @MainActor
@@ -45,7 +45,7 @@ final class PhotoUITests: XCTestCase {
         app.launchArguments = ["-useFixtures", "-inMemoryLibrary", "-seedBlyg", "sample.example", "-connectToken", "fixture-token",
                                "-openComposer", "-noCamera"]
         app.launch()
-        XCTAssertTrue(app.buttons["addPhotos"].waitForExistence(timeout: 15), app.debugDescription)
+        XCTAssertTrue(app.buttons["addPhotos"].appears(within: 15), app.debugDescription)
         XCTAssertFalse(app.buttons["takePhoto"].exists, "with no camera, only Add photos shows")
     }
 
@@ -65,25 +65,25 @@ final class PhotoUITests: XCTestCase {
     func testTakenPhotosFillTheSameFourPlacesAsPickedOnesAndPost() throws {
         let app = launchWithStubCamera(copy: "saved")
         let take = app.buttons["takePhoto"]
-        XCTAssertTrue(take.waitForExistence(timeout: 15), app.debugDescription)
+        XCTAssertTrue(take.appears(within: 15), app.debugDescription)
 
         let remove = app.buttons.matching(identifier: "Remove photo")
         for count in 1...4 {
             take.tap()
-            XCTAssertTrue(remove.element(boundBy: count - 1).waitForExistence(timeout: 10))
+            XCTAssertTrue(remove.element(boundBy: count - 1).appears(within: 10))
         }
         XCTAssertEqual(remove.count, 4)
         XCTAssertFalse(take.exists, "no more photos can be taken at the cap")
         XCTAssertFalse(app.buttons["addPhotos"].exists)
         XCTAssertEqual(app.textFields.matching(NSPredicate(format: "label BEGINSWITH %@", "Describe the photo")).count, 4)
         let sizes = app.segmentedControls.matching(identifier: "photoSize")
-        XCTAssertTrue(sizes.firstMatch.waitForExistence(timeout: 15))
+        XCTAssertTrue(sizes.firstMatch.appears(within: 15))
         XCTAssertEqual(sizes.count, 4, "one Size control per taken photo")
 
         remove.element(boundBy: 0).tap()
-        XCTAssertTrue(take.waitForExistence(timeout: 5), "below the cap, more can be taken")
+        XCTAssertTrue(take.appears(within: 5), "below the cap, more can be taken")
         app.buttons["postButton"].tap()
-        XCTAssertTrue(app.buttons["composeButton"].waitForExistence(timeout: 15), "the composer closes after posting")
+        XCTAssertTrue(app.buttons["composeButton"].appears(within: 15), "the composer closes after posting")
     }
 
     @MainActor
@@ -101,13 +101,13 @@ final class PhotoUITests: XCTestCase {
     private func checkUnsavedCopy(_ outcome: String, says: String) throws {
         let app = launchWithStubCamera(copy: outcome)
         let take = app.buttons["takePhoto"]
-        XCTAssertTrue(take.waitForExistence(timeout: 15), app.debugDescription)
+        XCTAssertTrue(take.appears(within: 15), app.debugDescription)
         let remove = app.buttons.matching(identifier: "Remove photo")
         let notes = app.staticTexts.matching(identifier: "photoCopyNote")
         for count in 1...2 {
             take.tap()
-            XCTAssertTrue(remove.element(boundBy: count - 1).waitForExistence(timeout: 10))
-            XCTAssertTrue(notes.element(boundBy: count - 1).waitForExistence(timeout: 10), app.debugDescription)
+            XCTAssertTrue(remove.element(boundBy: count - 1).appears(within: 10))
+            XCTAssertTrue(notes.element(boundBy: count - 1).appears(within: 10), app.debugDescription)
         }
         XCTAssertTrue(notes.firstMatch.label.hasPrefix(says), notes.firstMatch.label)
 
@@ -117,7 +117,7 @@ final class PhotoUITests: XCTestCase {
         let post = app.buttons["postButton"]
         XCTAssertTrue(post.isEnabled)
         post.tap()
-        XCTAssertTrue(app.buttons["composeButton"].waitForExistence(timeout: 15), "the composer closes after posting")
+        XCTAssertTrue(app.buttons["composeButton"].appears(within: 15), "the composer closes after posting")
     }
 
     @MainActor
@@ -125,7 +125,7 @@ final class PhotoUITests: XCTestCase {
         for largestText in [false, true] {
             let app = launchWithStubCamera(copy: "saved", largestText: largestText)
             let take = app.buttons["takePhoto"], add = app.buttons["addPhotos"]
-            XCTAssertTrue(take.waitForExistence(timeout: 15), app.debugDescription)
+            XCTAssertTrue(take.appears(within: 15), app.debugDescription)
             XCTAssertTrue(add.exists)
             if largestText {
                 XCTAssertGreaterThanOrEqual(take.frame.minY, add.frame.maxY, "one under the other")
@@ -153,9 +153,9 @@ final class PhotoUITests: XCTestCase {
     func testSizeControlStartsAtFullAndResizesOnlyItsOwnPreviewFromTheSameLeftEdge() throws {
         let app = launch(bakesWidth: true)
         let previews = app.images.matching(identifier: "photoPreview")
-        XCTAssertTrue(previews.firstMatch.waitForExistence(timeout: 15), "the photos show:\n\(app.debugDescription)")
+        XCTAssertTrue(previews.firstMatch.appears(within: 15), "the photos show:\n\(app.debugDescription)")
         let sizes = app.segmentedControls.matching(identifier: "photoSize")
-        XCTAssertTrue(sizes.firstMatch.waitForExistence(timeout: 15), "the picker shows once the Studio's answer is in")
+        XCTAssertTrue(sizes.firstMatch.appears(within: 15), "the picker shows once the Studio's answer is in")
         XCTAssertEqual(sizes.count, 2, "one Size control per photo")
         XCTAssertTrue(sizes.element(boundBy: 0).buttons["Full"].isSelected, "each photo starts at Full")
         XCTAssertTrue(sizes.element(boundBy: 1).buttons["Full"].isSelected)
@@ -184,7 +184,7 @@ final class PhotoUITests: XCTestCase {
     func testLargestTextMenuMarksTheChosenSizeAndLeavesTheOtherPhotoAtFull() throws {
         let app = launch(bakesWidth: true, largestText: true)
         let menus = app.buttons.matching(identifier: "photoSize")
-        XCTAssertTrue(menus.firstMatch.waitForExistence(timeout: 15), "the menu shows once the Studio's answer is in:\n\(app.debugDescription)")
+        XCTAssertTrue(menus.firstMatch.appears(within: 15), "the menu shows once the Studio's answer is in:\n\(app.debugDescription)")
         XCTAssertEqual(menus.element(boundBy: 0).value as? String, "Full")
         menus.element(boundBy: 0).tap()
         app.buttons["Small"].tap()
@@ -198,7 +198,7 @@ final class PhotoUITests: XCTestCase {
     @MainActor
     func testSizeControlIsHiddenWhenTheStudioPrintsTheBraces() throws {
         let app = launch(bakesWidth: false)
-        XCTAssertTrue(app.images.matching(identifier: "photoPreview").firstMatch.waitForExistence(timeout: 15))
+        XCTAssertTrue(app.images.matching(identifier: "photoPreview").firstMatch.appears(within: 15))
         XCTAssertTrue(app.buttons["Remove photo"].firstMatch.exists)
         let checked = NSPredicate(format: "value == %@", "checked")
         expectation(for: checked, evaluatedWith: app.images.matching(identifier: "photoPreview").firstMatch)
