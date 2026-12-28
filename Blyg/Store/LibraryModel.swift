@@ -528,9 +528,15 @@ final class LibraryModel {
             if !refreshingFollows.contains(where: { $0.origin == origin }) { refreshing.remove(origin) }
         }
         let updated: SavedBlyg
+        // Only a blyg with nothing saved shows its posts as they come in: any other has something to read meanwhile, and
+        // rows that move under the reader once, when its refresh ends.
+        let waiting = batch ?? Batch() // what those posts wait under, for a blyg refreshed alone too
+        let arrived: (@Sendable (SavedItem) async -> Void)? = !current.items.isEmpty ? nil : { @Sendable post in
+            await self.take(post, of: follow, in: waiting)
+        }
         do {
             updated = current.isFeed ? try await FeedSyncer(fetcher: fetcher).refresh(current)
-                                     : try await Syncer(fetcher: fetcher).refresh(current)
+                                     : try await Syncer(fetcher: fetcher).refresh(current, arrived: arrived)
         } catch {
             // A failed refresh records why and changes nothing else (§13.2).
             batch?.failed = true
@@ -542,6 +548,7 @@ final class LibraryModel {
             if batch == nil { Task { await rebuildTimeline() } }
             return nil
         }
+        arrivals[follow] = nil // `updated` has them all
         // Removed meanwhile, or removed and followed again: that is another subscription, and these posts aren't its own.
         guard let index = library.blygs.firstIndex(where: { $0.origin == origin && $0.addedAt == follow.addedAt }) else { return nil }
         // The sync worked on a copy taken before the network: keep settings changed while it ran.
@@ -559,6 +566,31 @@ final class LibraryModel {
             await rebuildTimeline()
         }
         return follow
+    }
+
+    /// Posts of first refreshes still under way, until the next rebuild or save takes them into the library.
+    @ObservationIgnored private var arrivals: [Follow: [SavedItem]] = [:]
+
+    /// One post of a first refresh still under way: it shows at the next paced rebuild, so nothing that has arrived waits
+    /// for a post that is slow to come, or never does. Saved with the refresh, or sooner if the app leaves the screen.
+    private func take(_ item: SavedItem, of follow: Follow, in batch: Batch) {
+        arrivals[follow, default: []].append(item)
+        awaitingTimeline.insert(batch.id)
+        if store != nil { awaitingSave.insert(batch.id) }
+        rebuildTimelineSoon()
+    }
+
+    /// Puts the posts that have arrived in the library, together: one by one, each would have every view that reads it
+    /// draw again. Those of a blyg unfollowed meanwhile, or followed again, belong to a subscription that's gone, and go
+    /// with it.
+    private func takeArrivals() {
+        guard !arrivals.isEmpty else { return }
+        let taken = arrivals
+        arrivals = [:]
+        for index in library.blygs.indices {
+            let follow = Follow(origin: library.blygs[index].origin, addedAt: library.blygs[index].addedAt)
+            for item in taken[follow] ?? [] { library.blygs[index].items[item.id] = item }
+        }
     }
 
     /// The blyg's own color, read on a task of its own after its posts are published and their save requested: a slow `style.css` holds
@@ -615,6 +647,8 @@ final class LibraryModel {
                     timelineStale = false
                     unfollowedDuringRebuild = []
                     awaitingTimeline = [] // this copy of the library has everything they were waiting to show
+                    takeArrivals()
+                    if inBackground, !awaitingSave.isEmpty { startSaving() } // the end of their refresh may never come
                     let snapshot = library
                     let shown = rows
                     let build = buildTimeline
@@ -699,6 +733,7 @@ final class LibraryModel {
                 unsaved = false
                 let covered = awaitingSave // this copy of the library has everything they were waiting to save
                 awaitingSave = []
+                takeArrivals()
                 let snapshot = library
                 do {
                     try await Self.offMain { try store.save(snapshot) }
