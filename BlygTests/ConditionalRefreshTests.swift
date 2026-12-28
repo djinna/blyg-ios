@@ -4,29 +4,42 @@ import os
 import Testing
 @testable import Blyg
 
-/// A made-up blyg as a server with validators keeps it: every file has an ETag of its own, and a request that sends the
-/// current one back gets a bodyless 304. Records every request, and the most whole indexes on their way at once.
-private final class ValidatingServer: Fetching, @unchecked Sendable {
+/// A made-up blyg on a server that gives every file an ETag of its own, and a bodyless 304 to a request that sends back
+/// the current one. Records every request. It can also get all that wrong, in the ways servers do.
+final class ValidatingServer: Fetching, @unchecked Sendable {
     struct Post { var id: String, version = 1, kind = "fragment" }
     struct Request: Equatable { var path: String, headers: [String: String], status: Int }
 
-    fileprivate struct State {
+    enum Tags: CaseIterable {
+        case honest, none
+        /// The file changes and its ETag doesn't, so a 304 comes for a file that has changed.
+        case stuck
+        /// Every conditional request gets a 304, whatever it asks with.
+        case alwaysUnchanged
+        /// Not ETags as HTTP writes them. `*` sent back would match any file at all.
+        case star, unquoted, empty
+    }
+
+    private struct State {
         var posts: [Post] = []
         var title = "A blyg"
+        var updated = ""
         var indexPath = "items/index.json"
         var failing: [String: Int] = [:]
-        var lastModifiedOnly = false
-        var unreachableAfterIndex = false
+        var tags = Tags.honest
+        var dropped = false
         var requests: [Request] = []
-        var whole = 0, mostWhole = 0
-        var delay: Duration?
     }
-    fileprivate let state = OSAllocatedUnfairLock(initialState: State())
+    private let state = OSAllocatedUnfairLock(initialState: State())
 
-    init(posts: [Post]) { state.withLock { $0.posts = posts } }
+    init(posts: [Post], tags: Tags = .honest) { state.withLock { $0.posts = posts; $0.tags = tags } }
 
     static func posts(_ count: Int) -> [Post] { (0..<count).map { Post(id: "p\($0)") } }
 
+    var posts: [Post] {
+        get { state.withLock { $0.posts } }
+        set { state.withLock { $0.posts = newValue } }
+    }
     func add(_ id: String, kind: String = "fragment") { state.withLock { $0.posts.insert(Post(id: id, kind: kind), at: 0) } }
     func edit(_ id: String) { change(id) { $0.version += 1 } }
     func withdraw(_ id: String) { change(id) { $0.version += 1; $0.kind = "withdrawn" } }
@@ -37,53 +50,54 @@ private final class ValidatingServer: Fetching, @unchecked Sendable {
         }
     }
     func rename(_ title: String) { state.withLock { $0.title = title } }
+    /// What the manifest says it was last updated, which a publisher needn't keep right: only a test that says so does.
+    func sayUpdated(_ when: String) { state.withLock { $0.updated = when } }
     func moveIndex(to path: String) { state.withLock { $0.indexPath = path } }
     /// The file at `path` answers with this status; nil ends that.
     func fail(_ path: String, with status: Int?) { state.withLock { $0.failing[path] = status } }
     /// Item documents can't be reached, as when the connection drops once the index is in.
-    func dropAfterIndex(_ dropped: Bool) { state.withLock { $0.unreachableAfterIndex = dropped } }
-    func sendLastModifiedOnly() { state.withLock { $0.lastModifiedOnly = true } }
-    func slowDown(by delay: Duration) { state.withLock { $0.delay = delay } }
+    func dropAfterIndex(_ dropped: Bool) { state.withLock { $0.dropped = dropped } }
 
     /// The requests since this was last asked.
     func requests() -> [Request] { state.withLock { state in defer { state.requests = [] }; return state.requests } }
-    var mostWholeIndexesAtOnce: Int { state.withLock { $0.mostWhole } }
 
     func get(_ url: URL) async throws -> FetchResult { try await get(url, headers: [:]) }
 
     func get(_ url: URL, headers: [String: String]) async throws -> FetchResult {
         let path = String(url.path().dropFirst())
-        let (answer, whole, delay) = try state.withLock { state -> (FetchResult, Bool, Duration?) in
+        return try state.withLock { state in
             func result(_ status: Int, _ body: String = "", tag: String? = nil) -> FetchResult {
                 state.requests.append(Request(path: path, headers: headers, status: status))
-                return FetchResult(data: Data(body.utf8), finalURL: url, status: status, contentType: "application/json",
-                                   etag: state.lastModifiedOnly ? nil : tag, lastModified: state.lastModifiedOnly ? tag : nil)
+                return FetchResult(data: Data(body.utf8), finalURL: url, status: status, contentType: "application/json", etag: tag)
             }
-            if let status = state.failing[path] { return (result(status), false, nil) }
+            if let status = state.failing[path] { return result(status) }
             let body: String
-            let isIndex = path == state.indexPath
             if path == "blyg.json" {
-                body = #"{"blyg":"0.4","title":"\#(state.title)","items":"\#(state.indexPath)"}"#
-            } else if isIndex {
+                body = #"{"blyg":"0.4","title":"\#(state.title)","updated":"\#(state.updated)","items":"\#(state.indexPath)"}"#
+            } else if path == state.indexPath {
                 body = #"{"items":["# + state.posts.enumerated().map { n, post in
                     #"{"id":"\#(post.id)","kind":"\#(post.kind)","updated":"\#(Self.date(n))","version":\#(post.version)}"#
                 }.joined(separator: ",") + "]}"
             } else if let n = state.posts.firstIndex(where: { path == "items/\($0.id).json" }) {
-                if state.unreachableAfterIndex { throw URLError(.networkConnectionLost) }
+                if state.dropped { throw URLError(.networkConnectionLost) }
                 let post = state.posts[n]
                 body = #"{"blyg":"0.4","id":"\#(post.id)","kind":"\#(post.kind)","created":"\#(Self.date(n))","updated":"\#(Self.date(n))","#
                     + #""version":\#(post.version),"content_html":"<p>\#(post.id) v\#(post.version)</p>","media":[],"changelog":[]}"#
             } else {
-                return (result(404), false, nil)
+                return result(404)
             }
-            let tag = "W/\"\(body.hashValue)\""
-            if headers[state.lastModifiedOnly ? "If-Modified-Since" : "If-None-Match"] == tag { return (result(304), false, state.delay) }
-            if isIndex { state.whole += 1; state.mostWhole = max(state.mostWhole, state.whole) }
-            return (result(200, body, tag: tag), isIndex, state.delay)
+            let tag: String? = switch state.tags {
+            case .honest, .alwaysUnchanged: "W/\"\(body.hashValue)\""
+            case .none: nil
+            case .stuck: "\"\(path)\""
+            case .star: "*"
+            case .unquoted: "abc"
+            case .empty: ""
+            }
+            let asked = headers["If-None-Match"]
+            let isUnchanged = asked != nil && (asked == tag || asked == "*" || state.tags == .alwaysUnchanged)
+            return isUnchanged ? result(304) : result(200, body, tag: tag)
         }
-        if let delay { try? await Task.sleep(for: delay) }
-        if whole { state.withLock { $0.whole -= 1 } }
-        return answer
     }
 
     /// The `n`th newest post's date.
@@ -97,39 +111,30 @@ struct ConditionalRefreshTests {
     let now = Date(timeIntervalSince1970: 2_000_000_000)
     static let origin = URL(string: "https://asked.example/")!
     static let index = "items/index.json"
+    static let day: TimeInterval = 86_400
 
     private func followed() -> SavedBlyg { SavedBlyg(origin: Self.origin, manifest: Manifest(blyg: "0.4"), addedAt: now) }
 
-    private func refresh(_ blyg: SavedBlyg, from server: ValidatingServer, cap: Int = 50) async throws -> SavedBlyg {
+    private func refresh(_ blyg: SavedBlyg, from server: ValidatingServer, cap: Int = 50, after: TimeInterval = 0) async throws -> SavedBlyg {
         var syncer = Syncer(fetcher: server)
         syncer.maxDocumentsPerRefresh = cap
-        return try await syncer.refresh(blyg, now: now)
+        return try await syncer.refresh(blyg, now: now.addingTimeInterval(after))
     }
 
-    /// The same posts a refresh that knows nothing to ask with would leave.
-    private func expectNothingHidden(_ blyg: SavedBlyg, on server: ValidatingServer, sourceLocation: SourceLocation = #_sourceLocation) async throws {
-        var asBefore = blyg
-        asBefore.validators = nil
-        let whole = try await refresh(asBefore, from: server)
-        #expect(blyg.items == whole.items, sourceLocation: sourceLocation)
-        #expect(blyg.manifest == whole.manifest, sourceLocation: sourceLocation)
-        _ = server.requests()
-    }
+    /// How the index was answered in the requests since they were last asked for.
+    private func indexAnswers(_ server: ValidatingServer) -> [Int] { server.requests().filter { $0.path == Self.index }.map(\.status) }
 
-    @Test(arguments: [false, true]) func nothingNewIsTwoBodylessAnswers(lastModifiedOnly: Bool) async throws {
+    @Test func nothingNewIsTheManifestAndABodylessAnswer() async throws {
         let server = ValidatingServer(posts: ValidatingServer.posts(3))
-        if lastModifiedOnly { server.sendLastModifiedOnly() }
-        let first = try await refresh(followed(), from: server)
+        var blyg = try await refresh(followed(), from: server)
         #expect(server.requests().map(\.status) == [200, 200, 200, 200, 200])
-        let later = now.addingTimeInterval(60)
-        let second = try await Syncer(fetcher: server).refresh(first, now: later)
-        #expect(server.requests().map { "\($0.path) \($0.status)" } == ["blyg.json 304", "items/index.json 304"])
-        var expected = first
-        expected.lastRefresh = later
-        #expect(second == expected)
-        // And a third time: a 304 brings no validators, so the ones it was asked with are kept.
-        _ = try await refresh(second, from: server)
-        #expect(server.requests().map(\.status) == [304, 304])
+        for minutes in [1.0, 2, 3] {
+            var expected = blyg
+            blyg = try await refresh(blyg, from: server, after: minutes * 60)
+            #expect(server.requests().map { "\($0.path) \($0.status)" } == ["blyg.json 200", "items/index.json 304"])
+            expected.lastRefresh = now.addingTimeInterval(minutes * 60)
+            #expect(blyg == expected)
+        }
     }
 
     @Test func newEditedAndWithdrawnPostsArrive() async throws {
@@ -138,17 +143,14 @@ struct ConditionalRefreshTests {
         _ = server.requests()
         server.add("new"); server.edit("p1"); server.withdraw("p2")
         blyg = try await refresh(blyg, from: server)
-        // The manifest hasn't changed; the index has, and only the three posts are fetched.
-        let asked = server.requests()
-        #expect(asked.prefix(2).map(\.status) == [304, 200])
-        #expect(Set(asked.dropFirst(2).map(\.path)) == ["items/new.json", "items/p1.json", "items/p2.json"])
+        // The index has changed, and only the three posts are fetched.
+        #expect(Set(server.requests().dropFirst(2).map(\.path)) == ["items/new.json", "items/p1.json", "items/p2.json"])
         #expect(blyg.items["new"]?.isShowable == true)
         #expect(blyg.items["p1"]?.document?.contentHTML == "<p>p1 v2</p>")
         #expect(blyg.items["p2"]?.document == nil)
         #expect(blyg.items["p2"]?.version == 2)
         _ = try await refresh(blyg, from: server)
-        #expect(server.requests().map(\.status) == [304, 304]) // a withdrawn post is held too
-        try await expectNothingHidden(blyg, on: server)
+        #expect(indexAnswers(server) == [304]) // a withdrawn post is held too
     }
 
     @Test func postsPastTheCapStillArrive() async throws {
@@ -157,11 +159,11 @@ struct ConditionalRefreshTests {
         for held in [2, 4, 5] {
             blyg = try await refresh(blyg, from: server, cap: 2)
             #expect(blyg.items.count == held)
-            #expect((blyg.validators?.index != nil) == (held == 5))
+            #expect((blyg.indexValidator != nil) == (held == 5))
         }
         _ = server.requests()
         blyg = try await refresh(blyg, from: server, cap: 2)
-        #expect(server.requests().map(\.status) == [304, 304])
+        #expect(indexAnswers(server) == [304])
         #expect(blyg.items.count == 5)
     }
 
@@ -174,13 +176,12 @@ struct ConditionalRefreshTests {
         for _ in 0..<2 {
             blyg = try await refresh(blyg, from: server)
             #expect(blyg.items["p1"]?.version == 1)
-            #expect(blyg.validators?.index == nil)
+            #expect(blyg.indexValidator == nil)
         }
         server.fail("items/p1.json", with: nil)
         blyg = try await refresh(blyg, from: server)
         #expect(blyg.items["p1"]?.version == 2)
-        #expect(blyg.validators?.index != nil)
-        try await expectNothingHidden(blyg, on: server)
+        #expect(blyg.indexValidator != nil)
     }
 
     @Test func aConnectionDroppedAfterTheIndexHidesNothing() async throws {
@@ -200,30 +201,7 @@ struct ConditionalRefreshTests {
         server.add("later", kind: "hologram")
         let blyg = try await refresh(followed(), from: server)
         #expect(blyg.items["later"] == nil)
-        #expect(blyg.validators?.index == nil) // the build that knows it must find it in the index
-    }
-
-    @Test func aManifestThatMovesTheIndexDropsWhatTheOldOneSaid() async throws {
-        let server = ValidatingServer(posts: ValidatingServer.posts(2))
-        var blyg = try await refresh(followed(), from: server)
-        server.moveIndex(to: "archive.json")
-        server.add("new")
-        _ = server.requests()
-        blyg = try await refresh(blyg, from: server)
-        let index = try #require(server.requests().first { $0.path == "archive.json" })
-        #expect(index.headers["If-None-Match"] == nil)
-        #expect(blyg.validators?.index?.url.lastPathComponent == "archive.json")
-        #expect(blyg.items["new"]?.isShowable == true)
-    }
-
-    @Test func aChangedManifestIsReadWhileTheIndexIsNot() async throws {
-        let server = ValidatingServer(posts: ValidatingServer.posts(2))
-        var blyg = try await refresh(followed(), from: server)
-        server.rename("Another name")
-        _ = server.requests()
-        blyg = try await refresh(blyg, from: server)
-        #expect(server.requests().map(\.status) == [200, 304])
-        #expect(blyg.title == "Another name")
+        #expect(blyg.indexValidator == nil) // the build that knows it must find it in the index
     }
 
     @Test(arguments: ["blyg.json", index]) func aBusyOrFailingServerIsStillReported(path: String) async throws {
@@ -248,89 +226,179 @@ struct ConditionalRefreshTests {
         }
     }
 
-    // MARK: The saved file
+    // 16733792557801344917: A wrong "unchanged" doesn't last
 
-    @Test func validatorsAreSavedAndAFileWithoutThemStillLoads() async throws {
+    /// Any change to the manifest has the index read whole: a new post, a move, a new name.
+    @Test(arguments: [ValidatingServer.Tags.stuck, .alwaysUnchanged])
+    func aNewPostTheManifestTellsOfIsFoundWhateverTheServerSaysOfTheIndex(tags: ValidatingServer.Tags) async throws {
+        let server = ValidatingServer(posts: ValidatingServer.posts(2), tags: tags)
+        var blyg = try await refresh(followed(), from: server)
+        server.add("new")
+        server.sayUpdated("2026-12-27T12:00:00Z")
+        blyg = try await refresh(blyg, from: server)
+        #expect(blyg.items["new"]?.isShowable == true)
+
+        server.add("newer")
+        server.moveIndex(to: "archive.json")
+        blyg = try await refresh(blyg, from: server)
+        #expect(blyg.items["newer"]?.isShowable == true)
+    }
+
+    /// The worst case: a server wrong about the index, whose manifest doesn't tell of the post either.
+    @Test(arguments: [ValidatingServer.Tags.stuck, .alwaysUnchanged])
+    func aPostHiddenByAWrongAnswerIsFoundWithinAWeek(tags: ValidatingServer.Tags) async throws {
+        let server = ValidatingServer(posts: ValidatingServer.posts(2), tags: tags)
+        var blyg = try await refresh(followed(), from: server)
+        server.add("new")
+        blyg = try await refresh(blyg, from: server, after: Self.day)
+        #expect(blyg.items["new"] == nil) // this is what a wrong answer does
+        blyg = try await refresh(blyg, from: server, after: 7 * Self.day + 1)
+        #expect(blyg.items["new"]?.isShowable == true)
+        // And from then, the next week begins.
+        #expect((10 * Self.day...14 * Self.day + 1).contains(try #require(blyg.indexValidator).readAgain.timeIntervalSince(now)))
+    }
+
+    @Test func aBlygReadWhileTheClockWasWrongIsStillReadAgain() async throws {
+        let server = ValidatingServer(posts: ValidatingServer.posts(2), tags: .stuck)
+        var blyg = try await refresh(followed(), from: server, after: 3650 * Self.day)
+        server.add("new")
+        blyg = try await refresh(blyg, from: server) // the clock is right again, ten years earlier
+        #expect(blyg.items["new"]?.isShowable == true)
+    }
+
+    /// Sent back, these would mean nothing, or anything: such a blyg is refreshed as if it had sent none.
+    @Test(arguments: [ValidatingServer.Tags.none, .star, .unquoted, .empty])
+    func anETagThatIsntOneIsNotSentBack(tags: ValidatingServer.Tags) async throws {
+        let server = ValidatingServer(posts: ValidatingServer.posts(2), tags: tags)
+        var blyg = try await refresh(followed(), from: server)
+        #expect(blyg.indexValidator == nil)
+        server.add("new")
+        blyg = try await refresh(blyg, from: server)
+        #expect(blyg.items["new"]?.isShowable == true)
+        #expect(server.requests().allSatisfy { $0.headers["If-None-Match"] == nil })
+    }
+
+    @Test func aServerPutBackToAnOldCopyIsFollowedOnFromThere() async throws {
+        let server = ValidatingServer(posts: ValidatingServer.posts(2))
+        let old = server.posts
+        var blyg = try await refresh(followed(), from: server)
+        server.add("lost"); server.edit("p0")
+        blyg = try await refresh(blyg, from: server)
+        server.posts = old
+        blyg = try await refresh(blyg, from: server)
+        #expect(blyg.items["p0"]?.version == 2) // a replay below the watermark (§13.3)
+        server.add("new")
+        blyg = try await refresh(blyg, from: server)
+        #expect(blyg.items["new"]?.isShowable == true)
+    }
+
+    /// Whatever code did it, and whether or not it knew of the validator.
+    @Test func aPostTakenOutOfTheSavedOnesIsFetchedAgain() async throws {
+        let server = ValidatingServer(posts: ValidatingServer.posts(3))
+        server.withdraw("p2")
+        let whole = try await refresh(followed(), from: server)
+        let losses: [(inout SavedBlyg) -> Void] = [
+            { $0.items["p1"] = nil }, { $0.items["p2"] = nil }, { $0.items = [:] },
+            { $0.items["p1"]?.document = nil }, { $0.items["p1"]?.version = 0 },
+            { $0.items["p2"]?.kind = "fragment" },
+        ]
+        for (n, lose) in losses.enumerated() {
+            var blyg = whole
+            lose(&blyg)
+            #expect(blyg != whole)
+            blyg = try await refresh(blyg, from: server)
+            #expect(blyg.items == whole.items, "loss \(n)")
+        }
+    }
+
+    /// On a slow link a whole index can be why a refresh failed: one that's due waits for a refresh that went through.
+    @Test func anIndexThatIsDueDoesntKeepABlygFromBeingRefreshed() async throws {
+        let server = ValidatingServer(posts: ValidatingServer.posts(2))
+        var blyg = try await refresh(followed(), from: server)
+        blyg.lastError = "Its archive index didn't answer."
+        _ = server.requests()
+        blyg = try await refresh(blyg, from: server, after: 8 * Self.day)
+        #expect(indexAnswers(server) == [304])
+        #expect(blyg.lastError == nil)
+        _ = try await refresh(blyg, from: server, after: 8 * Self.day + 60)
+        #expect(indexAnswers(server) == [200])
+    }
+
+    /// Two copies of one follow, the same but that one never has anything to ask with, as before this existed. Posts
+    /// come, change, go and fail at random, and the two hold the same after every refresh.
+    @Test(arguments: 0..<20) func aBlygHoldsWhatItWouldHaveWithoutAsking(seed: UInt64) async throws {
+        var random = Seeded(state: seed)
+        let server = ValidatingServer(posts: ValidatingServer.posts(6))
+        var asking = followed(), reading = followed(), unchanged = 0
+        for step in 0..<60 {
+            let ids = server.posts.filter { $0.kind != "withdrawn" }.map(\.id), id = ids.randomElement(using: &random)
+            switch Int.random(in: 0..<14, using: &random) {
+            case 0, 1: server.add("s\(step)")
+            case 2: if let id { server.edit(id) }
+            case 3: if let id { server.withdraw(id) }
+            case 4: if let id { server.fail("items/\(id).json", with: [404, 429, 500].randomElement(using: &random)) }
+            case 5: server.dropAfterIndex(true)
+            case 6: server.fail([Self.index, "blyg.json"].randomElement(using: &random)!, with: 500)
+            case 7: if let id { asking.items[id] = nil; reading.items[id] = nil }
+            case 8, 9, 10: // all is well again
+                server.dropAfterIndex(false)
+                for path in server.posts.map({ "items/\($0.id).json" }) + [Self.index, "blyg.json"] { server.fail(path, with: nil) }
+            default: break // nothing new
+            }
+            let cap = Int.random(in: 1...8, using: &random), after = Double(step) * Self.day / 4
+            _ = server.requests()
+            let new = try? await refresh(asking, from: server, cap: cap, after: after)
+            unchanged += indexAnswers(server).count { $0 == 304 }
+            reading.indexValidator = nil
+            let old = try? await refresh(reading, from: server, cap: cap, after: after)
+            #expect((new == nil) == (old == nil), "step \(step)")
+            asking = new ?? asking
+            reading = old ?? reading
+            asking.lastError = new == nil ? "failed" : nil
+            #expect(asking.items == reading.items && asking.manifest == reading.manifest, "step \(step)")
+        }
+        #expect(unchanged > 0)
+    }
+
+    private struct Seeded: RandomNumberGenerator {
+        var state: UInt64
+        mutating func next() -> UInt64 { // SplitMix64
+            state &+= 0x9E37_79B9_7F4A_7C15
+            var z = state
+            z = (z ^ (z >> 30)) &* 0xBF58_476D_1CE4_E5B9
+            z = (z ^ (z >> 27)) &* 0x94D0_49BB_1331_11EB
+            return z ^ (z >> 31)
+        }
+    }
+
+    // 16733792557801344917: The saved file
+
+    @Test func itIsSavedAndStillGoesWithThePostsReadBack() async throws {
         let server = ValidatingServer(posts: ValidatingServer.posts(2))
         var blyg = try await refresh(followed(), from: server)
         let store = LibraryStore(directory: FileManager.default.temporaryDirectory.appending(path: "blyg tests \(UUID().uuidString)"))
         defer { try? FileManager.default.removeItem(at: store.directory) }
         try store.save(Library(blygs: [blyg]))
-        #expect(store.load().0.blygs.first?.validators == blyg.validators)
-        #expect(blyg.validators?.manifest != nil && blyg.validators?.index != nil)
+        let loaded = try #require(store.load().0.blygs.first)
+        #expect(loaded.indexValidator?.held == loaded.heldMark)
+        _ = server.requests()
+        _ = try await refresh(loaded, from: server)
+        #expect(indexAnswers(server) == [304])
 
-        // A file from before them has no such key.
-        blyg.validators = nil
+        // A file from before it has no such key.
+        blyg.indexValidator = nil
         let old = try JSONEncoder().encode(blyg)
-        #expect(!String(decoding: old, as: UTF8.self).contains("validators"))
+        #expect(!String(decoding: old, as: UTF8.self).contains("indexValidator"))
         #expect(try JSONDecoder().decode(SavedBlyg.self, from: old) == blyg)
     }
 
-    // MARK: Taking turns
-
-    /// Forty blygs on one server, refreshed together: `mostWholeIndexesAtOnce` is how many whole indexes shared the link.
-    @MainActor @Test func wholeIndexesTakeTurnsAndUnchangedOnesDont() async throws {
-        let server = ValidatingServer(posts: ValidatingServer.posts(1))
-        var library = Library()
-        for n in 0..<40 { library.blygs.append(SavedBlyg(origin: URL(string: "https://b\(n).example/")!, manifest: Manifest(blyg: "0.4"), addedAt: now)) }
-        let store = CountingStore()
-        defer { store.removeFiles() }
-        try store.store.save(library)
-        server.slowDown(by: .milliseconds(20))
-        let model = LibraryModel(store: store, fetcher: server, tokens: MemoryTokenStore(), transport: FakeTransport([:]))
-        await model.refreshAll()
-        #expect(model.library.blygs.allSatisfy { $0.lastError == nil && $0.items.count == 1 })
-        #expect((1...16).contains(server.mostWholeIndexesAtOnce))
-        _ = server.requests()
-        await model.refreshAll()
-        #expect(server.requests().map(\.status) == Array(repeating: 304, count: 80))
+    /// It's saved, so it can't change from one launch to the next, as Swift's own hashes do.
+    @Test func theMarkOfWhatIsHeldIsTheSameAtEveryLaunch() async throws {
+        let blyg = try await refresh(followed(), from: ValidatingServer(posts: ValidatingServer.posts(2)))
+        #expect(blyg.heldMark == 16733792557801344917)
     }
 
-    /// Whoever has a turn keeps the others out, up to the limit, and passes it on when done.
-    @Test func turnsLetInOnlySoManyAtOnce() async {
-        let turns = Turns(atOnce: 2)
-        let counts = OSAllocatedUnfairLock(initialState: (now: 0, most: 0, done: 0))
-        await withTaskGroup(of: Void.self) { group in
-            for _ in 0..<20 {
-                group.addTask {
-                    await turns.take {
-                        counts.withLock { $0.now += 1; $0.most = max($0.most, $0.now) }
-                        for _ in 0..<5 { await Task.yield() }
-                        counts.withLock { $0.now -= 1; $0.done += 1 }
-                    }
-                }
-            }
-        }
-        #expect(counts.withLock { $0.most } <= 2)
-        #expect(counts.withLock { $0.done } == 20)
-    }
-
-    /// What asks for a turn: a blyg with nothing to ask with, and one whose last refresh failed. The rest don't wait.
-    @Test func onlyIndexesLikelyToComeWholeWaitTheirTurn() async throws {
-        let server = ValidatingServer(posts: ValidatingServer.posts(1))
-        var known = try await refresh(followed(), from: server)
-        let turns = Turns(atOnce: 1)
-        let gate = Gate()
-        let holder = Task { await turns.take { await gate.wait() } }
-        while !gate.wasReached { await Task.yield() }
-
-        let syncer = Syncer(fetcher: server, indexTurns: turns)
-        _ = try await syncer.refresh(known, now: now) // returns with the only turn taken
-        #expect(server.requests().last?.path == Self.index)
-
-        known.lastError = "It didn't answer."
-        let (failed, new) = (known, followed())
-        let waiting = [Task { try await syncer.refresh(failed, now: now) }, Task { try await syncer.refresh(new, now: now) }]
-        while server.seen("blyg.json") < 2 { await Task.yield() }
-        for _ in 0..<50 { await Task.yield() }
-        #expect(server.seen(Self.index) == 0)
-        gate.release()
-        await holder.value
-        for refresh in waiting { _ = try await refresh.value }
-        #expect(server.seen(Self.index) == 2)
-    }
-
-    // MARK: Hosts that let files be kept for a while
+    // 16733792557801344917: Hosts that let files be kept for a while
 
     /// Through the real fetcher and its session's cache: `max-age=600`, as static hosts send.
     @Test func aNewPostIsFoundOnAHostThatSendsMaxAge() async throws {
@@ -347,19 +415,14 @@ struct ConditionalRefreshTests {
         #expect(blyg.items["new"]?.isShowable == true)
         #expect(blyg.items["p0"]?.version == 2) // its document, kept by the session at version 1, is asked for again too
 
-        // With no validator for the index (a post failed), it's still the server that answers.
+        // With nothing to ask with (a post failed), it's still the server that answers.
         server.add("missing"); server.fail("items/missing.json", with: 500)
         blyg = try await syncer.refresh(blyg, now: now)
-        #expect(blyg.validators?.index == nil)
+        #expect(blyg.indexValidator == nil)
         server.add("newer")
         blyg = try await syncer.refresh(blyg, now: now)
         #expect(blyg.items["newer"]?.isShowable == true)
     }
-}
-
-private extension ValidatingServer {
-    /// How many requests for `path` have been made since `requests()` was last asked.
-    func seen(_ path: String) -> Int { state.withLock { $0.requests.count { $0.path == path } } }
 }
 
 /// A `ValidatingServer` on this device's own loopback, for the real fetcher: every file is `max-age=600`, so its session

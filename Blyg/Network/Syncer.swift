@@ -2,15 +2,13 @@ import Foundation
 
 /// Brings one saved blyg up to date from its archive index (§6.2, §13.2).
 /// The index is lossless, so diffing it against what's saved is complete recovery;
-/// only items whose version changed are fetched. It asks first whether the manifest and the index have changed since
-/// the last refresh (§12.3): when neither has, two bodyless answers are the whole refresh.
+/// only items whose version changed are fetched. A blyg that hasn't changed costs its manifest and a bodyless answer
+/// for the index (§12.3).
 nonisolated struct Syncer: Sendable {
     let fetcher: any Fetching
     /// Item documents fetched per refresh, newest first; the rest follow on later refreshes.
     var maxDocumentsPerRefresh = 50
     var concurrency = 6
-    /// Shared by the blygs of one refresh: the whole indexes on their way at once. Nil for a blyg refreshed alone.
-    var indexTurns: Turns?
 
     enum Failure: Error, Equatable {
         case manifest(status: Int?)
@@ -23,40 +21,19 @@ nonisolated struct Syncer: Sendable {
     /// on the main actor whenever the model calls it, since a plain async function stays on its caller's.
     @concurrent func refresh(_ blyg: SavedBlyg, now: Date = .now) async throws -> SavedBlyg {
         var blyg = blyg
-        var validators = SyncValidators()
 
-        let manifestURL = BlygURL.manifest(origin: blyg.origin)
-        let knownManifest = blyg.validators?.manifest?.asked(of: manifestURL)
-        let manifestResult = await ask(manifestURL, known: knownManifest)
+        let manifestResult = await ask(BlygURL.manifest(origin: blyg.origin))
         if let status = manifestResult?.status, status == 429 || status == 503 { throw Failure.rateLimited }
-        let manifest: Manifest
-        if knownManifest != nil, manifestResult?.status == 304 { // unchanged since last time
-            manifest = blyg.manifest
-            validators.manifest = knownManifest
-        } else {
-            guard let manifestResult, manifestResult.isOK,
-                  let decoded = try? JSONDecoder().decode(Manifest.self, from: manifestResult.data) else {
-                throw Failure.manifest(status: manifestResult?.status)
-            }
-            manifest = decoded
-            validators.manifest = Validator(of: manifestResult, from: manifestURL)
+        guard let manifestResult, manifestResult.isOK,
+              let manifest = try? JSONDecoder().decode(Manifest.self, from: manifestResult.data) else {
+            throw Failure.manifest(status: manifestResult?.status)
         }
 
         guard let indexURL = BlygURL.index(origin: blyg.origin, manifest: manifest) else { throw Failure.index(status: nil) }
-        // Only what the index at this address said last time: a manifest that has moved it makes it a new one.
-        let knownIndex = blyg.validators?.index?.asked(of: indexURL)
-        // Whole indexes all at once can take so long to share a slow link that every one of them runs out of time, at
-        // each refresh again. So those take turns: where nothing is known to ask with, and after a refresh that failed.
-        // The others mostly answer that nothing has changed, and don't wait.
-        let indexResult = if let indexTurns, knownIndex == nil || blyg.lastError != nil {
-            await indexTurns.take { await ask(indexURL, known: knownIndex) }
-        } else {
-            await ask(indexURL, known: knownIndex)
-        }
+        let known = knownETag(of: blyg, manifest: manifest, now: now)
+        let indexResult = await ask(indexURL, ifNot: known)
         if let status = indexResult?.status, status == 429 || status == 503 { throw Failure.rateLimited }
-        if knownIndex != nil, indexResult?.status == 304 { // unchanged, and everything it lists is held
-            validators.index = knownIndex
-        } else {
+        if known == nil || indexResult?.status != 304 { // a 304: unchanged, and everything it lists is held
             guard let indexResult, indexResult.isOK,
                   let index = try? JSONDecoder().decode(ItemIndex.self, from: indexResult.data) else {
                 throw Failure.index(status: indexResult?.status)
@@ -65,29 +42,37 @@ nonisolated struct Syncer: Sendable {
             // Posts past this refresh's cap, and those that failed, are found by reading the index again. So it's asked
             // whether it has changed only once everything it lists is held. A kind this build doesn't know never is:
             // the build that does must find it.
-            if index.items.allSatisfy({ isHeld($0, in: blyg) }) {
-                validators.index = Validator(of: indexResult, from: indexURL)
-            }
+            let isComplete = index.items.allSatisfy { isHeld($0, in: blyg) }
+            blyg.indexValidator = isComplete ? IndexValidator(of: indexResult, held: blyg.heldMark, now: now) : nil
         }
 
         blyg.manifest = manifest
-        blyg.validators = validators
         blyg.lastRefresh = now
         blyg.lastError = nil
         return blyg
     }
 
     /// A request the server answers, never the session's own cache, which on a host that lets files be kept for a while
-    /// would hide a new post for that long. With `known`, it asks whether the file has changed: a 304 says it hasn't.
-    private func ask(_ url: URL, known: Validator? = nil) async -> FetchResult? {
-        try? await fetcher.get(url, headers: known?.headers ?? ["Cache-Control": "no-cache"])
+    /// would hide a new post for that long. With an `etag`, the file comes only if it's no longer that one; if it is, a 304.
+    private func ask(_ url: URL, ifNot etag: String? = nil) async -> FetchResult? {
+        try? await fetcher.get(url, headers: etag.map { ["If-None-Match": $0] } ?? ["Cache-Control": "no-cache"])
+    }
+
+    /// What to ask with whether the index has changed. Nil when it's to be read whole whatever its server would say: the
+    /// manifest has changed (a new post changes it too, and it may have moved the index), the posts saved aren't those that
+    /// were when the index was read, or that was days ago. So a wrong "unchanged", the server's or ours, can't last.
+    private func knownETag(of blyg: SavedBlyg, manifest: Manifest, now: Date) -> String? {
+        guard let known = blyg.indexValidator, manifest == blyg.manifest, known.held == blyg.heldMark else { return nil }
+        // After a refresh that failed, the small question goes first: on a slow link the whole index may be why it did.
+        let isDue = !(now...now.addingTimeInterval(IndexValidator.longest)).contains(known.readAgain)
+        return isDue && blyg.lastError == nil ? nil : known.etag
     }
 
     /// Whether what's saved is what the index lists, or newer, so its document needn't be fetched.
     private func isHeld(_ entry: ItemIndex.Entry, in blyg: SavedBlyg) -> Bool {
         guard let saved = blyg.items[entry.id] else { return false }
         if entry.version < saved.version { return true } // a replay below the watermark (§13.3)
-        return entry.version == saved.version && (saved.document != nil || saved.kind == ItemKind.withdrawn.rawValue)
+        return entry.version == saved.version && saved.isSettled
     }
 
     /// Fetches the documents of the items that changed, newest first, and puts them in `blyg`.
@@ -151,18 +136,19 @@ nonisolated struct Syncer: Sendable {
     }
 }
 
-/// Lets a few callers through at a time, in the order they came. A cancelled caller keeps its place: the ones ahead of it
-/// finish early too when their refresh is cancelled, and its own work then ends as soon as it starts.
-actor Turns {
-    private var free: Int
-    private var waiting: [CheckedContinuation<Void, Never>] = []
+private nonisolated extension SavedItem {
+    /// Nothing more to fetch for this version: its document is held, or it's withdrawn and has none.
+    var isSettled: Bool { document != nil || kind == ItemKind.withdrawn.rawValue }
+}
 
-    init(atOnce: Int) { free = atOnce }
-
-    func take<T: Sendable>(_ work: @Sendable () async -> T) async -> T {
-        if free > 0 { free -= 1 } else { await withCheckedContinuation { waiting.append($0) } }
-        let result = await work()
-        if waiting.isEmpty { free += 1 } else { waiting.removeFirst().resume() } // the turn goes straight to the next
-        return result
+nonisolated extension SavedBlyg {
+    /// One number for all that `Syncer` goes by to tell which posts are held: it changes when a post is taken out, put
+    /// back at another version or loses its document, whatever did it. The same at every launch, so it can be saved.
+    var heldMark: UInt64 {
+        items.reduce(0) { sum, item in
+            var hash: UInt64 = 0xcbf2_9ce4_8422_2325 // FNV-1a; added up, so the order doesn't count
+            for byte in "\(item.key) \(item.value.version) \(item.value.isSettled)".utf8 { hash = (hash ^ UInt64(byte)) &* 0x100_0000_01b3 }
+            return sum &+ hash
+        }
     }
 }
