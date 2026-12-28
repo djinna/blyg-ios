@@ -4,7 +4,7 @@
 # or the UI test runner ends the other's copy, a unit-test run's host app takes the screen from a UI test, and
 # xcodebuild shuts down a simulator it booted when its own run ends. A second user waits here until the first is done.
 # The command gets the simulator in SIMULATOR_NAME and SIMULATOR_UDID. BLYG_SIMULATOR names another simulator,
-# which takes turns of its own. `scripts/simulator.sh --id` prints the id without taking a turn: xcodebuild's
+# which takes turns of its own; at most three simulators work at once on this Mac. `scripts/simulator.sh --id` prints the id without taking a turn: xcodebuild's
 # `name=` destination means the newest iOS installed, so it misses a simulator on an older one.
 set -euo pipefail
 zmodload zsh/system
@@ -31,5 +31,19 @@ if ! zsystem flock -t 0 -e $LOCK 2>/dev/null; then
   print -u2 "$NAME is free now."
 fi
 print -r -- "$PWD (pid $$, since $(date '+%Y-%m-%d %H:%M:%S'))" >$LOCK.holder
+# Then one of the Mac's three turns, shared by every app's sessions (Daymine's scripts use the same files), so at most
+# three simulators work at once. Always after the simulator's own turn: whoever holds one of the three is never waiting
+# for a simulator, so two sessions can't end up waiting for each other. Don't call this script from inside its command.
+SLOTS=$HOME/Library/Caches/agent-simulators
+mkdir -p $SLOTS
+for n in 1 2 3; do : >>$SLOTS/slot-$n.lock; done
+slot= waiting=
+while true; do
+  for n in 1 2 3; do zsystem flock -t 0 -e $SLOTS/slot-$n.lock 2>/dev/null && { slot=$n; break; }; done
+  [[ -n $slot ]] && break
+  [[ -n $waiting ]] || { print -u2 "Waiting: three simulators are already in use on this Mac."; waiting=1; }
+  sleep 2
+done
+[[ -z $waiting ]] || print -u2 "One of the Mac's three turns is free now."
 export SIMULATOR_NAME=$NAME SIMULATOR_UDID=$UDIDS[1]
 exec "$@"
