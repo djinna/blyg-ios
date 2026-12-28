@@ -358,20 +358,18 @@ extension LibraryModel {
         let connection = connection(to: origin)
         func isSame() -> Bool { self.connection(to: origin) == connection }
         let list = try await studioList(of: origin).subscriptions
-        var missed: [NotFollowed] = []
-        for (index, subscription) in list.enumerated() {
-            guard isSame() else { throw Self.connectionChanged }
-            progress(index, list.count)
-            guard let address = StudioReader.address(of: subscription), blyg(address) == nil else { continue }
+        let addresses = list.map(StudioReader.address(of:))
+        let missed = await followTogether(addresses, while: isSame, progress: progress) { index in
+            guard let address = addresses[index], self.blyg(address) == nil else { return nil }
             // One list of a blyg's posts: followed here, its address would bring the whole blyg.
-            let followed = subscription.isHopper ? nil : try? await add(address.absoluteString, if: isSame)
-            if followed == nil {
-                missed.append(NotFollowed(name: StudioReader.name(of: subscription), link: subscription.kind == "blyg" ? address : FeedURL.site(of: address)))
-            }
+            guard !list[index].isHopper else { throw CancellationError() }
+            return try await self.add(address.absoluteString, if: isSame)
         }
         guard isSame() else { throw Self.connectionChanged }
-        progress(list.count, list.count)
         disconnect(origin)
-        return missed
+        return missed.map { index in
+            let subscription = list[index], address = addresses[index]
+            return NotFollowed(name: StudioReader.name(of: subscription), link: subscription.kind == "blyg" ? address : address.flatMap(FeedURL.site(of:)))
+        }
     }
 }

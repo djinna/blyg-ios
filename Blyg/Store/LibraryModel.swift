@@ -1028,9 +1028,9 @@ final class LibraryModel {
 
     @concurrent nonisolated static func readBlogroll(_ data: Data) async -> [Blogroll.Entry] { Blogroll.entries(in: data) }
 
-    /// Follows the blygs and plain feeds a blogroll lists, one at a time, as if each had been added by hand. Once,
-    /// and add-only: nothing about the blogroll is remembered, and later changes to it aren't followed. A blyg
-    /// unfollowed while this runs isn't followed again by it.
+    /// Follows the blygs and plain feeds a blogroll lists, several at a time, as if each had been added by hand in the
+    /// blogroll's order. Once, and add-only: nothing about the blogroll is remembered, and later changes to it aren't
+    /// followed. A blyg unfollowed while this runs isn't followed again by it.
     func followBlogroll(_ plan: BlogrollPlan, of origin: URL, progress: (Int, Int) -> Void = { _, _ in }) async -> BlogrollResult {
         if readsFromStudio || plan.studio != nil { return await followBlogrollInStudio(plan, progress: progress) }
         var result = BlogrollResult(alreadyFollowing: plan.alreadyFollowing)
@@ -1039,27 +1039,127 @@ final class LibraryModel {
             blogrollsUnderWay -= 1
             if blogrollsUnderWay == 0 { unfollowedDuringBlogroll = [] }
         }
-        for (index, entry) in plan.toFollow.enumerated() {
-            progress(index, plan.toFollow.count)
-            if !entry.likelyOrigins.isDisjoint(with: unfollowedDuringBlogroll) { continue }
-            let before = Set(library.blygs.map(\.origin))
-            do {
-                // Unfollowed while its entry was looked up: `add` leaves it out, and it isn't counted here.
-                let followed = try await add(entry.feed.absoluteString, in: nil, by: .blogroll)
-                if followed == origin || unfollowedDuringBlogroll.contains(followed) { continue }
-                if before.contains(followed) {
-                    result.alreadyFollowing += 1
-                } else if blyg(followed)?.isFeed == true {
-                    result.addedFeeds += 1
-                } else {
-                    result.added += 1
-                }
-            } catch {
-                result.notFollowed.append(NotFollowed(entry))
+        let entries = plan.toFollow
+        let missed = await followTogether(entries.map(\.feed), progress: progress) { index in
+            guard entries[index].likelyOrigins.isDisjoint(with: self.unfollowedDuringBlogroll) else { return nil }
+            return try await self.add(entries[index].feed.absoluteString, in: nil, by: .blogroll)
+        } followed: { followed, isNew in
+            // Unfollowed while its entry was looked up: `add` leaves it out, and it isn't counted here.
+            if followed == origin || unfollowedDuringBlogroll.contains(followed) { return }
+            if !isNew {
+                result.alreadyFollowing += 1
+            } else if blyg(followed)?.isFeed == true {
+                result.addedFeeds += 1
+            } else {
+                result.added += 1
             }
         }
-        progress(plan.toFollow.count, plan.toFollow.count)
+        result.notFollowed = missed.map { NotFollowed(entries[$0]) }
         return result
+    }
+
+    /// How many entries of a list are followed at once. Each may have six posts on their way (`Syncer.concurrency`), so
+    /// this is few enough that a slow link still brings them all in time.
+    nonisolated static let followsAtOnce = 8
+
+    /// How long a list waits before it goes back to a host that asked it to slow down. Shorter in tests.
+    @ObservationIgnored var slowDownPause: Duration = .seconds(10)
+
+    /// Follows a list of addresses, `followsAtOnce` at a time, so that a dead one holds up none of the others. Never two on
+    /// one host, which many blygs can share: its server has one blyg read at a time, as when the whole list went that way.
+    /// What it leaves is what following them one at a time would: the blygs in the list's order, each saved as it lands.
+    ///
+    /// `follow` is given an entry's index, and returns what it led to, or nil when there was nothing to do. `followed` then
+    /// hears whether that was new. An entry whose site answers but that can't be followed is tried once more by itself, after
+    /// the others: sharing the link with them may be why. A host that answers 429 is asked nothing more until then, and is
+    /// first left alone for `slowDownPause`: with other hosts' entries going on alongside, it may have been asked faster than
+    /// by one entry at a time. No more are begun once `isWanted` isn't so.
+    /// Returns the entries that couldn't be followed, in the list's order.
+    func followTogether(_ addresses: [URL?], while isWanted: () -> Bool = { true }, progress: (Int, Int) -> Void,
+                        follow: @escaping @MainActor (Int) async throws -> URL?,
+                        followed: (URL, _ isNew: Bool) -> Void = { _, _ in }) async -> [Int] {
+        let hosts = addresses.map { $0?.host()?.lowercased() ?? "" }
+        var done = 0, missed: [Int] = [], again: [Int] = [], wasLimited = false
+        /// Where in the list each blyg this has added comes first.
+        var places: [URL: Int] = [:]
+
+        func settle(_ answer: FollowAnswer) {
+            switch answer.led {
+            case .success(let origin?):
+                let place = places[origin]
+                if place != nil || !answer.wasThere {
+                    places[origin] = min(place ?? answer.index, answer.index)
+                    arrange(places)
+                }
+                followed(origin, place == nil && !answer.wasThere)
+            case .success(nil): break
+            case .failure: missed.append(answer.index)
+            }
+            done += 1
+            progress(done, hosts.count)
+        }
+
+        progress(0, hosts.count)
+        await withTaskGroup(of: FollowAnswer.self) { group in
+            var waiting = Array(hosts.indices), busy: Set<String> = []
+            func startMore() {
+                while isWanted(), busy.count < Self.followsAtOnce, let next = waiting.firstIndex(where: { !busy.contains(hosts[$0]) }) {
+                    let index = waiting.remove(at: next)
+                    busy.insert(hosts[index])
+                    group.addTask { await self.answer(at: index, to: follow) }
+                }
+            }
+            startMore()
+            for await answer in group {
+                busy.remove(hosts[answer.index])
+                if case .failure(Resolver.Failure.notFound(_, answered: true, let limited)) = answer.led {
+                    again.append(answer.index)
+                    if limited {
+                        wasLimited = true
+                        again += waiting.filter { hosts[$0] == hosts[answer.index] }
+                        waiting.removeAll { hosts[$0] == hosts[answer.index] }
+                    }
+                } else {
+                    settle(answer)
+                }
+                startMore()
+            }
+        }
+        if wasLimited, isWanted() { try? await Task.sleep(for: slowDownPause) }
+        for index in again.sorted() {
+            guard isWanted() else { break }
+            settle(await answer(at: index, to: follow))
+        }
+        return missed.sorted()
+    }
+
+    /// What came of one entry of a list: what it led to, and whether that was followed already when its turn came.
+    private struct FollowAnswer: Sendable {
+        var index: Int
+        var led: Result<URL?, any Error>
+        var wasThere = false
+    }
+
+    private func answer(at index: Int, to follow: @MainActor (Int) async throws -> URL?) async -> FollowAnswer {
+        let before = Set(library.blygs.map(\.origin))
+        do {
+            let origin = try await follow(index)
+            return FollowAnswer(index: index, led: .success(origin), wasThere: origin.map(before.contains) ?? false)
+        } catch {
+            return FollowAnswer(index: index, led: .failure(error))
+        }
+    }
+
+    /// Puts the blygs a list added in that list's order, whatever order their answers came in. `places` has each one's place
+    /// in it. The others stay where they are.
+    private func arrange(_ places: [URL: Int]) {
+        var blygs = library.blygs
+        let spots = blygs.indices.filter { places[blygs[$0].origin] != nil }
+        let ordered = spots.map { blygs[$0] }.sorted { places[$0.origin, default: 0] < places[$1.origin, default: 0] }
+        for (spot, blyg) in zip(spots, ordered) { blygs[spot] = blyg }
+        guard blygs.map(\.origin) != library.blygs.map(\.origin) else { return }
+        library.blygs = blygs
+        save()
     }
 
     func poster(for origin: URL) -> Poster? {
@@ -1174,7 +1274,7 @@ final class LibraryModel {
         case FeedSyncer.Failure.feed(let status): return status.map { "Its feed answered \($0)." } ?? "Couldn't reach it."
         case FeedSyncer.Failure.notAFeed: return "Its feed couldn't be read as RSS or Atom."
         case Resolver.Failure.notAURL: return "That doesn't look like a web address."
-        case Resolver.Failure.notFound(let tried, _):
+        case Resolver.Failure.notFound(let tried, _, _):
             // iOS refuses plain http to public hosts before any answer, so it can't be anything else.
             if !tried.isEmpty, tried.allSatisfy({ $0.scheme?.lowercased() == "http" }) {
                 return "That address is http. Blyglet reads blygs and feeds only at https addresses."
