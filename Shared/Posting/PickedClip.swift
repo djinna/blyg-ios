@@ -1,3 +1,4 @@
+import AVFoundation
 import CoreTransferable
 import SwiftUI
 import UniformTypeIdentifiers
@@ -6,7 +7,8 @@ import UniformTypeIdentifiers
 #if os(iOS)
 
 /// A video chosen for a post. It's converted as soon as it's picked and its blyg's limit is known, so a clip that's too
-/// long says so before anything is written, and again when the blyg or its sound changes.
+/// long says so before anything is written, and again when the blyg, its sound or its stamp changes. What it was made into
+/// before is kept while it's in the draft, so changing back is immediate.
 @Observable
 final class PickedClip: Identifiable {
     enum Status: Equatable {
@@ -16,6 +18,17 @@ final class PickedClip: Identifiable {
         case ready(PreparedClip)
         case failed(String)
     }
+
+    /// Everything that decides how the same video comes out.
+    private struct Making: Equatable {
+        /// The blyg's limit less the still, whose size changes with the stamp.
+        let maxBytes: Int
+        let removesSound: Bool
+        let stamp: StampDrawing?
+    }
+
+    /// The most room the kept files of one clip may take. At Studio's highest limit that's still a clip with and without sound.
+    nonisolated static let mostKept = 100 * ClipLimit.megabyte
 
     nonisolated let id = UUID()
     /// The description as typed.
@@ -33,6 +46,8 @@ final class PickedClip: Identifiable {
     @ObservationIgnored private var blygTitle = ""
     @ObservationIgnored private var reading: Task<Void, Never>?
     @ObservationIgnored private var converting: Task<Void, Never>?
+    /// What it has been made into, the last used at the end. A file goes with its place here, unless it's showing or uploading.
+    @ObservationIgnored private var finished: [(making: Making, clip: PreparedClip)] = []
     @ObservationIgnored private let convert: (ClipSource, Int, Bool, StampDrawing?) async throws -> PreparedClip
 
     /// `load` hands over the video as its own file, and tells how it's getting on if it can.
@@ -93,7 +108,7 @@ final class PickedClip: Identifiable {
         refit()
     }
 
-    /// The stamp is part of the picture, so another stamp means converting again.
+    /// The stamp is part of the picture, so a stamp it hasn't had means converting again.
     func restamp(_ change: (inout DateStamp) -> Void) {
         let before = stamp.drawing
         change(&stamp)
@@ -109,8 +124,9 @@ final class PickedClip: Identifiable {
         still = ClipPrep.poster(stamped)
     }
 
-    /// Stops whatever is under way: the clip was removed, or its draft closed.
+    /// Stops whatever is under way and lets go of the kept files: the clip was removed, or its draft closed.
     func cancel() {
+        finished = []
         stamp.withdrawLookup()
         reading?.cancel()
         converting?.cancel()
@@ -138,11 +154,18 @@ final class PickedClip: Identifiable {
         status = .converting
         guard case .bytes(let most, _) = limit else { return }
         // Studio counts the still with the clip.
-        let maxBytes = most - (poster?.count ?? 0), removesSound = removesSound, drawing = stamp.drawing
+        let making = Making(maxBytes: most - (poster?.count ?? 0), removesSound: removesSound, stamp: stamp.drawing)
+        if let made = kept(making) {
+            status = .ready(made)
+            return
+        }
         converting = Task {
             let next: Status
             do {
-                next = .ready(try await convert(source, maxBytes, removesSound, drawing))
+                let made = try await make(source, making)
+                guard !Task.isCancelled else { return }
+                keep(made, as: making)
+                next = .ready(made)
             } catch ClipPrep.Failure.tooLong(let fits) {
                 next = .failed("This video is too long for \(blygTitle): about \(Self.roughly(fits)) fit. Trim it in Photos and add it again.")
             } catch ClipPrep.Failure.keptLocation {
@@ -153,6 +176,32 @@ final class PickedClip: Identifiable {
             guard !Task.isCancelled else { return }
             status = next
         }
+    }
+
+    /// When the phone has no room for the new clip, the kept ones go and it's tried once more.
+    private func make(_ source: ClipSource, _ making: Making) async throws -> PreparedClip {
+        do {
+            return try await convert(source, making.maxBytes, making.removesSound, making.stamp)
+        } catch let error as AVError where error.code == .diskFull && !finished.isEmpty {
+            try Task.checkCancellation() // another conversion is under way, or none is wanted
+            finished = []
+            return try await convert(source, making.maxBytes, making.removesSound, making.stamp)
+        }
+    }
+
+    /// A clip made this way before, if its file is still there: the phone may clear temporary files.
+    private func kept(_ making: Making) -> PreparedClip? {
+        guard let index = finished.firstIndex(where: { $0.making == making }) else { return nil }
+        let found = finished.remove(at: index)
+        guard found.clip.file.byteCount > 0 else { return nil }
+        finished.append(found)
+        return found.clip
+    }
+
+    private func keep(_ made: PreparedClip, as making: Making) {
+        finished.append((making, made))
+        var room = finished.reduce(0) { $0 + $1.clip.file.byteCount }
+        while room > Self.mostKept, finished.count > 1 { room -= finished.removeFirst().clip.file.byteCount }
     }
 
     /// Rounded down, so what it says does fit.

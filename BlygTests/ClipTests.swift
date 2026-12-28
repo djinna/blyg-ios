@@ -297,6 +297,26 @@ struct PickedClipTests {
         var asked: [(maxBytes: Int, removingSound: Bool)] = []
         var stamps: [StampDrawing?] = []
         var gate: Gate?
+        /// Finishes though it was stopped, as an export already past its last check would.
+        var ignoresStopping = false
+        var fails = false
+        /// How many conversions find the phone full.
+        var full = 0
+        /// The size of the files made, which say how they were asked for; nil hands back the picked video's own.
+        var bytes: Int?
+
+        static func words(_ maxBytes: Int, _ removingSound: Bool, _ stamp: StampDrawing?) -> String {
+            "\(maxBytes) \(removingSound) \(stamp.map { "\($0.lines) \($0.corner)" } ?? "plain");"
+        }
+
+        func file(_ words: String, bytes: Int) throws -> TemporaryFile {
+            let file = TemporaryFile(extension: "mp4")
+            try Data(words.utf8).write(to: file.url)
+            let handle = try FileHandle(forWritingTo: file.url)
+            try handle.truncate(atOffset: UInt64(bytes)) // takes no room on disk
+            try handle.close()
+            return file
+        }
     }
 
     private func clip(_ conversions: Conversions, seconds: Double = 1, stamp: PhotoStamp = PhotoStamp(), dated: Bool = true) -> PickedClip {
@@ -304,9 +324,12 @@ struct PickedClipTests {
             conversions.asked.append((maxBytes, removingSound))
             conversions.stamps.append(stamp)
             await conversions.gate?.wait()
-            try Task.checkCancellation()
+            if conversions.full > 0 { conversions.full -= 1; throw AVError(.diskFull) }
+            if !conversions.ignoresStopping { try Task.checkCancellation() }
             if source.seconds > 1.5 { throw ClipPrep.Failure.tooLong(fits: 61) }
-            return PreparedClip(file: source.file, seconds: source.seconds, lines: 720)
+            if conversions.fails { throw ClipPrep.Failure.unreadable }
+            let file = try conversions.bytes.map { try conversions.file(Conversions.words(maxBytes, removingSound, stamp), bytes: $0) }
+            return PreparedClip(file: file ?? source.file, seconds: source.seconds, lines: 720)
         })
     }
 
@@ -367,9 +390,261 @@ struct PickedClipTests {
         #expect(clip.removesSound)
     }
 
+    // MARK: Going back to a clip already made
+
+    private func path(_ clip: PickedClip) -> String? { clip.upload?.file?.url.path(percentEncoded: false) }
+    private func exists(_ path: String?) -> Bool { path.map { FileManager.default.fileExists(atPath: $0) } ?? false }
+
+    /// The file about to be posted was made for just what's chosen now.
+    private func expectFits(_ clip: PickedClip, limit: Int, sourceLocation: SourceLocation = #_sourceLocation) throws {
+        let upload = try #require(clip.upload, sourceLocation: sourceLocation)
+        let words = Conversions.words(limit - (upload.poster?.count ?? 0), clip.removesSound, clip.stamp.drawing)
+        let file = try FileHandle(forReadingFrom: try #require(upload.file).url)
+        #expect(try file.read(upToCount: words.utf8.count) == Data(words.utf8), "\(words)", sourceLocation: sourceLocation)
+    }
+
+    @Test func everyClipAlreadyMadeIsReadyAtOnceWhenChosenAgain() async throws {
+        let conversions = Conversions(), limit = ClipLimit.bytes(5_000_000, takesPoster: true)
+        conversions.bytes = 1000
+        let clip = clip(conversions)
+        clip.fit(limit, blygTitle: "Sample")
+        await until { isReady(clip) }
+        let changes: [(PickedClip) -> Void] = [{ $0.setRemovesSound(true) }, { $0.restamp { $0.setOn(true) } }, { $0.setRemovesSound(false) },
+                                               { $0.restamp { $0.setCorner(.topLeft) } }]
+        for change in changes {
+            change(clip)
+            #expect(clip.blocksPosting, "never made this way")
+            await until { isReady(clip) }
+            try expectFits(clip, limit: 5_000_000)
+        }
+        #expect(conversions.asked.count == 5)
+        // All the way back, and to another blyg that takes as much.
+        let back: [(PickedClip) -> Void] = [{ $0.restamp { $0.setCorner(.bottomRight) } }, { $0.setRemovesSound(true) }, { $0.restamp { $0.setOn(false) } },
+                                            { $0.setRemovesSound(false) }, { $0.fit(nil, blygTitle: "Other"); $0.fit(limit, blygTitle: "Other") }]
+        for change in back {
+            change(clip)
+            #expect(!clip.blocksPosting, "at once")
+            try expectFits(clip, limit: 5_000_000)
+        }
+        #expect(conversions.asked.count == 5)
+        // The same limit on a Studio that takes no still leaves the clip more room.
+        clip.fit(.bytes(5_000_000, takesPoster: false), blygTitle: "Third")
+        #expect(clip.blocksPosting)
+        await until { isReady(clip) }
+        try expectFits(clip, limit: 5_000_000)
+        #expect(conversions.asked.last?.maxBytes == 5_000_000)
+    }
+
+    /// Stopped conversions finish anyway, all at once and after the last tap.
+    @Test(arguments: [false, true])
+    func quickTapsBackAndForthEndOnWhatWasChosenLast(ignoresStopping: Bool) async throws {
+        let conversions = Conversions(), gate = Gate()
+        conversions.bytes = 1000
+        conversions.ignoresStopping = ignoresStopping
+        let clip = clip(conversions)
+        clip.fit(.bytes(5_000_000, takesPoster: true), blygTitle: "Sample")
+        await until { isReady(clip) }
+        conversions.gate = gate
+        for tap in 1...6 {
+            clip.setRemovesSound(!clip.removesSound)
+            clip.restamp { $0.setOn(tap % 2 == 1) }
+            #expect(isReady(clip) == (tap % 2 == 0), "only the clip as it was picked is made")
+            if tap % 2 == 1 { await until { conversions.asked.last?.removingSound == true && conversions.stamps.last == clip.stamp.drawing } }
+        }
+        #expect(!clip.removesSound && !clip.stamp.isOn && isReady(clip))
+        try expectFits(clip, limit: 5_000_000)
+        gate.release()
+        for _ in 0..<50 { await Task.yield() }
+        try expectFits(clip, limit: 5_000_000)
+        // What was stopped was never kept.
+        clip.setRemovesSound(true)
+        #expect(clip.blocksPosting)
+        await until { isReady(clip) }
+        try expectFits(clip, limit: 5_000_000)
+    }
+
+    @Test func aBlygChosenDuringAConversionNeverGetsTheOtherOnesClip() async throws {
+        let conversions = Conversions(), gate = Gate()
+        conversions.bytes = 1000
+        conversions.ignoresStopping = true
+        conversions.gate = gate
+        let clip = clip(conversions)
+        clip.fit(.bytes(9_000_000, takesPoster: false), blygTitle: "Large")
+        await until { conversions.asked.count == 1 }
+        clip.fit(nil, blygTitle: "Small")
+        gate.release()
+        for _ in 0..<50 { await Task.yield() }
+        #expect(clip.blocksPosting && clip.upload == nil, "its limit isn't known yet")
+        clip.fit(.bytes(5_000_000, takesPoster: false), blygTitle: "Small")
+        #expect(clip.blocksPosting)
+        await until { isReady(clip) }
+        try expectFits(clip, limit: 5_000_000)
+        clip.fit(.off, blygTitle: "None")
+        #expect(clip.blocksPosting && clip.upload == nil, "a kept clip doesn't go where none are taken")
+        clip.fit(.bytes(5_000_000, takesPoster: false), blygTitle: "Small")
+        #expect(isReady(clip) && conversions.asked.map(\.maxBytes) == [9_000_000, 5_000_000])
+    }
+
+    @Test func aFailedConversionIsTriedAgainAndTheClipBeforeItIsStillThere() async throws {
+        let conversions = Conversions()
+        conversions.bytes = 1000
+        let clip = clip(conversions)
+        clip.fit(.assumed, blygTitle: "Sample")
+        await until { isReady(clip) }
+        conversions.fails = true
+        clip.setRemovesSound(true)
+        await until { clip.status == .failed("Couldn't convert that video.") }
+        #expect(clip.upload == nil)
+        clip.setRemovesSound(false)
+        #expect(isReady(clip) && conversions.asked.count == 2)
+        conversions.fails = false
+        clip.setRemovesSound(true)
+        #expect(clip.blocksPosting)
+        await until { isReady(clip) }
+        #expect(conversions.asked.count == 3)
+    }
+
+    @Test func withNoRoomLeftTheKeptClipsGoAndItsTriedOnceMore() async throws {
+        let conversions = Conversions()
+        conversions.bytes = 1000
+        let clip = clip(conversions)
+        clip.fit(.assumed, blygTitle: "Sample")
+        await until { isReady(clip) }
+        let first = path(clip)
+        conversions.full = 1
+        clip.setRemovesSound(true)
+        await until { isReady(clip) }
+        #expect(conversions.asked.map(\.removingSound) == [false, true, true] && !exists(first))
+        // Still full: it says so after the second try, and with nothing left to let go of there's no second one.
+        conversions.full = .max
+        clip.setRemovesSound(false)
+        await until { clip.status == .failed("Couldn't convert that video.") }
+        #expect(conversions.asked.count == 5 && clip.upload == nil)
+        clip.restamp { $0.setOn(true) }
+        await until { clip.status == .failed("Couldn't convert that video.") }
+        #expect(conversions.asked.count == 6)
+    }
+
+    /// The conversion that was stopped finds the phone full after the person has gone back.
+    @Test func aStoppedConversionWithNoRoomLeavesTheKeptClips() async throws {
+        let conversions = Conversions(), gate = Gate()
+        conversions.bytes = 1000
+        let clip = clip(conversions)
+        clip.fit(.assumed, blygTitle: "Sample")
+        await until { isReady(clip) }
+        conversions.gate = gate
+        conversions.full = 1
+        clip.setRemovesSound(true)
+        await until { conversions.asked.count == 2 }
+        clip.setRemovesSound(false)
+        gate.release()
+        await until { conversions.full == 0 }
+        for _ in 0..<50 { await Task.yield() }
+        clip.fit(nil, blygTitle: "Other")
+        clip.fit(.assumed, blygTitle: "Other")
+        #expect(isReady(clip) && conversions.asked.count == 2)
+    }
+
+    @Test func aPlaceFoundLateIsStampedAndTurningItOffGoesBackAtOnce() async throws {
+        let conversions = Conversions(), gate = Gate()
+        conversions.bytes = 1000
+        let clip = clip(conversions, stamp: PhotoStamp(isOn: true)), limit = ClipLimit.bytes(5_000_000, takesPoster: true)
+        clip.fit(limit, blygTitle: "Sample")
+        await until { isReady(clip) }
+        clip.restamp { _ = $0.setPlace(true) }
+        conversions.gate = gate
+        clip.setRemovesSound(true)
+        await until { conversions.asked.count == 2 }
+        clip.restamp { $0.placeAnswered(.found("Santa Monica, CA")) } // while the sound is being removed
+        await until { conversions.asked.count == 3 }
+        gate.release()
+        await until { isReady(clip) }
+        #expect(clip.stamp.drawing?.lines.last == "Santa Monica, CA")
+        try expectFits(clip, limit: 5_000_000)
+        clip.setRemovesSound(false)
+        await until { isReady(clip) }
+        clip.restamp { _ = $0.setPlace(false) }
+        #expect(!clip.blocksPosting && conversions.asked.count == 4, "the first clip, with the date alone")
+        try expectFits(clip, limit: 5_000_000)
+        clip.restamp { _ = $0.setPlace(true) }
+        #expect(!clip.blocksPosting && conversions.asked.count == 4)
+        try expectFits(clip, limit: 5_000_000)
+    }
+
+    @Test func theFilesGoWithTheClipButNotTheOneUploading() async throws {
+        let conversions = Conversions(), gate = Gate()
+        conversions.bytes = 1000
+        var clip: PickedClip? = clip(conversions)
+        clip?.fit(.assumed, blygTitle: "Sample")
+        await until { clip.map(isReady) == true }
+        let first = clip.flatMap(path)
+        clip?.setRemovesSound(true)
+        await until { clip.map(isReady) == true }
+        var uploading = clip?.upload
+        let second = clip.flatMap(path)
+        #expect(first != second && exists(first) && exists(second))
+        conversions.gate = gate
+        conversions.ignoresStopping = true
+        clip?.restamp { $0.setOn(true) }
+        await until { conversions.asked.count == 3 }
+        clip?.cancel()
+        #expect(!exists(first), "gone at once")
+        gate.release()
+        clip = nil
+        for _ in 0..<50 { await Task.yield() }
+        #expect(uploading != nil && exists(second))
+        uploading = nil
+        #expect(!exists(second))
+    }
+
+    @Test func theLongestUnusedFilesGoWhenTheyTakeTooMuchRoom() async throws {
+        let conversions = Conversions()
+        conversions.bytes = PickedClip.mostKept / 3
+        let clip = clip(conversions, stamp: PhotoStamp(isOn: true, corner: .topLeft))
+        clip.fit(.assumed, blygTitle: "Sample")
+        await until { isReady(clip) }
+        var paths = [path(clip)]
+        for corner in [StampCorner.topRight, .bottomLeft] {
+            clip.restamp { $0.setCorner(corner) }
+            await until { isReady(clip) }
+            paths.append(path(clip))
+        }
+        #expect(paths.allSatisfy(exists), "three fit")
+        clip.restamp { $0.setCorner(.topLeft) } // used again, so the second is now the oldest
+        #expect(isReady(clip))
+        clip.restamp { $0.setCorner(.bottomRight) }
+        await until { isReady(clip) }
+        #expect(paths.map(exists) == [true, false, true])
+        clip.restamp { $0.setCorner(.topRight) }
+        #expect(clip.blocksPosting, "made again")
+        await until { isReady(clip) }
+        #expect(exists(path(clip)) && conversions.asked.count == 5)
+        // One that takes more than all the room by itself is still there to post.
+        conversions.bytes = PickedClip.mostKept + 1
+        clip.restamp { $0.setOn(false) }
+        await until { isReady(clip) }
+        #expect(exists(path(clip)) && !paths.contains(where: exists))
+    }
+
+    @Test func aClipWhoseFileThePhoneClearedIsMadeAgain() async throws {
+        let conversions = Conversions()
+        conversions.bytes = 1000
+        let clip = clip(conversions)
+        clip.fit(.assumed, blygTitle: "Sample")
+        await until { isReady(clip) }
+        let first = try #require(clip.upload?.file)
+        clip.setRemovesSound(true)
+        await until { isReady(clip) }
+        try FileManager.default.removeItem(at: first.url)
+        clip.setRemovesSound(false)
+        #expect(clip.blocksPosting)
+        await until { isReady(clip) }
+        #expect(exists(path(clip)) && clip.upload?.file != first)
+    }
+
     // MARK: The date stamp
 
-    @Test func theStampIsInTheClipItsStillAndItsDescriptionAndAnyChangeConvertsAgain() async throws {
+    @Test func theStampIsInTheClipItsStillAndItsDescriptionAndANewOneConvertsAgain() async throws {
         let conversions = Conversions()
         let clip = clip(conversions)
         clip.fit(.bytes(5_000_000, takesPoster: true), blygTitle: "Sample")
@@ -391,8 +666,8 @@ struct PickedClipTests {
         await until { isReady(clip) }
         #expect(conversions.stamps.last??.corner == .topLeft)
         clip.restamp { $0.setOn(false) }
-        await until { isReady(clip) }
-        #expect(conversions.stamps == [nil, StampDrawing(lines: [line], corner: .bottomRight), StampDrawing(lines: [line], corner: .topLeft), nil])
+        #expect(isReady(clip), "the clip from before the stamp")
+        #expect(conversions.stamps == [nil, StampDrawing(lines: [line], corner: .bottomRight), StampDrawing(lines: [line], corner: .topLeft)])
         #expect(clip.upload?.poster == plainStill && clip.upload?.alt == "The pier")
         clip.restamp { $0.setCorner(.topRight) }
         #expect(isReady(clip), "with the stamp off its corner changes nothing")
