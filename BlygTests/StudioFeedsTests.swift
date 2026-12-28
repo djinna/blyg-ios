@@ -389,6 +389,32 @@ struct StudioFeedsTests {
         #expect(feed.failure == nil && feed.moreFailure == nil)
     }
 
+    /// Intent: "When Studio changes so fast that not even the first page comes, and there's nothing to scroll on to, the feed
+    /// says its posts are old rather than that they're everything." True of a feed read to its end and of one just opened
+    /// from what was saved.
+    @Test(arguments: [false, true])
+    func aFirstPageThatNeverComesIsSaidWhereScrollingCantReadOn(openedFromSaved: Bool) async throws {
+        let pages = StudioAnswers.pages(of: 60, path: "reading?limit=50")
+        let (model, transport) = try await studio(manage: true, answers: pages)
+        var feed = try #require(model.reader.feed)
+        #expect(feed.rows.count == 60 && !feed.hasMore)
+        transport.set(Self.readingKey, Self.expired)
+        if openedFromSaved {
+            await model.reader.show(.feed)
+            feed = try #require(model.reader.feed)
+        } else {
+            await feed.read()
+        }
+        #expect(feed.rows.count == 60 && !feed.hasMore && !feed.loading)
+        #expect(feed.failure != nil)
+
+        let new = StudioAnswers.imported(Self.radio, "Small Radio", "l0-new", "2026-12-28T10:00:00Z", "https://smallradio.example/3", "Radio three")
+        let first = try #require(pages[Self.readingKey])
+        transport.set(Self.readingKey, (200, first.1.replacingOccurrences(of: #"{"items":["#, with: #"{"items":[\#(new),"#)))
+        await feed.read()
+        #expect(feed.rows.count == 61 && feed.failure == nil)
+    }
+
     /// Only the expired cursor is quiet. Anything else that stops the feed's reading is said, as it always was.
     @Test(arguments: [
         (401, #"{"code":"unauthorized","message":"no"}"#, "Your Studio didn't accept this token. It may have ended: connect again with a new one."),

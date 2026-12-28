@@ -433,10 +433,11 @@ final class StudioFeed {
             failure = nil
             await rebuild()
             try await fill(from: source, reader, sequence: mine)
-        } catch let error as StudioError where error.code == "cursor-expired" && !shown.isEmpty {
+        } catch let error as StudioError where error.code == "cursor-expired" && !shown.isEmpty && hasMore {
             // Changed again while it was read, or twice while Studio put the first page together: it's looking for new posts,
             // and each blyg it finishes counts as a change. Nothing is wrong. What was read shows above what was showing, and
-            // scrolling to the end reads on.
+            // scrolling to the end reads on. With no cursor to read on from, as when a saved feed's first page never came, the
+            // posts would stay old and nothing would say so: that's a failure like any other.
             guard mine == sequence, reader.isCurrent(source) else { return false }
             failure = nil
             await rebuild()
