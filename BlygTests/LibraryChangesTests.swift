@@ -102,6 +102,15 @@ struct LibraryChangesTests {
         #expect(store.load() == (library, .loaded))
     }
 
+    /// A new member is safe either way, but if a refresh brings it and `LibraryChanges` doesn't say so, refreshes go back to
+    /// writing everything. Decide there, then add it here.
+    @Test func everyMemberOfABlygHasBeenThoughtAbout() throws {
+        let broughtByARefresh = ["lastRefresh", "manifest", "lastError", "items", "feed", "publicTheme"]
+        let writtenWhole = ["origin", "addedAt", "postingAPI", "studioAccess", "followsOffered"]
+        let members = Mirror(reflecting: try SavedBlyg.sample()).children.compactMap(\.label)
+        #expect(Set(members) == Set(broughtByARefresh + writtenWhole))
+    }
+
     @Test func everyFileHasASecondCopyProtectedTheSame() throws {
         let (store, _, _) = try refreshed()
         #expect(try Data(contentsOf: store.backupURL) == Data(contentsOf: store.fileURL))
