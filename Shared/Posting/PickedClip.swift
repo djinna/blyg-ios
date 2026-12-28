@@ -39,6 +39,7 @@ final class PickedClip: Identifiable {
     @ObservationIgnored private var shrinking: (size: ClipPrep.Size, copy: Task<SmallCopy?, Never>)?
     @ObservationIgnored private let shrink: (ClipSource, ClipPrep.Size) async throws -> SmallCopy?
     @ObservationIgnored private let convert: (ClipSource, Int, Bool, StampDrawing?) async throws -> PreparedClip
+    @ObservationIgnored private let mute: (PreparedClip, Int) async throws -> PreparedClip?
 
     /// What a conversion was asked for. The same again gives the same file.
     private struct Wanted: Equatable {
@@ -51,7 +52,9 @@ final class PickedClip: Identifiable {
     init(load: @escaping (_ started: @escaping @Sendable (Progress) -> Void) async throws -> TemporaryFile, stamp: PhotoStamp = PhotoStamp(),
          convert: @escaping (ClipSource, Int, Bool, StampDrawing?) async throws -> PreparedClip = {
              try await ClipPrep.convert($0, maxBytes: $1, removingSound: $2, stamp: $3)
-         }, shrink: @escaping (ClipSource, ClipPrep.Size) async throws -> SmallCopy? = { try await ClipPrep.small(of: $0, size: $1) }) {
+         }, shrink: @escaping (ClipSource, ClipPrep.Size) async throws -> SmallCopy? = { try await ClipPrep.small(of: $0, size: $1) },
+         mute: @escaping (PreparedClip, Int) async throws -> PreparedClip? = { try await ClipPrep.withoutSound($0, maxBytes: $1) }) {
+        self.mute = mute
         self.shrink = shrink
         self.convert = convert
         reading = Task {
@@ -170,13 +173,14 @@ final class PickedClip: Identifiable {
             // A cancelled conversion takes a moment to stop, and the share sheet hasn't the memory for two. A small copy of
             // the right size is worth the wait for its end; one of another size has been cancelled.
             await previous?.value
-            let copy = await small?.copy.value
+            let muted = await withoutSound(wanted, size: size)
+            let copy = muted == nil ? await small?.copy.value : nil
             guard !Task.isCancelled else { return }
             var source = source
             source.small = copy.flatMap { $0.size == size ? $0 : nil }
             let next: Status
             do {
-                let made = try await convert(source, wanted.maxBytes, wanted.removesSound, wanted.stamp)
+                let made = if let muted { muted } else { try await convert(source, wanted.maxBytes, wanted.removesSound, wanted.stamp) }
                 finished = finished.suffix(3) + [(wanted, made)]
                 next = .ready(made)
             } catch ClipPrep.Failure.tooLong(let fits) {
@@ -190,6 +194,14 @@ final class PickedClip: Identifiable {
             status = next
             if case .ready = next, stamp.isPossible, shrinking == nil, let size { shrinkForLater(size) }
         }
+    }
+
+    /// The same clip already made with its sound has the picture wanted, so that's copied. It's so little work that it needn't
+    /// wait for the small copy. Nil when there's none, or it can't be copied, or there's room for a larger size without the sound.
+    private func withoutSound(_ wanted: Wanted, size: ClipPrep.Size?) async -> PreparedClip? {
+        let withSound = Wanted(maxBytes: wanted.maxBytes, removesSound: false, stamp: wanted.stamp)
+        guard wanted.removesSound, !Task.isCancelled, let made = finished.first(where: { $0.wanted == withSound })?.made, made.size == size else { return nil }
+        return try? await mute(made, wanted.maxBytes)
     }
 
     private func shrinkForLater(_ size: ClipPrep.Size) {
