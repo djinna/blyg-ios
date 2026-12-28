@@ -108,7 +108,7 @@ struct StudioFeedsTests {
                tokens: any TokenStore = MemoryTokenStore(), follows: any FollowStore = MemoryFollowStore(),
                cache: ReadingCache = ReadingCache(), pace: Duration = .zero) -> LibraryModel {
         let model = LibraryModel(store: store, fetcher: fetcher, tokens: tokens, follows: follows, transport: transport,
-                                 buildTimeline: { $0.timeline(now: feedNow) }, readingCache: cache, studioFollowPace: pace)
+                                 buildTimeline: { $0.timeline(now: feedNow, reusing: $1) }, readingCache: cache, studioFollowPace: pace)
         model.reader.looksAgainAfter = []
         return model
     }
@@ -355,6 +355,82 @@ struct StudioFeedsTests {
         await feed.loadMore()
         #expect(titles(model) == ["Oak Notes", "Small Radio"])
         #expect(!feed.hasMore && !feed.loading && feed.failure == nil && feed.moreFailure == nil)
+    }
+
+    static let expired = (409, #"{"code":"cursor-expired","message":"Collection changed; restart from its first page"}"#)
+
+    /// Intent: "While Studio looks for new posts, the feed shows what it has, the new posts included, and no error: nothing
+    /// is wrong, and the rest comes as scrolling reaches it." Each blyg Studio finishes looking in expires every cursor.
+    @Test(arguments: [false, true])
+    func cursorsExpiringAgainWhileTheFeedIsReadLeaveItsPostsAndNoError(atTheFirstPageToo: Bool) async throws {
+        let pages = StudioAnswers.pages(of: 230, path: "reading?limit=50")
+        let (model, transport) = try await studio(manage: true, answers: pages)
+        let feed = try #require(model.reader.feed)
+        await feed.loadMore()
+        #expect(feed.rows.count == 230)
+
+        let new = StudioAnswers.imported(Self.radio, "Small Radio", "l0-new", "2026-12-28T10:00:00Z", "https://smallradio.example/3", "Radio three")
+        let first = try #require(pages[Self.readingKey])
+        let fresh = (200, first.1.replacingOccurrences(of: #"{"items":["#, with: #"{"items":[\#(new),"#))
+        transport.set(Self.readingKey, atTheFirstPageToo ? Self.expired : fresh)
+        transport.queue(Self.readingKey, [first, fresh].suffix(atTheFirstPageToo ? 1 : 2))
+        transport.set(Self.readingKey + "&cursor=c50", Self.expired)
+        await feed.read()
+        #expect(feed.failure == nil && feed.moreFailure == nil && !feed.loading)
+        #expect(feed.rows.count == 231 && Set(feed.rows.map(\.id)).count == 231)
+        #expect(feed.rows.first?.excerpt.hasPrefix("Radio three") == true)
+        #expect(feed.hasMore)
+
+        // Studio is done: reaching the end reads the feed through, and it's as Studio has it.
+        transport.set(Self.readingKey, fresh)
+        for (key, page) in pages where key != Self.readingKey { transport.set(key, page) }
+        while feed.hasMore, feed.failure == nil, feed.moreFailure == nil { await feed.loadMore() }
+        #expect(feed.rows.map(\.document.id) == ["l0-new"] + (0..<230).map { "l0-\($0)" })
+        #expect(feed.failure == nil && feed.moreFailure == nil)
+    }
+
+    /// Intent: "When Studio changes so fast that not even the first page comes, and there's nothing to scroll on to, the feed
+    /// says its posts are old rather than that they're everything." True of a feed read to its end and of one just opened
+    /// from what was saved.
+    @Test(arguments: [false, true])
+    func aFirstPageThatNeverComesIsSaidWhereScrollingCantReadOn(openedFromSaved: Bool) async throws {
+        let pages = StudioAnswers.pages(of: 60, path: "reading?limit=50")
+        let (model, transport) = try await studio(manage: true, answers: pages)
+        var feed = try #require(model.reader.feed)
+        #expect(feed.rows.count == 60 && !feed.hasMore)
+        transport.set(Self.readingKey, Self.expired)
+        if openedFromSaved {
+            await model.reader.show(.feed)
+            feed = try #require(model.reader.feed)
+        } else {
+            await feed.read()
+        }
+        #expect(feed.rows.count == 60 && !feed.hasMore && !feed.loading)
+        #expect(feed.failure != nil)
+
+        let new = StudioAnswers.imported(Self.radio, "Small Radio", "l0-new", "2026-12-28T10:00:00Z", "https://smallradio.example/3", "Radio three")
+        let first = try #require(pages[Self.readingKey])
+        transport.set(Self.readingKey, (200, first.1.replacingOccurrences(of: #"{"items":["#, with: #"{"items":[\#(new),"#)))
+        await feed.read()
+        #expect(feed.rows.count == 61 && feed.failure == nil)
+    }
+
+    /// Only the expired cursor is quiet. Anything else that stops the feed's reading is said, as it always was.
+    @Test(arguments: [
+        (401, #"{"code":"unauthorized","message":"no"}"#, "Your Studio didn't accept this token. It may have ended: connect again with a new one."),
+        (409, #"{"code":"conflict","message":"Something else is in the way"}"#, "Something else is in the way"),
+        (429, #"{"code":"rate-limit","message":"API work budget exceeded"}"#, "API work budget exceeded"),
+        (500, #"{"code":"internal","message":"Studio broke"}"#, "Studio broke"),
+        (-1, "", "Couldn't reach your Studio."),
+    ], [false, true])
+    func anyOtherFailureWhileTheFeedIsReadIsStillShown(answer: (Int, String, String), afterStartingAgain: Bool) async throws {
+        let (model, transport) = try await studio(manage: true, answers: StudioAnswers.pages(of: 230, path: "reading?limit=50"))
+        let feed = try #require(model.reader.feed)
+        transport.queue(Self.readingKey + "&cursor=c50", afterStartingAgain ? [Self.expired] : [])
+        transport.set(Self.readingKey + "&cursor=c50", (answer.0, answer.1))
+        await feed.read()
+        #expect(feed.failure?.hasPrefix(answer.2) == true)
+        #expect(feed.rows.count == 200 && !feed.loading)
     }
 
     @Test func theRowsShowingStayWhileTheFeedIsReadAgain() async throws {

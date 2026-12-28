@@ -10,7 +10,7 @@ extension LibraryModel {
     /// A model that keeps nothing on disk and measures the feed's window from `feedNow`.
     convenience init(inMemoryWith fetcher: any Fetching, tokens: any TokenStore = MemoryTokenStore(),
                      transport: any HTTPTransport = URLSessionTransport()) {
-        self.init(store: nil, fetcher: fetcher, tokens: tokens, transport: transport, buildTimeline: { $0.timeline(now: feedNow) })
+        self.init(store: nil, fetcher: fetcher, tokens: tokens, transport: transport, buildTimeline: { $0.timeline(now: feedNow, reusing: $1) })
     }
 }
 
@@ -255,7 +255,7 @@ final class TimelineCounter: @unchecked Sendable {
         return hold
     }
 
-    func build(_ library: Library) -> [TimelineEntry] {
+    func build(_ library: Library, showing shown: [TimelineEntry]) -> [TimelineEntry] {
         let main = onMainThread()
         let start = ContinuousClock.now
         let hold = lock.withLock { () -> Hold? in
@@ -264,7 +264,7 @@ final class TimelineCounter: @unchecked Sendable {
             return self.hold
         }
         hold?.wait()
-        let built = library.timeline(now: feedNow)
+        let built = library.timeline(now: feedNow, reusing: shown)
         lock.withLock { times.append((start, .now)) }
         return built
     }
