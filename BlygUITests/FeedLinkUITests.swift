@@ -75,4 +75,31 @@ final class FeedLinkUITests: XCTestCase {
         row.tap()
         XCTAssertTrue(app.wait(for: .runningBackground, timeout: 10), "a plain feed's entry opens outside the app")
     }
+
+    /// A long press on a plain feed's entry offers Reply, Share and Open in Safari, in that order, and Reply only while
+    /// there's a blyg to post to.
+    @MainActor
+    func testAPlainFeedRowsMenu() throws {
+        for connected in [false, true] {
+            let app = launch(["-seedFeed", "https://feeds.example/feed.xml"] + (connected ? ["-connectToken", "fixture-token"] : []))
+            let row = app.buttons.matching(NSPredicate(format: "identifier == 'timelineRow' AND label CONTAINS %@", "Notes on pressing flowers")).firstMatch
+            XCTAssertTrue(row.waitForExistence(timeout: 30), "the feed entry is in the feed:\n\(app.debugDescription)")
+            if connected { XCTAssertTrue(app.buttons["composeButton"].waitForExistence(timeout: 15), "the blyg is connected") }
+            row.press(forDuration: 1.2)
+            let safari = app.buttons["Open in Safari"].firstMatch
+            XCTAssertTrue(safari.waitForExistence(timeout: 10), app.debugDescription)
+            let share = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Share'")).firstMatch
+            let reply = app.buttons["feedReplyButton"].firstMatch
+            XCTAssertLessThan(share.frame.minY, safari.frame.minY)
+            XCTAssertEqual(reply.exists, connected)
+            if connected {
+                XCTAssertLessThan(reply.frame.minY, share.frame.minY)
+                reply.tap()
+                XCTAssertTrue(app.navigationBars["Reply"].waitForExistence(timeout: 10), app.debugDescription)
+                XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "Notes on pressing flowers")).firstMatch.exists,
+                              "the composer shows what is replied to:\n\(app.debugDescription)")
+            }
+            app.terminate()
+        }
+    }
 }
