@@ -35,6 +35,9 @@ nonisolated struct SavedBlyg: Codable, Sendable, Equatable, Identifiable {
     /// The color this blyg's own Studio gives its public pages, read from its `style.css` (see `PublicTheme`). Nil for
     /// a blyg that isn't a Studio, and for a file saved before this existed.
     var publicTheme: PublicTheme?
+    /// For asking whether the blyg has changed since its last refresh (see `Syncer`). Nil for a plain feed, which keeps
+    /// its own (`FeedSource`), and for a file saved before this existed; a build from before it drops them on its next save.
+    var validators: SyncValidators?
 
     var id: URL { origin }
 
@@ -53,6 +56,41 @@ nonisolated struct FeedSource: Codable, Sendable, Equatable {
     /// For asking the feed whether it has changed: a 304 costs nothing to send (Studio asks the same way).
     var etag: String?
     var lastModified: String?
+}
+
+/// What a blyg's files are asked with at the next refresh (spec §12.3).
+nonisolated struct SyncValidators: Codable, Sendable, Equatable {
+    /// Goes with the saved `manifest`, which stands in for the file when it hasn't changed. So a member this app starts
+    /// to read is first filled in when the file next changes, as it does with each post.
+    var manifest: Validator?
+    /// Kept only while every post the index lists is saved at its listed version: "unchanged" then means nothing to
+    /// fetch. Whatever takes a post out of `items`, or puts an older one in, must drop this too.
+    var index: Validator?
+}
+
+/// One file's validators, as its server sent them, and the address they're for.
+nonisolated struct Validator: Codable, Sendable, Equatable {
+    var url: URL
+    var etag: String?
+    var lastModified: String?
+
+    /// Nil when the server sent none: then the file is fetched whole each time.
+    init?(of result: FetchResult, from url: URL) {
+        guard result.etag != nil || result.lastModified != nil else { return nil }
+        self.url = url
+        etag = result.etag
+        lastModified = result.lastModified
+    }
+
+    var headers: [String: String] {
+        var headers: [String: String] = [:]
+        if let etag { headers["If-None-Match"] = etag }
+        if let lastModified { headers["If-Modified-Since"] = lastModified }
+        return headers
+    }
+
+    /// Itself for the address it came from, nil for any other.
+    func asked(of url: URL) -> Validator? { self.url == url ? self : nil }
 }
 
 nonisolated struct SavedItem: Codable, Sendable, Equatable {
