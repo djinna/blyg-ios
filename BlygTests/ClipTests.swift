@@ -102,6 +102,40 @@ struct ClipPrepTests {
         }
     }
 
+    /// The second stamp on a 4K clip starts from the small copy, and must come out as if it hadn't.
+    @Test(arguments: [false, true])
+    func aStampPutOnTheSmallCopyIsTheSameClip(upright: Bool) async throws {
+        var source = try await ClipPrep.inspect(SeededClip.make(seconds: 1, width: 3840, height: 2160, upright: upright))
+        let stamp = StampDrawing(lines: ["Dec 6, 2026 · 4:31 PM"], corner: .bottomLeft)
+        let size = try #require(ClipPrep.size(seconds: source.seconds, maxBytes: Self.sevenMB, hasSound: true))
+        let direct = try await ClipPrep.convert(source, maxBytes: Self.sevenMB, removingSound: false, stamp: stamp)
+        let small = try #require(try await ClipPrep.small(of: source, size: size))
+        #expect(try await tracks(small.file, .audio).isEmpty)
+        #expect(try await tracks(small.file, .metadata).isEmpty)
+        source.small = small
+        let made = try await ClipPrep.convert(source, maxBytes: Self.sevenMB, removingSound: false, stamp: stamp)
+
+        #expect(made.label == direct.label && made.lines == 720 && made.file.byteCount <= Self.sevenMB)
+        #expect(try await tracks(made.file, .audio).count == 1)
+        #expect(try await !ClipPrep.saysWhere(AVURLAsset(url: made.file.url)))
+        let length = try await AVURLAsset(url: made.file.url).load(.duration).seconds, before = try await AVURLAsset(url: direct.file.url).load(.duration).seconds
+        #expect(abs(length - before) < 0.05)
+        for second in [0.0, 0.5, 0.95] {
+            let one = try await frame(of: made.file, at: second), other = try await frame(of: direct.file, at: second)
+            #expect(one.size == other.size && (one.size.height > one.size.width) == upright)
+            let a = try words(in: one), b = try words(in: other)
+            #expect(!a.isNull && abs(a.minX - b.minX) < 0.01 && abs(a.maxX - b.maxX) < 0.01 && abs(a.minY - b.minY) < 0.01 && abs(a.maxY - b.maxY) < 0.01, "\(a) against \(b)")
+        }
+        // A copy of another size isn't used: this one would come out at 720 lines too if it were.
+        let long = ClipSource(file: source.file, seconds: 20, hasSound: true, metadata: source.metadata, still: nil, small: small)
+        #expect(try await ClipPrep.convert(long, maxBytes: Self.sevenMB, removingSound: false).lines == 540)
+    }
+
+    @Test func aClipThatsQuickToReadGetsNoSmallCopy() async throws {
+        let source = try await ClipPrep.inspect(SeededClip.make(seconds: 0.2, width: 1920, height: 1080))
+        #expect(try await ClipPrep.small(of: source, size: ClipPrep.sizes[0]) == nil)
+    }
+
     @Test func aHardStampedClipStillFitsATightLimit() async throws {
         let source = try await ClipPrep.inspect(SeededClip.make(seconds: 4, width: 1280, height: 720, noisy: true))
         let made = try await ClipPrep.convert(source, maxBytes: ClipLimit.megabyte, removingSound: false, stamp: StampDrawing(lines: ["Dec 6, 2026"], corner: .topLeft))
@@ -297,16 +331,26 @@ struct PickedClipTests {
         var asked: [(maxBytes: Int, removingSound: Bool)] = []
         var stamps: [StampDrawing?] = []
         var gate: Gate?
+        /// The small copies asked for, and whether each conversion was given one.
+        var copies: [ClipPrep.Size] = []
+        var fromCopy: [Bool] = []
+        var copyGate: Gate?
     }
 
     private func clip(_ conversions: Conversions, seconds: Double = 1, stamp: PhotoStamp = PhotoStamp(), dated: Bool = true) -> PickedClip {
         PickedClip(load: { _ in try await SeededClip.make(seconds: seconds, dated: dated) }, stamp: stamp, convert: { source, maxBytes, removingSound, stamp in
             conversions.asked.append((maxBytes, removingSound))
             conversions.stamps.append(stamp)
+            conversions.fromCopy.append(source.small != nil)
             await conversions.gate?.wait()
             try Task.checkCancellation()
             if source.seconds > 1.5 { throw ClipPrep.Failure.tooLong(fits: 61) }
             return PreparedClip(file: source.file, seconds: source.seconds, lines: 720)
+        }, shrink: { source, size in
+            conversions.copies.append(size)
+            await conversions.copyGate?.wait()
+            try Task.checkCancellation()
+            return SmallCopy(file: source.file, size: size)
         })
     }
 
@@ -399,6 +443,39 @@ struct PickedClipTests {
         #expect(clip.upload?.poster == plainStill && clip.upload?.alt == "The pier")
         clip.restamp { $0.setCorner(.topRight) }
         #expect(isReady(clip), "with the stamp off its corner changes nothing")
+    }
+
+    /// The first conversion reads the original, for the best picture. The copy is made once it's ready, and the next stamp waits for it.
+    @Test func laterStampsStartFromOneSmallCopy() async throws {
+        let conversions = Conversions(), gate = Gate()
+        conversions.copyGate = gate
+        let clip = clip(conversions)
+        clip.fit(.bytes(5_000_000, takesPoster: false), blygTitle: "Sample")
+        await until { isReady(clip) && conversions.copies.count == 1 }
+        #expect(!clip.blocksPosting, "the copy is for later, so Post doesn't wait for it")
+        clip.restamp { $0.setOn(true) }
+        clip.restamp { $0.setCorner(.topLeft) }
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(conversions.asked.count == 1 && clip.blocksPosting, "never both at once")
+        gate.release()
+        await until { isReady(clip) }
+        clip.restamp { $0.setCorner(.topRight) }
+        await until { isReady(clip) }
+        #expect(conversions.fromCopy == [false, true, true] && conversions.copies == [ClipPrep.sizes[0]])
+        #expect(conversions.stamps.map { $0?.corner } == [nil, .topLeft, .topRight])
+
+        // A much smaller blyg wants another size, so it's read from the original again and gets a copy of its own.
+        clip.fit(.bytes(300_000, takesPoster: false), blygTitle: "Small")
+        await until { isReady(clip) && conversions.copies.count == 2 }
+        #expect(conversions.fromCopy.last == false && conversions.copies.last != ClipPrep.sizes[0])
+    }
+
+    @Test func aVideoThatCantBeStampedGetsNoSmallCopy() async throws {
+        let conversions = Conversions(), clip = clip(conversions, dated: false)
+        clip.fit(.assumed, blygTitle: "Sample")
+        await until { isReady(clip) }
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(conversions.copies.isEmpty)
     }
 
     @Test func aRememberedStampIsThereFromTheStartAndAVideoWithNoDateGetsNone() async throws {
