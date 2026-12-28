@@ -30,6 +30,10 @@ final class StudioReader {
     /// Studio's answer to "look for new posts now" comes before it has looked, so the feed is read again this long after.
     @ObservationIgnored var looksAgainAfter: [Duration] = [.seconds(4), .seconds(12)]
 
+    /// The clock and the pause that `StudioFeed.pauseWhileStudioLooks` goes by.
+    @ObservationIgnored var now: () -> ContinuousClock.Instant = { .now }
+    @ObservationIgnored var wait: (Duration) async -> Void = { try? await Task.sleep(for: $0) }
+
     /// The connected Studio being read, as the library holds it: no Keychain, so views may ask on every redraw.
     @ObservationIgnored var studio: () -> SavedBlyg? = { nil }
     @ObservationIgnored var connection: () -> Connection? = { nil }
@@ -367,6 +371,8 @@ final class StudioFeed {
     @ObservationIgnored private var etag: String?
     /// Counts the reads from the top, so a page on its way for an earlier one isn't added to a later one.
     @ObservationIgnored private var sequence = 0
+    /// When scrolling began to find the cursor expired time after time, and when the feed was last read again for it.
+    @ObservationIgnored private var expiring: (since: ContinuousClock.Instant, last: ContinuousClock.Instant)?
     @ObservationIgnored private weak var reader: StudioReader?
 
     init(lens: ReadingLens, connection: StudioReader.Connection, reader: StudioReader) {
@@ -427,6 +433,14 @@ final class StudioFeed {
             failure = nil
             await rebuild()
             try await fill(from: source, reader, sequence: mine)
+        } catch let error as StudioError where error.code == "cursor-expired" && !shown.isEmpty && hasMore {
+            // Changed again while it was read, or twice while Studio put the first page together: it's looking for new posts,
+            // and each blyg it finishes counts as a change. Nothing is wrong. What was read shows above what was showing, and
+            // scrolling to the end reads on. With no cursor to read on from, as when a saved feed's first page never came, the
+            // posts would stay old and nothing would say so: that's a failure like any other.
+            guard mine == sequence, reader.isCurrent(source) else { return false }
+            failure = nil
+            await rebuild()
         } catch {
             guard mine == sequence, reader.isCurrent(source) else { return false }
             failure = StudioReader.describe(error)
@@ -512,11 +526,26 @@ final class StudioFeed {
             }
             await rebuild()
         } catch let error as StudioError where error.status == 409 {
-            if mine == sequence, reader.isCurrent(source) { await read() }
+            await pauseWhileStudioLooks()
+            guard mine == sequence, reader.isCurrent(source) else { return }
+            await read()
+            expiring?.last = reader.now()
         } catch {
             guard mine == sequence, reader.isCurrent(source) else { return }
             moreFailure = StudioReader.describe(error)
         }
+    }
+
+    /// While Studio looks for new posts, each blyg it finishes expires the cursor, and with many blygs every read is cut off
+    /// until it's done. The feed is read again at once for the first three seconds of that. From then on each time waits a
+    /// tenth of how long it has gone on, a second at most: less asked of Studio, which answers 600 requests a minute, for
+    /// little added to the wait.
+    private func pauseWhileStudioLooks() async {
+        guard let reader else { return }
+        let now = reader.now()
+        guard let run = expiring, now - run.last < .seconds(5) else { return expiring = (now, now) }
+        let soFar = now - run.since
+        if soFar > .seconds(3) { await reader.wait(min(soFar / 10, .seconds(1))) }
     }
 
     /// Takes the Studio's new list: its names, and without the posts of what it has let go.
