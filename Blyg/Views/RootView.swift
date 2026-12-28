@@ -66,6 +66,7 @@ struct RootView: View {
             ComposerView()
         }
         .task { await launch() }
+        .task { SparePostPage.shared.start() }
         .onChange(of: scenePhase) { _, phase in
             if phase == .background {
                 wasInBackground = true
