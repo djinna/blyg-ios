@@ -35,6 +35,8 @@ nonisolated struct LibraryStore: LibraryPersisting {
         var saveID: String
         var file: FileStamp?
         var backup: FileStamp?
+        /// Whether the backup is known to be the same file. Not after a launch, until the first save has read both.
+        var isBackedUp: Bool
     }
 
     static func appSupport() -> LibraryStore {
@@ -52,9 +54,8 @@ nonisolated struct LibraryStore: LibraryPersisting {
             known[directory] = nil
             let file = FileStamp(fileURL), backup = FileStamp(backupURL)
             if let found = read(fileURL) {
-                // Unless the backup is this same file, the next save writes everything, and that makes it one.
-                if let saveID = found.saveID, backupIsCopy() {
-                    known[directory] = OnDisk(library: found.library, saveID: saveID, file: file, backup: backup)
+                if let saveID = found.saveID {
+                    known[directory] = OnDisk(library: found.library, saveID: saveID, file: file, backup: backup, isBackedUp: false)
                 }
                 return (withChanges(found), .loaded)
             }
@@ -72,7 +73,9 @@ nonisolated struct LibraryStore: LibraryPersisting {
     func save(_ library: Library) throws {
         try Self.known.withLock { known in
             if let was = known[directory], let written = was.file?.modified, abs(written.timeIntervalSinceNow) < 86_400,
-               was.file == FileStamp(fileURL), was.backup == FileStamp(backupURL), let changes = changes(from: was, to: library) {
+               was.file == FileStamp(fileURL), was.backup == FileStamp(backupURL), let changes = changes(from: was, to: library),
+               was.isBackedUp || FileManager.default.contentsEqual(atPath: path(fileURL), andPath: path(backupURL)) {
+                known[directory]?.isBackedUp = true
                 return try write(changes, to: backupChangesURL, changesURL)
             }
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -83,7 +86,7 @@ nonisolated struct LibraryStore: LibraryPersisting {
             // Closed between the two, library.json and its changes are still as they were.
             try write(data, to: backupURL, fileURL)
             for url in [changesURL, backupChangesURL] { try? FileManager.default.removeItem(at: url) } // they're in it now
-            known[directory] = OnDisk(library: library, saveID: saveID, file: FileStamp(fileURL), backup: FileStamp(backupURL))
+            known[directory] = OnDisk(library: library, saveID: saveID, file: FileStamp(fileURL), backup: FileStamp(backupURL), isBackedUp: true)
         }
     }
 
@@ -152,19 +155,19 @@ nonisolated struct LibraryStore: LibraryPersisting {
 
     /// The library of a file, with the changes that belong to it, from whichever of their two copies is good.
     private func withChanges(_ file: File) -> Library {
-        guard let saveID = file.saveID else { return file.library }
-        for url in [changesURL, backupChangesURL] {
-            if let data = try? Data(contentsOf: url), let library = LibraryChanges(data, for: saveID)?.applied(to: file.library) { return library }
+        var sizes: [Int] = []
+        for url in [changesURL, backupChangesURL] where FileStamp(url) != nil {
+            let data = (try? Data(contentsOf: url)) ?? Data()
+            if let saveID = file.saveID, let library = LibraryChanges(data, for: saveID)?.applied(to: file.library) { return library }
+            sizes.append(data.count)
+        }
+        if let size = sizes.max() {
+            Log.store.error("library.changes (\(size) bytes) is damaged, or goes with another library.json; loaded without it")
         }
         return file.library
     }
 
-    /// Told by their sizes and last bytes, where the `saveID` is: reading both whole would double what a launch reads.
-    private func backupIsCopy() -> Bool {
-        guard let file = try? Data(contentsOf: fileURL, options: .alwaysMapped),
-              let backup = try? Data(contentsOf: backupURL, options: .alwaysMapped) else { return false }
-        return file.count == backup.count && file.suffix(200) == backup.suffix(200)
-    }
+    private func path(_ url: URL) -> String { url.path(percentEncoded: false) }
 
     private func setAside(_ url: URL) {
         let stamp = Int(Date.now.timeIntervalSince1970)

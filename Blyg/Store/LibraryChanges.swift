@@ -12,8 +12,8 @@ nonisolated struct LibraryChanges: Codable {
     private var refreshed: [Int: Date] = [:]
 
     /// Nil when library.json has to be written whole. That's for any change a refresh doesn't bring (what's followed,
-    /// connected or chosen, and any member this doesn't know of), and when a post library.json has is edited or taken
-    /// away (§13.4): then its text has to leave the disk.
+    /// connected or chosen, and any member this doesn't know of), and when something library.json has in an author's own
+    /// words is edited or taken away, a post (§13.4) or the blyg's name: then the old words have to leave the disk.
     init?(from old: Library, to new: Library, base: String) {
         self.base = base
         var oldRest = old, newRest = new
@@ -27,18 +27,28 @@ nonisolated struct LibraryChanges: Codable {
                 if was.lastRefresh == now.lastRefresh { continue }
                 if let at = now.lastRefresh { refreshed[place] = at; continue }
             }
-            expected.manifest = now.manifest
+            expected.manifest.updated = now.manifest.updated // the rest is the author's to change, and rarely does
             expected.lastError = now.lastError
             expected.items = now.items
-            expected.feed = now.feed
+            expected.feed?.etag = now.feed?.etag
+            expected.feed?.lastModified = now.feed?.lastModified
             expected.publicTheme = now.publicTheme
-            guard expected == now, was.isFeed == now.isFeed, was.items.allSatisfy({ id, item in
-                now.items[id].map { item.document == nil || $0.document == item.document } ?? false
-            }) else { return nil }
+            guard expected == now, was.items.allSatisfy({ Self.isKept($1, in: now.items[$0]) }) else { return nil }
             var change = now
             change.items = now.items.filter { was.items[$0.key] != $0.value }
             blygs[place] = change
         }
+    }
+
+    /// Whether all that a saved post says is still there. A newer version may say the same.
+    private static func isKept(_ was: SavedItem, in now: SavedItem?) -> Bool {
+        guard let now else { return false }
+        var expected = was
+        expected.kind = now.kind
+        expected.version = now.version
+        expected.versionSeenAt = now.versionSeenAt
+        if was.document == nil { expected.document = now.document }
+        return expected == now
     }
 
     /// Nil if they aren't changes to this library.

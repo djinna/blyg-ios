@@ -1,4 +1,5 @@
 import Foundation
+import OSLog
 import Testing
 @testable import Blyg
 
@@ -26,9 +27,14 @@ struct LibraryChangesTests {
         })
     }
 
-    /// What a refresh does: a new post on two blygs, and the time on all of them.
+    /// What a refresh does: a new post on two blygs, and on all of them the times and what a feed is asked with.
     private func refresh(_ library: inout Library, _ n: Int) {
-        for place in library.blygs.indices { library.blygs[place].lastRefresh = start.addingTimeInterval(Double(n)) }
+        for place in library.blygs.indices {
+            library.blygs[place].lastRefresh = start.addingTimeInterval(Double(n))
+            library.blygs[place].manifest.updated = "2026-12-01T00:00:\(n + 10)Z"
+            library.blygs[place].feed?.etag = "\"\(n)\""
+            library.blygs[place].feed?.lastModified = "\(n)"
+        }
         for place in library.blygs.indices.prefix(2) { library.blygs[place].items["new\(n)"] = item("new\(n)", "post \(n) of \(place)") }
     }
 
@@ -102,13 +108,17 @@ struct LibraryChangesTests {
         #expect(store.load() == (library, .loaded))
     }
 
-    /// A new member is safe either way, but if a refresh brings it and `LibraryChanges` doesn't say so, refreshes go back to
-    /// writing everything. Decide there, then add it here.
-    @Test func everyMemberOfABlygHasBeenThoughtAbout() throws {
-        let broughtByARefresh = ["lastRefresh", "manifest", "lastError", "items", "feed", "publicTheme"]
-        let writtenWhole = ["origin", "addedAt", "postingAPI", "studioAccess", "followsOffered"]
-        let members = Mirror(reflecting: try SavedBlyg.sample()).children.compactMap(\.label)
-        #expect(Set(members) == Set(broughtByARefresh + writtenWhole))
+    /// A new member that nobody thought about either has every refresh write everything again, or, in a type the changes
+    /// take whole, may leave an author's old words on disk. Decide which in `LibraryChanges`, then add it here.
+    @Test func everyMemberHasBeenThoughtAbout() throws {
+        func members(_ value: Any) -> Set<String> { Set(Mirror(reflecting: value).children.compactMap(\.label)) }
+        let broughtByARefresh: Set = ["lastRefresh", "manifest", "lastError", "items", "feed", "publicTheme"]
+        let writtenWhole: Set = ["origin", "addedAt", "postingAPI", "studioAccess", "followsOffered"]
+        #expect(members(try SavedBlyg.sample()) == broughtByARefresh.union(writtenWhole))
+        // Of a post, `document` may only come, and `id` is the author's. The rest is numbers and dates.
+        #expect(members(item("a", "b")) == ["kind", "version", "versionSeenAt", "id", "document"])
+        // Colors, dates and tags: nothing in words.
+        #expect(members(PublicTheme(checkedAt: start)) == ["pencilLight", "pencilDark", "checkedAt", "etag", "lastModified"])
     }
 
     @Test func everyFileHasASecondCopyProtectedTheSame() throws {
@@ -219,6 +229,35 @@ struct LibraryChangesTests {
         #expect(store.load() == (library, .loaded))
     }
 
+    /// What an author says besides posts: the old words go too, by the save that has the new ones.
+    @Test(arguments: ["title", "author's name", "bio", "author's link", "site", "feed's site", "post's id"])
+    func whatAnAuthorChangesLeavesTheDisk(_ what: String) throws {
+        let store = store()
+        var library = library()
+        func say(_ words: String) {
+            let link = URL(string: "https://\(words).example/")!
+            switch what {
+            case "title": library.blygs[1].manifest.title = words
+            case "author's name": library.blygs[1].manifest.author = Author(name: words)
+            case "bio": library.blygs[1].manifest.author = Author(name: "Sam", bio: words)
+            case "author's link": library.blygs[1].manifest.author = Author(name: "Sam", url: link.absoluteString)
+            case "site": library.blygs[1].manifest.site = link.absoluteString
+            case "feed's site": library.blygs[1].feed = FeedSource(site: link)
+            default: library.blygs[1].items["old"]?.id = words
+            }
+        }
+        say("SECRET")
+        try store.save(library)
+        refresh(&library, 1)
+        try store.save(library)
+        #expect(try files(store, with: "SECRET").contains("library.json"))
+        say("Else")
+        refresh(&library, 2)
+        try store.save(library)
+        #expect(try files(store, with: "SECRET") == [])
+        #expect(store.load() == (library, .loaded))
+    }
+
     // MARK: Closed or damaged at any point
 
     /// Every state a save cut short can leave, each with any one file missing or damaged as well: what loads is the save
@@ -296,6 +335,30 @@ struct LibraryChangesTests {
         #expect(store.load() == (whole, .loaded))
         try store.save(now)
         #expect(store.load() == (now, .loaded))
+    }
+
+    /// Damage that changes neither its size nor its end, found before library.json is needed from it.
+    @Test func aBackupDamagedInItsMiddleIsWrittenAgainAfterALaunch() throws {
+        var (store, _, library) = try refreshed()
+        var damaged = try Data(contentsOf: store.backupURL)
+        damaged[damaged.count / 2] ^= 1
+        try damaged.write(to: store.backupURL)
+        #expect(store.load() == (library, .loaded))
+        refresh(&library, 7)
+        try store.save(library)
+        #expect(try Data(contentsOf: store.backupURL) == Data(contentsOf: store.fileURL))
+        try Data("{ not json".utf8).write(to: store.fileURL)
+        #expect(store.load() == (library, .recoveredFromBackup))
+    }
+
+    /// Posts that went missing leave no other trace. Not logged when one of the two copies is good.
+    @Test(arguments: [(["library.changes"], 12_345), (["library.changes", "library.backup.changes"], 12_347)])
+    func changesThatCouldntBeUsedAreLogged(_ damaged: [String], size: Int) throws {
+        let (store, _, _) = try refreshed(), log = try OSLogStore(scope: .currentProcessIdentifier), from = log.position(date: .now)
+        for name in damaged { try Data(count: size).write(to: store.directory.appending(path: name)) }
+        _ = store.load()
+        let entries = try log.getEntries(at: from, matching: NSPredicate(format: "category == 'store'"))
+        #expect(entries.filter { $0.composedMessage.contains("library.changes (\(size) bytes)") }.count == damaged.count - 1)
     }
 
     @Test func aDamagedLibraryIsSetAsideNotOverwritten() throws {
