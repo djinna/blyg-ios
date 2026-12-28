@@ -588,9 +588,24 @@ nonisolated enum StudioRows {
                 blygs[id] = Blyg(address: address, title: StudioReader.name(of: subscription))
             }
         }
+
+        /// All that one entry's row is made from: a row needs making again only when these change. `row` sees nothing else of
+        /// the list, so a name it comes to need has to be added here, and is then compared too.
+        struct Used: Equatable {
+            var own: Blyg
+            var from: Blyg?
+            /// The name of the blyg it answers.
+            var answered: String?
+        }
+
+        func used(by entry: ReadingEntry) -> Used {
+            Used(own: own, from: entry.imported.flatMap { blygs[$0.subscriptionId] },
+                 answered: entry.inResponseTo?.sub.flatMap { $0 == ReplyQuote.ownSubscription ? own.title : blygs[$0]?.title })
+        }
     }
 
-    /// The rows with what they were made from, so reading the feed again makes only those whose entry changed.
+    /// The rows with what they were made from, so reading the feed again, or following one more blyg, makes only those whose
+    /// entry or names changed.
     struct Built: Sendable {
         var names: Names?
         var rows: [String: (entry: ReadingEntry, row: TimelineEntry?)] = [:]
@@ -599,7 +614,8 @@ nonisolated enum StudioRows {
     /// `rows` is nil when they are the ones `showing`.
     @concurrent static func make(_ entries: [ReadingEntry], names: Names, tints: [URL: BlygTint], reusing: Built,
                                  showing: [TimelineEntry]) async -> (rows: [TimelineEntry]?, built: Built) {
-        let made = reusing.names == names ? reusing.rows : [:]
+        let made = reusing.names == names ? reusing.rows
+            : reusing.rows.filter { reusing.names?.used(by: $0.value.entry) == names.used(by: $0.value.entry) }
         var built = Built(names: names)
         var rows: [TimelineEntry] = []
         for entry in entries where built.rows[entry.key] == nil {
@@ -613,10 +629,11 @@ nonisolated enum StudioRows {
     }
 
     static func row(_ entry: ReadingEntry, names: Names) -> TimelineEntry? {
+        let names = names.used(by: entry)
         guard !entry.withdrawn, let date = FeedDate.parse(entry.displayAt) else { return nil }
         let from: Names.Blyg, id: String, item: TimelineEntry.StudioItem, version: Int
         if let imported = entry.imported {
-            let known = names.blygs[imported.subscriptionId]
+            let known = names.from
             let title = imported.subscriptionTitle.trimmingCharacters(in: .whitespacesAndNewlines)
             // A post of a blyg the list doesn't name, as when it was let go a moment ago: its page still says where it's from.
             let page = imported.sourceUrl.flatMap { text in
@@ -635,9 +652,7 @@ nonisolated enum StudioRows {
         } else {
             return nil
         }
-        let answered = entry.inResponseTo.flatMap { reply in
-            reply.stub(source: reply.sub == ReplyQuote.ownSubscription ? names.own.title : reply.sub.flatMap { names.blygs[$0]?.title })
-        }
+        let answered = entry.inResponseTo.flatMap { $0.stub(source: names.answered) }
         let document = ItemDocument(id: id, kind: entry.kind, version: version, created: entry.displayAt, updated: entry.displayAt,
                                     origin: from.address.absoluteString, page: entry.imported?.sourceUrl, contentHTML: entry.contentHtml,
                                     stubOf: answered)
