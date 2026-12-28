@@ -1,11 +1,13 @@
 import AVFoundation
 import Synchronization
 import Testing
+import UIKit
 @testable import Blyg
 
 /// Video clips in a post: the conversion Jenna chose on 2026-12-27 (shrink to fit the blyg's limit, trim in Photos past
 /// about a minute, "Remove sound"), and what Studio 0.81.0 to 0.86.0 takes. The clips are generated, with a location in
-/// the places an iPhone puts one.
+/// the places an iPhone puts one. One at a time: many conversions at once starve the tests that wait on the main actor.
+@Suite(.serialized)
 struct ClipPrepTests {
     static let sevenMB = 7 * ClipLimit.megabyte
 
@@ -50,6 +52,93 @@ struct ClipPrepTests {
         #expect(made.label == "0:02 · 360p")
     }
 
+    /// The bright pixels in the lower fifth of a picture, as fractions of its size: the generated sun keeps out of there at first.
+    private func words(in picture: UIImage) throws -> CGRect {
+        let whole = try #require(picture.cgImage)
+        let (width, height) = (CGFloat(whole.width), CGFloat(whole.height))
+        let lower = try #require(whole.cropping(to: CGRect(x: 0, y: height * 0.8, width: width, height: height * 0.2)))
+        let box = try StampTests.whiteBox(UIImage(cgImage: lower))
+        guard !box.isNull else { return box }
+        return CGRect(x: box.minX / width, y: 0.8 + box.minY / height, width: box.width / width, height: box.height / height)
+    }
+
+    private func frame(of file: TemporaryFile, at seconds: Double) async throws -> UIImage {
+        let frames = AVAssetImageGenerator(asset: AVURLAsset(url: file.url))
+        frames.appliesPreferredTrackTransform = true
+        frames.requestedTimeToleranceBefore = .zero
+        frames.requestedTimeToleranceAfter = CMTime(value: 1, timescale: 10)
+        return UIImage(cgImage: try await frames.image(at: CMTime(seconds: seconds, preferredTimescale: 600)).image)
+    }
+
+    /// Way up, sound, and whether the sound is removed: the stamp mustn't bring back what the conversion drops.
+    @Test(arguments: [false, true], [(true, false), (true, true), (false, false)])
+    func aStampedClipHasTheStampWhereAPhotoHasItAndStillSaysNothingElse(upright: Bool, sound: (has: Bool, removed: Bool)) async throws {
+        let source = try await ClipPrep.inspect(SeededClip.make(seconds: 1, width: 1920, height: 1080, sound: sound.has, upright: upright))
+        #expect(source.metadata.date == ISO8601DateFormatter().date(from: "2026-12-07T00:31:00Z"))
+        let stamp = StampDrawing(lines: ["Dec 6, 2026 · 4:31 PM"], corner: upright ? .bottomLeft : .bottomRight)
+        let plain = try await ClipPrep.convert(source, maxBytes: Self.sevenMB, removingSound: sound.removed)
+        let made = try await ClipPrep.convert(source, maxBytes: Self.sevenMB, removingSound: sound.removed, stamp: stamp)
+
+        #expect(try await !ClipPrep.saysWhere(AVURLAsset(url: made.file.url)))
+        let bytes = try Data(contentsOf: made.file.url)
+        #expect(bytes.range(of: Data("+34.0083".utf8)) == nil && bytes.range(of: Data("2026-12-06".utf8)) == nil)
+        #expect(try await tracks(made.file, .metadata).isEmpty)
+        #expect(try await tracks(made.file, .audio).count == (sound.has && !sound.removed ? 1 : 0))
+        #expect(try await tracks(made.file, .video).first?.load(.formatDescriptions).first?.mediaSubType == .h264)
+        #expect(made.label == plain.label && made.lines == 720)
+        #expect(made.file.byteCount <= Self.sevenMB)
+
+        let still = try #require(source.still)
+        let onAPhoto = try words(in: stamp.draw(on: still))
+        for second in [0.0, 0.2] {
+            let picture = try await frame(of: made.file, at: second), before = try await frame(of: plain.file, at: second)
+            #expect(picture.size == before.size, "the same picture, the same way up")
+            #expect((picture.size.height > picture.size.width) == upright)
+            #expect(try words(in: before).isNull)
+            let onTheClip = try words(in: picture)
+            for (clip, photo) in [(onTheClip.minX, onAPhoto.minX), (onTheClip.maxX, onAPhoto.maxX), (onTheClip.minY, onAPhoto.minY), (onTheClip.maxY, onAPhoto.maxY)] {
+                #expect(abs(clip - photo) < 0.01, "\(onTheClip) against \(onAPhoto)")
+            }
+        }
+    }
+
+    @Test func aHardStampedClipStillFitsATightLimit() async throws {
+        let source = try await ClipPrep.inspect(SeededClip.make(seconds: 4, width: 1280, height: 720, noisy: true))
+        let made = try await ClipPrep.convert(source, maxBytes: ClipLimit.megabyte, removingSound: false, stamp: StampDrawing(lines: ["Dec 6, 2026"], corner: .topLeft))
+        #expect(made.file.byteCount <= ClipLimit.megabyte)
+    }
+
+    @Test func aVideoSaysWhenAndWhereItWasFilmedOrNothing() async throws {
+        let filmed = try await SeededClip.make(seconds: 0.2), copied = try await SeededClip.make(seconds: 0.2, dated: false)
+        let camera = await PhotoMetadata.read(from: AVURLAsset(url: filmed.url))
+        #expect(camera.timeZone == TimeZone(secondsFromGMT: -8 * 3600))
+        #expect(camera.coordinate?.latitude == 34.0083 && camera.coordinate?.longitude == -118.4987)
+        // The file's own date, today, is there to be mistaken for it.
+        let bare = await PhotoMetadata.read(from: AVURLAsset(url: copied.url))
+        #expect(FileManager.default.fileExists(atPath: copied.url.path(percentEncoded: false)) && bare.date == nil && bare.coordinate == nil)
+    }
+
+    @Test(arguments: [("2026-12-06T16:31:00-0800", "2026-12-07T00:31:00Z", -8 * 3600), ("2026-12-06T16:31:00+05:30", "2026-12-06T11:01:00Z", 19800),
+                      ("2026-12-06T16:31:00.250Z", "2026-12-06T16:31:00Z", nil), ("2026-12-06", nil, nil), ("2026", nil, nil), ("last week", nil, nil)] as [(String, String?, Int?)])
+    func aFilmingDateKeepsItsOwnClock(words: String, moment: String?, offset: Int?) {
+        let read = PhotoMetadata.filmingDate(words)
+        #expect(read?.date == moment.flatMap { ISO8601DateFormatter().date(from: $0) })
+        #expect(read?.timeZone == offset.flatMap { TimeZone(secondsFromGMT: $0) })
+    }
+
+    @Test func aFilmingDateWithNoOffsetOrAnImpossibleOneIsThePhonesClock() throws {
+        let clock = try #require(PhotoMetadata.filmingDate("2026-12-06T16:31:00")), impossible = try #require(PhotoMetadata.filmingDate("2026-12-06T16:31:00+9999"))
+        #expect(clock.timeZone == nil && impossible.timeZone == nil && clock.date == impossible.date)
+        #expect(Calendar(identifier: .gregorian).component(.hour, from: clock.date) == 16)
+    }
+
+    @Test(arguments: [("+34.0083-118.4987/", 34.0083, -118.4987), ("-33.8568+151.2153+012.500/", -33.8568, 151.2153),
+                      ("+00.0000+000.0000/", nil, nil), ("+3400.50-11829.92/", nil, nil), ("the pier", nil, nil)] as [(String, Double?, Double?)])
+    func aFilmingPlaceIsReadInDegrees(words: String, latitude: Double?, longitude: Double?) {
+        let place = PhotoMetadata.filmingPlace(words)
+        #expect(place?.latitude == latitude && place?.longitude == longitude)
+    }
+
     /// A camera's time-lapse has its notes but no sound.
     @Test func aCamerasClipWithNoSoundConvertsToo() async throws {
         let source = try await ClipPrep.inspect(SeededClip.make(seconds: 1, sound: false))
@@ -92,7 +181,7 @@ struct ClipPrepTests {
 
     @Test func thePosterIsASmallJPEGWithNoLocation() async throws {
         let source = try await ClipPrep.inspect(SeededClip.make(seconds: 2, width: 1920, height: 1080))
-        let poster = try #require(source.poster)
+        let poster = try #require(source.still.flatMap(ClipPrep.poster))
         #expect(poster.count <= ClipPrep.maxPosterBytes)
         #expect(PhotoMetadata.read(from: poster).coordinate == nil)
     }
@@ -206,12 +295,14 @@ struct PickedClipTests {
     /// The conversions asked for, answered without converting anything.
     final class Conversions {
         var asked: [(maxBytes: Int, removingSound: Bool)] = []
+        var stamps: [StampDrawing?] = []
         var gate: Gate?
     }
 
-    private func clip(_ conversions: Conversions, seconds: Double = 1) -> PickedClip {
-        PickedClip(load: { _ in try await SeededClip.make(seconds: seconds) }, convert: { source, maxBytes, removingSound in
+    private func clip(_ conversions: Conversions, seconds: Double = 1, stamp: PhotoStamp = PhotoStamp(), dated: Bool = true) -> PickedClip {
+        PickedClip(load: { _ in try await SeededClip.make(seconds: seconds, dated: dated) }, stamp: stamp, convert: { source, maxBytes, removingSound, stamp in
             conversions.asked.append((maxBytes, removingSound))
+            conversions.stamps.append(stamp)
             await conversions.gate?.wait()
             try Task.checkCancellation()
             if source.seconds > 1.5 { throw ClipPrep.Failure.tooLong(fits: 61) }
@@ -274,6 +365,73 @@ struct PickedClipTests {
         gate.release()
         await until { isReady(clip) }
         #expect(clip.removesSound)
+    }
+
+    // MARK: The date stamp
+
+    @Test func theStampIsInTheClipItsStillAndItsDescriptionAndAnyChangeConvertsAgain() async throws {
+        let conversions = Conversions()
+        let clip = clip(conversions)
+        clip.fit(.bytes(5_000_000, takesPoster: true), blygTitle: "Sample")
+        await until { isReady(clip) }
+        let plainStill = clip.upload?.poster
+        clip.alt = "The pier"
+        #expect(clip.upload?.alt == "The pier")
+
+        clip.restamp { $0.setOn(true) }
+        #expect(clip.blocksPosting && clip.upload == nil, "the clip without its stamp mustn't go")
+        await until { isReady(clip) }
+        let line = try #require(clip.stamp.dateLine)
+        #expect(conversions.stamps.last == StampDrawing(lines: [line], corner: .bottomRight))
+        #expect(clip.upload?.poster != plainStill)
+        #expect(clip.upload?.alt == "The pier. \(try #require(clip.stamp.sentence))")
+
+        clip.restamp { $0.setCorner(.topLeft) }
+        #expect(clip.blocksPosting)
+        await until { isReady(clip) }
+        #expect(conversions.stamps.last??.corner == .topLeft)
+        clip.restamp { $0.setOn(false) }
+        await until { isReady(clip) }
+        #expect(conversions.stamps == [nil, StampDrawing(lines: [line], corner: .bottomRight), StampDrawing(lines: [line], corner: .topLeft), nil])
+        #expect(clip.upload?.poster == plainStill && clip.upload?.alt == "The pier")
+        clip.restamp { $0.setCorner(.topRight) }
+        #expect(isReady(clip), "with the stamp off its corner changes nothing")
+    }
+
+    @Test func aRememberedStampIsThereFromTheStartAndAVideoWithNoDateGetsNone() async throws {
+        let choice = PhotoStamp(isOn: true, corner: .topRight, showsPlace: true)
+        let conversions = Conversions(), dated = clip(conversions, stamp: choice)
+        dated.fit(.assumed, blygTitle: "Sample")
+        await until { isReady(dated) }
+        #expect(conversions.stamps.count == 1 && conversions.stamps.last??.corner == .topRight)
+        #expect(!dated.stamp.showsPlace && dated.stamp.canShowPlace, "Place starts off")
+
+        let others = Conversions(), undated = clip(others, stamp: choice, dated: false)
+        undated.fit(.assumed, blygTitle: "Sample")
+        await until { isReady(undated) }
+        undated.restamp { $0.setOn(true) }
+        #expect(!undated.stamp.isPossible && !undated.stamp.isOn && isReady(undated))
+        #expect(others.stamps == [nil] && undated.upload?.alt == "")
+    }
+
+    @Test func postWaitsForThePlaceAndRemovingTheClipDropsTheLookup() async throws {
+        let conversions = Conversions()
+        let clip = clip(conversions, stamp: PhotoStamp(isOn: true))
+        clip.fit(.assumed, blygTitle: "Sample")
+        await until { isReady(clip) }
+        clip.restamp { _ = $0.setPlace(true) }
+        #expect(isReady(clip) && clip.blocksPosting, "nothing to convert until the name is in, and nothing goes without it")
+        clip.restamp { $0.placeAnswered(.found("Santa Monica, CA")) }
+        await until { isReady(clip) }
+        #expect(!clip.blocksPosting && conversions.stamps.count == 2)
+        #expect(conversions.stamps.last??.lines.last == "Santa Monica, CA")
+        #expect(clip.upload?.alt.hasSuffix("Santa Monica, CA.") == true)
+
+        clip.restamp { $0.placeAnswered(.failed("No")) }
+        clip.restamp { _ = $0.setPlace(true); $0.lookup = Task { try? await Task.sleep(for: .seconds(60)) } }
+        let lookup = try #require(clip.stamp.lookup)
+        clip.cancel()
+        #expect(lookup.isCancelled && clip.stamp.lookup == nil)
     }
 
     @Test func aBlygThatTakesNoClipsSaysWhyAndAnotherBlygCanStillTakeIt() async throws {

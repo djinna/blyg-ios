@@ -44,12 +44,12 @@ struct LiveClipTests {
         #expect(takesPoster)
         let original = try await SeededClip.make(seconds: 14, width: 1280, height: 720, noisy: true)
         #expect(try await ClipPrep.saysWhere(AVURLAsset(url: original.url)), "the original must have a place to lose")
-        let source = try await ClipPrep.inspect(original)
-        let clip = try await ClipPrep.convert(source, maxBytes: limit - (source.poster?.count ?? 0), removingSound: false)
+        let source = try await ClipPrep.inspect(original), poster = source.still.flatMap(ClipPrep.poster)
+        let clip = try await ClipPrep.convert(source, maxBytes: limit - (poster?.count ?? 0), removingSound: false)
         let alt = "sandbox check \(UUID().uuidString.prefix(8)) clip"
 
         let result = try await Poster(client: client, origin: LiveSandbox.origin)
-            .post(PostDraft(photos: [.clip(clip.file, alt: alt, poster: source.poster)])) { _ in }
+            .post(PostDraft(photos: [.clip(clip.file, alt: alt, poster: poster)])) { _ in }
         let item = try await call("GET", "items/\(result.id)")
         let problem: Error?
         do { try await checkPublicCopy(item.json["contentMd"] as? String ?? "", html: (item.json["published"] as? [String: Any])?["contentHtml"] as? String ?? "", sent: clip); problem = nil } catch { problem = error }

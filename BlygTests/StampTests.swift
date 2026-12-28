@@ -6,6 +6,19 @@ import UIKit
 import UniformTypeIdentifiers
 @testable import Blyg
 
+/// Each change on its own, as the controls make them.
+extension PickedPhoto {
+    mutating func setStamp(_ on: Bool) { restamp { $0.setOn(on) } }
+    mutating func setCorner(_ corner: StampCorner) { restamp { $0.setCorner(corner) } }
+    mutating func placeAnswered(_ answer: DateStamp.Place) { restamp { $0.placeAnswered(answer) } }
+    /// Whether the name now needs looking up.
+    mutating func setPlace(_ on: Bool) -> Bool {
+        var asks = false
+        restamp { asks = $0.setPlace(on) }
+        return asks
+    }
+}
+
 /// The date stamp: "Date stamp Blyglet photos with their date, time and place, in the corner you pick; uploads
 /// still carry no location data." Fixtures are drawn here; the only location is a public pier.
 @MainActor
@@ -40,7 +53,7 @@ struct StampTests {
     }
 
     /// The box around the stamp's white pixels, in pixels from the top left.
-    static func whiteBox(_ image: UIImage) throws -> CGRect {
+    nonisolated static func whiteBox(_ image: UIImage) throws -> CGRect {
         let picture = try #require(image.cgImage)
         let width = picture.width, height = picture.height
         var pixels = [UInt8](repeating: 0, count: width * height)
@@ -99,8 +112,8 @@ struct StampTests {
                                                  metadata: [kCGImagePropertyExifDictionary as String: Self.taken]))
         let plain = try PickedPhoto(takenFile: file)
         let photo = try PickedPhoto(takenFile: file, stamp: PhotoStamp(isOn: true))
-        #expect(photo.metadata.date == ISO8601DateFormatter().date(from: "2026-12-07T00:31:00Z"))
-        #expect(photo.canShowPlace, "the phone's own location stands in for the missing GPS")
+        #expect(photo.stamp.metadata.date == ISO8601DateFormatter().date(from: "2026-12-07T00:31:00Z"))
+        #expect(photo.stamp.canShowPlace, "the phone's own location stands in for the missing GPS")
         #expect(photo.stamp.isOn)
         #expect(photo.upload.data != plain.upload.data, "the stamp is drawn into the bytes that post")
         let instant = try #require(ISO8601DateFormatter().date(from: "2026-12-07T00:31:00Z"))
@@ -198,7 +211,7 @@ struct StampTests {
         #expect(!photo.stamp.isOn)
         photo.setStamp(true)
         #expect(!photo.stamp.isOn)
-        #expect(photo.stampLines.isEmpty)
+        #expect(photo.stamp.drawing == nil)
         #expect(photo.upload.alt == "")
     }
 
@@ -206,7 +219,7 @@ struct StampTests {
         var photo = try PickedPhoto(data: Self.photo(), alt: "Sunset from the pier")
         #expect(photo.upload.alt == "Sunset from the pier")
         photo.setStamp(true)
-        let parts = PhotoStamp.dateAndTime(try #require(photo.metadata.date), timeZone: photo.metadata.timeZone)
+        let parts = PhotoStamp.dateAndTime(try #require(photo.stamp.metadata.date), timeZone: photo.stamp.metadata.timeZone)
         #expect(photo.upload.alt == "Sunset from the pier. Stamped \(parts.date), \(parts.time).")
         let asked = photo.setPlace(true)
         #expect(asked)
@@ -222,7 +235,7 @@ struct StampTests {
     @Test func thePlaceIsLookedUpOnlyWhenTurnedOnAndOnlyOnce() async throws {
         var photos = [try PickedPhoto(data: Self.photo())]
         var lookups = 0
-        var editor = StampEditor { _, change in change(&photos[0]) }
+        var editor = StampEditor { _, change in photos[0].restamp(change) }
         editor.findPlace = { _ in
             lookups += 1
             return (.found("Santa Monica, CA"), nil)
@@ -234,13 +247,13 @@ struct StampTests {
         editor.setCorner(.topLeft, id)
         #expect(lookups == 0)
         editor.setPlace(true, id)
-        while photos[0].isFindingPlace { await Task.yield() }
-        #expect(photos[0].stampLines.last == "Santa Monica, CA")
+        while photos[0].stamp.isFindingPlace { await Task.yield() }
+        #expect(photos[0].stamp.drawing?.lines.last == "Santa Monica, CA")
         editor.setPlace(false, id)
         // Asked of the photo, not counted: a second lookup would only start after this test stopped looking.
         let askedAgain = photos[0].setPlace(true)
         #expect(!askedAgain)
-        #expect(photos[0].placeName == "Santa Monica, CA")
+        #expect(photos[0].stamp.placeName == "Santa Monica, CA")
         #expect(lookups == 1)
     }
 
@@ -251,14 +264,14 @@ struct StampTests {
         #expect(asked)
         photo.placeAnswered(.failed(PlaceLookup.noName))
         #expect(!photo.stamp.showsPlace)
-        #expect(photo.stampLines.count == 1)
+        #expect(photo.stamp.drawing?.lines.count == 1)
     }
 
     /// "Nothing new leaves the phone with Place off": a lookup still waiting is dropped and its answer ignored.
     @Test(arguments: [true, false])
     func aLookupWithdrawnBeforeItsAnswerChangesNothing(byPlace: Bool) async throws {
         var photos = [try PickedPhoto(data: Self.photo())]
-        var editor = StampEditor { _, change in change(&photos[0]) }
+        var editor = StampEditor { _, change in photos[0].restamp(change) }
         var asked = 0
         editor.findPlace = { _ in
             asked += 1
@@ -269,11 +282,11 @@ struct StampTests {
         let id = photos[0].id
         editor.setStamp(true, id)
         editor.setPlace(true, id)
-        let lookup = try #require(photos[0].lookup)
+        let lookup = try #require(photos[0].stamp.lookup)
         if byPlace { editor.setPlace(false, id) } else { editor.setStamp(false, id) }
         await lookup.value
         #expect(asked == 0, "no location fix and no lookup once withdrawn")
-        #expect(photos[0].place == .notLookedUp)
+        #expect(photos[0].stamp.place == .notLookedUp)
         #expect(!photos[0].stamp.showsPlace)
     }
 
@@ -309,7 +322,7 @@ struct StampTests {
 
     @Test func aPickedPhotoWithNoLocationOffersNoPlace() throws {
         var photo = try PickedPhoto(data: Self.photo(gps: nil))
-        #expect(!photo.canShowPlace)
+        #expect(!photo.stamp.canShowPlace)
         let asked = photo.setPlace(true)
         #expect(!asked)
         #expect(!photo.stamp.showsPlace)

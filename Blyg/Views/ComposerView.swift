@@ -248,7 +248,7 @@ struct ComposerView: View {
             } message: {
                 Text(copyNote ?? "")
             }
-            .onDisappear { for photo in photos { updatePhoto(photo.id) { $0.withdrawLookup() } } }
+            .onDisappear { for attachment in attachments { updateStamp(attachment.id) { $0.withdrawLookup() } } }
             .onAppear {
                 if target == nil {
                     target = PostTarget.choose(replyingTo: replyTo?.origin, connected: blygs.map(\.origin),
@@ -395,7 +395,7 @@ struct ComposerView: View {
             }
             attachments.append(.photo(photo))
             Task { // apart from the import, so Post doesn't wait on the Photos permission
-                let saved = await PhotoLibrary.add(file, takenAt: photo.metadata.date, location: nil)
+                let saved = await PhotoLibrary.add(file, takenAt: photo.stamp.metadata.date, location: nil)
                 updatePhoto(photo.id) { $0.taken?.originalSaved = saved }
             }
         }
@@ -610,9 +610,11 @@ struct ComposerView: View {
     #if DEBUG
     /// A generated video, for the UI tests and screenshots. With `-holdClip` its conversion never ends.
     private static func seededClip(_ seconds: Double) -> PickedClip {
-        let load = { (_: @escaping @Sendable (Progress) -> Void) async throws in try await SeededClip.make(seconds: seconds, width: 1280, height: 720) }
-        guard LaunchFlags.has(LaunchFlags.holdClip) else { return PickedClip(load: load) }
-        return PickedClip(load: load, convert: { _, _, _ in
+        let load = { (_: @escaping @Sendable (Progress) -> Void) async throws in 
+            try await SeededClip.make(seconds: seconds, width: 1280, height: 720, dated: !LaunchFlags.has(LaunchFlags.undatedClip))
+        }
+        guard LaunchFlags.has(LaunchFlags.holdClip) else { return PickedClip(load: load, stamp: .remembered) }
+        return PickedClip(load: load, stamp: .remembered, convert: { _, _, _, _ in
             try await Task.sleep(for: .seconds(3600))
             throw CancellationError()
         })
@@ -649,13 +651,9 @@ struct ComposerView: View {
             TextField("Describe the photo for people who can't see it", text: photo.alt, axis: .vertical)
                 .font(theme.prose().italic())
                 .frame(minHeight: 44)
-            if let sentence = photo.wrappedValue.stampSentence {
-                Text("The description ends: \(sentence)")
-                    .font(theme.apparatus).foregroundStyle(theme.soft)
-                    .accessibilityIdentifier("stampSentence")
-            }
+            stampSentence(photo.wrappedValue.stamp)
             if canSizePhotos { PhotoSizePicker(size: photo.size).frame(minHeight: 44) }
-            StampControls(photo: photo.wrappedValue, editor: stampEditor, soft: theme.soft)
+            StampControls(attachment: .photo(photo.wrappedValue), editor: stampEditor, soft: theme.soft)
             let id = photo.wrappedValue.id // read before the list changes, not from the row's binding while it does
             Button("Remove photo", role: .destructive) {
                 remove(id)
@@ -667,7 +665,16 @@ struct ComposerView: View {
         .accessibilityElement(children: .contain)
     }
 
-    /// One clip with its frame, how its conversion is going, its description, "Remove sound" and Remove.
+    /// What the stamp adds to the description, under it.
+    @ViewBuilder private func stampSentence(_ stamp: DateStamp) -> some View {
+        if let sentence = stamp.sentence {
+            Text("The description ends: \(sentence)")
+                .font(theme.apparatus).foregroundStyle(theme.soft)
+                .accessibilityIdentifier("stampSentence")
+        }
+    }
+
+    /// One clip with its frame, how its conversion is going, its description, "Remove sound", its stamp and Remove.
     private func clipRow(_ clip: PickedClip) -> some View {
         @Bindable var clip = clip
         return VStack(alignment: .leading, spacing: 4) {
@@ -677,7 +684,9 @@ struct ComposerView: View {
             TextField("Describe the video for people who can't see it", text: $clip.alt, axis: .vertical)
                 .font(theme.prose().italic())
                 .frame(minHeight: 44)
+            stampSentence(clip.stamp)
             RemoveSoundToggle(clip: clip, soft: theme.soft)
+            StampControls(attachment: .clip(clip), editor: stampEditor, soft: theme.soft)
             let id = clip.id
             Button("Remove video", role: .destructive) { remove(id) }
                 .font(theme.apparatus)
@@ -699,15 +708,14 @@ struct ComposerView: View {
     }
 
     private var stampEditor: StampEditor {
-        var editor = StampEditor(update: updatePhoto)
-        editor.findPlace = { photo in
-            var photo = photo
+        var editor = StampEditor(update: updateStamp)
+        editor.findPlace = { stamp in
             var location: CLLocation?
-            if photo.taken != nil {
+            if stamp.usesPhoneLocation {
                 do { location = try await CurrentLocation.once() }
                 catch CurrentLocation.Failure.refused { return (.failed("Location access is off. Allow it in Settings."), nil) }
                 catch { return (.failed("Couldn't get your location"), nil) }
-            } else if let coordinate = photo.metadata.coordinate {
+            } else if let coordinate = stamp.metadata.coordinate {
                 location = CLLocation(latitude: coordinate.latitude, longitude: coordinate.longitude)
             }
             guard let location else { return (.failed(PlaceLookup.noName), nil) }
@@ -721,6 +729,11 @@ struct ComposerView: View {
             return (.found(name), location)
         }
         return editor
+    }
+
+    private func updateStamp(_ id: UUID, _ change: (inout DateStamp) -> Void) {
+        guard let index = attachments.firstIndex(where: { $0.id == id }) else { return }
+        attachments[index].restamp(change)
     }
 
     private func updatePhoto(_ id: UUID, _ change: (inout PickedPhoto) -> Void) {
@@ -745,10 +758,9 @@ struct ComposerView: View {
     private static func saveStampedCopies(_ photos: [PickedPhoto]) async -> String? {
         var note: String?
         for photo in photos {
-            guard let taken = photo.taken, photo.stamp.isOn else { continue }
-            switch await PhotoLibrary.addStampedCopy(of: taken.original, lines: photo.stampLines, corner: photo.stamp.corner,
-                                                     takenAt: photo.metadata.date,
-                                                     location: photo.placeName == nil ? nil : taken.location) {
+            guard let taken = photo.taken, let drawing = photo.stamp.drawing else { continue }
+            switch await PhotoLibrary.addStampedCopy(of: taken.original, stamp: drawing, takenAt: photo.stamp.metadata.date,
+                                                     location: photo.stamp.placeName == nil ? nil : photo.stamp.location) {
             case .saved: break
             case .refused: note = PhotoLibrary.refusedNote
             case .failed: note = PhotoLibrary.copyFailedNote
@@ -790,7 +802,7 @@ struct ComposerView: View {
                         waiting.resume(with: result.flatMap { $0.map { .success($0.file) } ?? .failure(ClipPrep.Failure.unreadable) })
                     })
                 }
-            })))
+            }, stamp: .remembered)))
         }
         pickedVideos = []
     }

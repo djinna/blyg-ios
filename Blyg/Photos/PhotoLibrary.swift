@@ -31,10 +31,9 @@ nonisolated enum PhotoLibrary {
 
     /// The stamped copy of a taken photo, at full size and with the original's date, so Photos puts the two side by side.
     /// Off the main actor: drawing a 24 MP picture takes about 100 MB and would stall the screen.
-    @concurrent static func addStampedCopy(of original: Data, lines: [String], corner: StampCorner,
-                                           takenAt date: Date?, location: CLLocation?) async -> PhotoSave {
+    @concurrent static func addStampedCopy(of original: Data, stamp: StampDrawing, takenAt date: Date?, location: CLLocation?) async -> PhotoSave {
         guard let image = UIImage(data: original),
-              let jpeg = PhotoStamp.draw(lines, in: corner, on: image).jpegData(compressionQuality: 0.92) else { return .failed }
+              let jpeg = stamp.draw(on: image).jpegData(compressionQuality: 0.92) else { return .failed }
         return await add(jpeg, takenAt: date, location: location)
     }
 }

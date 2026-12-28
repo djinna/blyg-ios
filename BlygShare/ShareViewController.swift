@@ -125,7 +125,7 @@ final class ShareModel {
                     })
                 })
             }
-        })
+        }, stamp: .remembered)
     }
 
     /// Asks the shared page's own site whether it's a blyg. Posting doesn't wait for the answer.
@@ -163,15 +163,17 @@ final class ShareModel {
 
     var stampEditor: StampEditor {
         StampEditor { id, change in
-            guard let index = self.attachments.firstIndex(where: { $0.id == id }), case .photo(var photo) = self.attachments[index] else { return }
-            change(&photo)
-            self.attachments[index] = .photo(photo)
+            guard let index = self.attachments.firstIndex(where: { $0.id == id }) else { return }
+            self.attachments[index].restamp(change)
         }
     }
 
     /// Reads and writes the photo by its id, never its place in a list that may have changed.
     func binding(_ photo: PickedPhoto) -> Binding<PickedPhoto> {
-        Binding(get: { self.attachments.photos.first { $0.id == photo.id } ?? photo }, set: { new in self.stampEditor.update(photo.id) { $0 = new } })
+        Binding(get: { self.attachments.photos.first { $0.id == photo.id } ?? photo }, set: { new in
+            guard let index = self.attachments.firstIndex(where: { $0.id == photo.id }) else { return }
+            self.attachments[index] = .photo(new)
+        })
     }
 
     func remove(_ id: UUID) {
@@ -401,11 +403,15 @@ struct ShareView: View {
             .photoPreviewSize(model.canSizePhotos ? photo.wrappedValue.size : .full, maxHeight: 200)
             .accessibilityHidden(true)
         TextField("Describe the photo for people who can't see it", text: photo.alt, axis: .vertical)
-        if let sentence = photo.wrappedValue.stampSentence {
+        stampSentence(photo.wrappedValue.stamp)
+        if model.canSizePhotos { PhotoSizePicker(size: photo.size) }
+        StampControls(attachment: .photo(photo.wrappedValue), editor: model.stampEditor)
+    }
+
+    @ViewBuilder private func stampSentence(_ stamp: DateStamp) -> some View {
+        if let sentence = stamp.sentence {
             Text("The description ends: \(sentence)").font(.footnote).foregroundStyle(.secondary)
         }
-        if model.canSizePhotos { PhotoSizePicker(size: photo.size) }
-        StampControls(photo: photo.wrappedValue, editor: model.stampEditor)
     }
 
     @ViewBuilder private func clipRows(_ clip: PickedClip) -> some View {
@@ -413,6 +419,8 @@ struct ShareView: View {
         ClipPicture(clip: clip, maxHeight: 200)
         ClipStatus(clip: clip)
         TextField("Describe the video for people who can't see it", text: $clip.alt, axis: .vertical)
+        stampSentence(clip.stamp)
         RemoveSoundToggle(clip: clip)
+        StampControls(attachment: .clip(clip), editor: model.stampEditor)
     }
 }

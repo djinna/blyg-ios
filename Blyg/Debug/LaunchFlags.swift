@@ -50,6 +50,8 @@ nonisolated enum LaunchFlags {
     static let seedPhotos = "-seedPhotos"
     /// `-seedClip <seconds>` (DEBUG), with the composer open: it starts with a generated video this long, after any seeded photos.
     static let seedClip = "-seedClip"
+    /// `-undatedClip`, with -seedClip: it doesn't say when or where it was filmed.
+    static let undatedClip = "-undatedClip"
     /// `-holdClip`, with -seedClip: its conversion never ends.
     static let holdClip = "-holdClip"
     /// `-clipLimit <MB>|off|none` (DEBUG, with `-useFixtures`): the clip size the fixture Studio at sample.example allows (7 without

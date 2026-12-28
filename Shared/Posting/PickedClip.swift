@@ -22,19 +22,24 @@ final class PickedClip: Identifiable {
     var alt = ""
     private(set) var status = Status.reading(nil)
     private(set) var source: ClipSource?
-    /// The frame shown in its row.
+    private(set) var stamp = DateStamp(metadata: PhotoMetadata())
+    /// The frame shown in its row, stamped as the clip will be.
     private(set) var picture: Image?
     private(set) var removesSound = false
 
+    /// The same frame as sent with it, when the blyg's Studio takes one.
+    @ObservationIgnored private var still: Data?
     @ObservationIgnored private var limit: ClipLimit?
     @ObservationIgnored private var blygTitle = ""
     @ObservationIgnored private var reading: Task<Void, Never>?
     @ObservationIgnored private var converting: Task<Void, Never>?
-    @ObservationIgnored private let convert: (ClipSource, Int, Bool) async throws -> PreparedClip
+    @ObservationIgnored private let convert: (ClipSource, Int, Bool, StampDrawing?) async throws -> PreparedClip
 
     /// `load` hands over the video as its own file, and tells how it's getting on if it can.
-    init(load: @escaping (_ started: @escaping @Sendable (Progress) -> Void) async throws -> TemporaryFile,
-         convert: @escaping (ClipSource, Int, Bool) async throws -> PreparedClip = { try await ClipPrep.convert($0, maxBytes: $1, removingSound: $2) }) {
+    init(load: @escaping (_ started: @escaping @Sendable (Progress) -> Void) async throws -> TemporaryFile, stamp: PhotoStamp = PhotoStamp(),
+         convert: @escaping (ClipSource, Int, Bool, StampDrawing?) async throws -> PreparedClip = {
+             try await ClipPrep.convert($0, maxBytes: $1, removingSound: $2, stamp: $3)
+         }) {
         self.convert = convert
         reading = Task {
             do {
@@ -42,7 +47,8 @@ final class PickedClip: Identifiable {
                 let source = try await ClipPrep.inspect(file)
                 guard !Task.isCancelled else { return }
                 self.source = source
-                picture = source.poster.flatMap(UIImage.init(data:)).map { Image(uiImage: $0) }
+                self.stamp = DateStamp(metadata: source.metadata, choice: stamp)
+                drawStill()
                 refit()
             } catch {
                 guard !Task.isCancelled else { return }
@@ -52,7 +58,7 @@ final class PickedClip: Identifiable {
     }
 
     var blocksPosting: Bool {
-        if case .ready = status { return false }
+        if case .ready = status { return stamp.isFindingPlace }
         return true
     }
 
@@ -63,13 +69,12 @@ final class PickedClip: Identifiable {
 
     var upload: MediaUpload? {
         guard case .ready(let made) = status else { return nil }
-        return .clip(made.file, alt: alt, poster: poster)
+        return .clip(made.file, alt: stamp.description(typed: alt), poster: poster)
     }
 
-    /// The still sent with it, when the blyg's Studio takes one.
     private var poster: Data? {
         guard case .bytes(_, takesPoster: true) = limit else { return nil }
-        return source?.poster
+        return still
     }
 
     /// The blyg it's going to and what that takes; nil while its Studio is being asked. A clip made for another limit is
@@ -88,8 +93,25 @@ final class PickedClip: Identifiable {
         refit()
     }
 
+    /// The stamp is part of the picture, so another stamp means converting again.
+    func restamp(_ change: (inout DateStamp) -> Void) {
+        let before = stamp.drawing
+        change(&stamp)
+        guard stamp.drawing != before else { return }
+        drawStill()
+        refit()
+    }
+
+    private func drawStill() {
+        guard let plain = source?.still else { return }
+        let stamped = stamp.drawing?.draw(on: plain) ?? plain
+        picture = Image(uiImage: stamped)
+        still = ClipPrep.poster(stamped)
+    }
+
     /// Stops whatever is under way: the clip was removed, or its draft closed.
     func cancel() {
+        stamp.withdrawLookup()
         reading?.cancel()
         converting?.cancel()
     }
@@ -116,11 +138,11 @@ final class PickedClip: Identifiable {
         status = .converting
         guard case .bytes(let most, _) = limit else { return }
         // Studio counts the still with the clip.
-        let maxBytes = most - (poster?.count ?? 0), removesSound = removesSound
+        let maxBytes = most - (poster?.count ?? 0), removesSound = removesSound, drawing = stamp.drawing
         converting = Task {
             let next: Status
             do {
-                next = .ready(try await convert(source, maxBytes, removesSound))
+                next = .ready(try await convert(source, maxBytes, removesSound, drawing))
             } catch ClipPrep.Failure.tooLong(let fits) {
                 next = .failed("This video is too long for \(blygTitle): about \(Self.roughly(fits)) fit. Trim it in Photos and add it again.")
             } catch ClipPrep.Failure.keptLocation {
@@ -164,6 +186,22 @@ enum Attachment: Identifiable {
         return nil
     }
 
+    var stamp: DateStamp {
+        switch self {
+        case .photo(let photo): photo.stamp
+        case .clip(let clip): clip.stamp
+        }
+    }
+
+    mutating func restamp(_ change: (inout DateStamp) -> Void) {
+        switch self {
+        case .photo(var photo):
+            photo.restamp(change)
+            self = .photo(photo)
+        case .clip(let clip): clip.restamp(change)
+        }
+    }
+
     var blocksPosting: Bool {
         switch self {
         case .photo(let photo): photo.blocksPosting
@@ -181,9 +219,7 @@ enum Attachment: Identifiable {
     /// Stops a place lookup or a conversion nobody is waiting for any more.
     mutating func cancel() {
         switch self {
-        case .photo(var photo):
-            photo.withdrawLookup()
-            self = .photo(photo)
+        case .photo: restamp { $0.withdrawLookup() }
         case .clip(let clip): clip.cancel()
         }
     }

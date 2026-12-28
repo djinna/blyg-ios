@@ -9,8 +9,10 @@ nonisolated struct ClipSource: Sendable {
     let file: TemporaryFile
     let seconds: Double
     let hasSound: Bool
-    /// A frame from a little way in, as a JPEG Studio takes beside the clip.
-    let poster: Data?
+    /// When and where it was filmed. The conversion drops both, so they're read first, for the date stamp.
+    let metadata: PhotoMetadata
+    /// A frame from a little way in, without a stamp.
+    let still: UIImage?
 }
 
 /// A clip ready to upload.
@@ -45,13 +47,15 @@ nonisolated enum ClipPrep {
         let preset: String
         /// The least video bits a second this size looks better with than the next one down.
         let floor: Double
+        /// What the preset fits the picture in, whichever way up it is.
+        let long, short: Double
     }
 
-    static let sizes = [Size(preset: AVAssetExportPreset1280x720, floor: 3_300_000),
-                        Size(preset: AVAssetExportPreset960x540, floor: 1_900_000),
-                        Size(preset: AVAssetExportPreset640x480, floor: smallestRate)]
+    static let sizes = [Size(preset: AVAssetExportPreset1280x720, floor: 3_300_000, long: 1280, short: 720),
+                        Size(preset: AVAssetExportPreset960x540, floor: 1_900_000, long: 960, short: 540),
+                        Size(preset: AVAssetExportPreset640x480, floor: smallestRate, long: 640, short: 480)]
     /// Only for a clip the sizes above overshot.
-    static let lastResort = AVAssetExportPresetMediumQuality
+    static let lastResort = Size(preset: AVAssetExportPresetMediumQuality, floor: 0, long: 640, short: 480)
     static let smallestRate = 690_000.0
     static let soundRate = 200_000.0
     /// The share of the limit aimed for: finished files land within about 1% of what's asked.
@@ -75,23 +79,28 @@ nonisolated enum ClipPrep {
         guard let seconds = try? await asset.load(.duration).seconds, seconds.isFinite, seconds > 0,
               let video = try? await asset.loadTracks(withMediaType: .video), !video.isEmpty else { throw Failure.unreadable }
         let sound = try await asset.loadTracks(withMediaType: .audio)
-        return ClipSource(file: file, seconds: seconds, hasSound: !sound.isEmpty, poster: await poster(of: file.url, seconds: seconds))
+        return ClipSource(file: file, seconds: seconds, hasSound: !sound.isEmpty, metadata: await .read(from: asset),
+                          still: await still(of: file.url, seconds: seconds))
     }
 
     /// Phone clips often open on a hand or a blur, so the frame comes from a second in, or halfway through a short one.
-    private static func poster(of url: URL, seconds: Double) async -> Data? {
+    private static func still(of url: URL, seconds: Double) async -> UIImage? {
         let frames = AVAssetImageGenerator(asset: AVURLAsset(url: url))
         frames.appliesPreferredTrackTransform = true
         frames.maximumSize = CGSize(width: 1280, height: 1280)
-        guard let frame = try? await frames.image(at: CMTime(seconds: min(1, seconds / 2), preferredTimescale: 600)).image else { return nil }
+        return try? await UIImage(cgImage: frames.image(at: CMTime(seconds: min(1, seconds / 2), preferredTimescale: 600)).image)
+    }
+
+    /// A still as a JPEG Studio takes beside the clip.
+    static func poster(_ still: UIImage) -> Data? {
         for quality in [0.7, 0.5, 0.3] {
-            if let jpeg = UIImage(cgImage: frame).jpegData(compressionQuality: quality), jpeg.count <= maxPosterBytes { return jpeg }
+            if let jpeg = still.jpegData(compressionQuality: quality), jpeg.count <= maxPosterBytes { return jpeg }
         }
         return nil
     }
 
     /// Cancelling the task that runs this stops the export.
-    @concurrent static func convert(_ source: ClipSource, maxBytes: Int, removingSound: Bool) async throws -> PreparedClip {
+    @concurrent static func convert(_ source: ClipSource, maxBytes: Int, removingSound: Bool, stamp: StampDrawing? = nil) async throws -> PreparedClip {
         let hasSound = source.hasSound && !removingSound
         guard let first = size(seconds: source.seconds, maxBytes: maxBytes, hasSound: hasSound) else {
             throw Failure.tooLong(fits: longest(maxBytes: maxBytes, hasSound: hasSound))
@@ -101,8 +110,9 @@ nonisolated enum ClipPrep {
         // A composition doesn't keep the asset it reads from, and in the app its export fails (-12780) once that's gone.
         defer { withExtendedLifetime(original) {} }
         let target = Double(maxBytes) * margin - (hasSound ? soundRate * source.seconds / 8 : 0)
-        for preset in sizes.drop(while: { $0 != first }).map(\.preset) + [lastResort] {
-            guard let session = AVAssetExportSession(asset: asset, presetName: preset) else { throw Failure.unreadable }
+        for size in sizes.drop(while: { $0 != first }) + [lastResort] {
+            guard let session = AVAssetExportSession(asset: asset, presetName: size.preset) else { throw Failure.unreadable }
+            if let stamp { session.videoComposition = try await stamping(stamp, on: asset, size: size) }
             session.shouldOptimizeForNetworkUse = true // the index goes first, so it plays before it's all downloaded
             session.metadataItemFilter = .forSharing() // drops the location; clearing `metadata` alone keeps it
             session.fileLengthLimit = Int64(target)
@@ -117,6 +127,31 @@ nonisolated enum ClipPrep {
             return PreparedClip(file: made, seconds: source.seconds, lines: Int(min(size.width, size.height)))
         }
         throw Failure.tooLong(fits: longest(maxBytes: maxBytes, hasSound: hasSound) * 0.8)
+    }
+
+    /// Lays the stamp over every frame. The frames are made at the finished size, not the camera's, so a 4K clip fits in the
+    /// share sheet's memory, and the words are as sharp as on a photo. An HDR clip comes out in ordinary color, as it does
+    /// without a stamp. (Core Animation's way of adding a layer to an export crashes on the simulator.)
+    private static func stamping(_ stamp: StampDrawing, on asset: AVAsset, size: Size) async throws -> AVVideoComposition {
+        guard let track = try await asset.loadTracks(withMediaType: .video).first else { throw Failure.unreadable }
+        let (natural, turn) = try await track.load(.naturalSize, .preferredTransform)
+        let shown = CGRect(origin: .zero, size: natural).applying(turn).size
+        let scale = min(1, size.long / max(shown.width, shown.height), size.short / min(shown.width, shown.height))
+        // An encoder takes only even sizes.
+        let frame = CGSize(width: (shown.width * scale / 2).rounded() * 2, height: (shown.height * scale / 2).rounded() * 2)
+        nonisolated(unsafe) let unchanging = asset // nothing edits the composition once `pictureAndSound` has made it
+        guard let words = CIImage(image: stamp.words(size: frame)) else { throw Failure.unreadable }
+        let composition = try await AVMutableVideoComposition.videoComposition(with: unchanging) { request in
+            let picture = request.sourceImage
+            let fitted = picture.transformed(by: CGAffineTransform(translationX: -picture.extent.minX, y: -picture.extent.minY)
+                .concatenating(CGAffineTransform(scaleX: frame.width / picture.extent.width, y: frame.height / picture.extent.height)), highQualityDownsample: true)
+            request.finish(with: words.composited(over: fitted), context: nil)
+        }
+        composition.renderSize = frame
+        composition.colorPrimaries = AVVideoColorPrimaries_ITU_R_709_2
+        composition.colorTransferFunction = AVVideoTransferFunction_ITU_R_709_2
+        composition.colorYCbCrMatrix = AVVideoYCbCrMatrix_ITU_R_709_2
+        return composition
     }
 
     /// Only the picture and, if it's kept, the sound reach the export. A camera's clip also has tracks of timed notes (which

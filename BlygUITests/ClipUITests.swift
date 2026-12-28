@@ -76,4 +76,51 @@ final class ClipUITests: XCTestCase {
         XCTAssertTrue(app.buttons["addVideo"].waitForExistence(timeout: 5))
         XCTAssertEqual(app.buttons.matching(identifier: "Remove photo").count, 3)
     }
+
+    /// A SwiftUI switch with a label toggles from its knob, at the trailing end.
+    private func flip(_ toggle: XCUIElement) {
+        toggle.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.5)).tap()
+    }
+
+    @MainActor
+    private func reveal(_ element: XCUIElement, in app: XCUIApplication) {
+        for _ in 0..<12 where !(element.exists && element.isHittable) { app.swipeUp(velocity: .slow) }
+    }
+
+    /// Jenna, 2026-12-27: "the photostamp that we have for our photos" on videos, with the "same affordance".
+    @MainActor
+    func testAClipIsStampedWithThePhotosControlsAndPosts() throws {
+        let app = launch(["-seedClip", "3", "-forgetStamp", "-AppleLanguages", "(en)", "-AppleLocale", "en_US"])
+        status(app, says: "0:03 · 720p")
+        let stamp = app.switches["clipStamp"]
+        reveal(stamp, in: app)
+        XCTAssertEqual(stamp.value as? String, "0")
+        XCTAssertTrue(stamp.label.hasPrefix("Date stamp") && stamp.label.contains("Dec 6, 2026"), stamp.label)
+        flip(stamp)
+        let sentence = app.staticTexts["stampSentence"]
+        XCTAssertTrue(sentence.waitForExistence(timeout: 5))
+        let corner = app.segmentedControls["stampCorner"]
+        reveal(corner, in: app)
+        XCTAssertTrue(corner.buttons["Bottom right"].isSelected, app.debugDescription)
+        corner.buttons["Top left"].tap()
+        let place = app.switches["stampPlace"]
+        reveal(place, in: app)
+        XCTAssertEqual(place.value as? String, "0")
+        flip(place)
+        XCTAssertTrue(sentence.label.hasSuffix("Santa Monica, CA."), sentence.label)
+        status(app, says: "0:03 · 720p")
+        let post = app.buttons["postButton"]
+        XCTAssertTrue(post.isEnabled)
+        post.tap()
+        XCTAssertTrue(app.buttons["composeButton"].waitForExistence(timeout: 15), "the composer closes after posting")
+    }
+
+    @MainActor
+    func testAClipWithNoDateCannotBeStampedAndSaysWhy() throws {
+        let app = launch(["-seedClip", "2", "-undatedClip", "-forgetStamp"])
+        let stamp = app.switches["clipStamp"]
+        XCTAssertTrue(stamp.waitForExistence(timeout: 15), app.debugDescription)
+        XCTAssertTrue(stamp.label.contains("This video doesn't say when it was filmed"), stamp.label)
+        XCTAssertFalse(stamp.isEnabled)
+    }
 }
