@@ -55,8 +55,10 @@ final class PickedClip: Identifiable {
         self.shrink = shrink
         self.convert = convert
         reading = Task {
+            var arrived = false
             do {
                 let file = try await load { progress in Task { @MainActor in self.follow(progress) } }
+                arrived = true
                 let source = try await ClipPrep.inspect(file)
                 guard !Task.isCancelled else { return }
                 self.source = source
@@ -65,7 +67,7 @@ final class PickedClip: Identifiable {
                 refit()
             } catch {
                 guard !Task.isCancelled else { return }
-                status = .failed("Couldn't read that video.")
+                status = .failed(arrived ? "Couldn't read that video." : Self.neverCame)
             }
         }
     }
@@ -195,6 +197,9 @@ final class PickedClip: Identifiable {
         // Without one, the next stamp starts from the original.
         shrinking = (size, Task { [shrink] in try? await shrink(source, size) })
     }
+
+    /// Photos doesn't say why it handed nothing over; a video kept in iCloud, with no connection, is the likely reason.
+    nonisolated static let neverCame = "Couldn't get that video. If it's in iCloud, check your connection, then remove it here and add it again."
 
     /// Rounded down, so what it says does fit.
     nonisolated static func roughly(_ seconds: Double) -> String {

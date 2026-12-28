@@ -152,6 +152,19 @@ struct ClipPrepTests {
         #expect(made.lines == 720 && made.file.byteCount <= limit, "\(made.label), \(made.file.byteCount) bytes from \(source.file.byteCount)")
     }
 
+    /// Its length stays the same, and so does the sound; an ordinary 60 a second is left alone.
+    @Test(arguments: [(240, false), (240, true), (120, false), (60, false)])
+    func aSlowMotionClipKeepsNoMoreFramesThanCanBeSeen(fps: Int, stamped: Bool) async throws {
+        let source = try await ClipPrep.inspect(SeededClip.make(seconds: 1, width: 1280, height: 720, fps: fps))
+        let filmed = try await #require(tracks(source.file, .video).first).load(.nominalFrameRate)
+        #expect(abs(filmed - Float(fps)) < 2)
+        let made = try await ClipPrep.convert(source, maxBytes: Self.sevenMB, removingSound: false, stamp: stamped ? StampDrawing(lines: ["Dec 6, 2026"], corner: .topLeft) : nil)
+        let (rate, range) = try await #require(tracks(made.file, .video).first).load(.nominalFrameRate, .timeRange)
+        #expect(abs(rate - 60) < 2 && abs(range.duration.seconds - 1) < 0.05, "\(rate) a second for \(range.duration.seconds) s")
+        #expect(try await tracks(made.file, .audio).count == 1)
+        #expect(made.lines == 720)
+    }
+
     @Test func aClipThatsQuickToReadGetsNoSmallCopy() async throws {
         let source = try await ClipPrep.inspect(SeededClip.make(seconds: 0.2, width: 1920, height: 1080))
         #expect(try await ClipPrep.small(of: source, size: ClipPrep.sizes[0]) == nil)
@@ -554,10 +567,17 @@ struct PickedClipTests {
         #expect(clip.blocksPosting)
     }
 
-    @Test func aVideoThatCantBeReadSaysSo() async throws {
+    @Test func aVideoThatNeverCameSaysWhatToTryAndABrokenOneSaysSo() async throws {
         let clip = PickedClip(load: { _ in throw URLError(.cannotOpenFile) })
-        await until { clip.status == .failed("Couldn't read that video.") }
+        await until { clip.status == .failed(PickedClip.neverCame) }
         clip.fit(.assumed, blygTitle: "Sample")
-        #expect(clip.status == .failed("Couldn't read that video."))
+        #expect(clip.status == .failed(PickedClip.neverCame))
+
+        let broken = PickedClip(load: { _ in
+            let file = TemporaryFile(extension: "mov")
+            try Data("not a video".utf8).write(to: file.url)
+            return file
+        })
+        await until { broken.status == .failed("Couldn't read that video.") }
     }
 }

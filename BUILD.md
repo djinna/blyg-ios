@@ -36,6 +36,11 @@
 - Shared from the simulator's Photos, an upright clip was stamped in the share sheet and was ready to post.
 - **Not tried yet:** the small copy in the share sheet on a phone, and the size fix on a phone.
 
+### Unreleased: slow-motion videos, and videos that never arrive (2026-12-28)
+- A video that reaches Blyglet at 120 or 240 frames a second (slow motion shared as filmed) is posted at 60: more can't be seen, and leaves each frame less of the blyg's limit.
+- A video that never arrives says "Couldn't get that video. If it's in iCloud, check your connection, then remove it here and add it again." Before, it said "Couldn't read that video.", which is now only for one that came and can't be read.
+- **Left there on purpose** (Jenna, 2026-12-28: enough edge cases handled). Not tried on a phone: whether the slowed part still plays slowly, how long Photos takes to hand a slow-motion video over (developers report about as long as it lasts), and whether an iCloud download shows a percentage.
+
 ### Unreleased: short video clips in posts (2026-12-27)
 - **Add video** in the composer, and videos in the share sheet. A post holds up to four photos and clips together. Each clip has a frame, its length and the size it will post at ("0:14 · 720p"), a description, **Remove sound** and Remove. Videos have a picker of their own, asked for as filmed (`.current`), so the photo picker is unchanged.
 - **Every clip is converted on the phone** (`ClipPrep`) to an H.264 MP4 that fits the blyg's own limit: 720p to about 15 s, 540p to about 25 s and 360p to about 60 s at Studio's default 7 MB, and longer where the limit is higher. A longer clip says about how many seconds fit and to trim it in Photos. Decision below.

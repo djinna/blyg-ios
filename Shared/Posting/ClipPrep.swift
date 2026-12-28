@@ -69,6 +69,11 @@ nonisolated enum ClipPrep {
     static let lastResort = Size(preset: AVAssetExportPresetMediumQuality, floor: 0, long: 640, short: 480)
     static let smallestRate = 690_000.0
     static let soundRate = 200_000.0
+    /// Slow motion is filmed at 120 or 240 frames a second. Shared as it is, it plays at full speed, where more than this can't
+    /// be seen and leaves each frame less of the limit.
+    static let mostFrames: CMTimeScale = 60
+    /// With a little room, since a camera's 60 can be a hair over.
+    static let tooFast = Float(mostFrames) + 1
     /// A picture no longer than this (1080p) is quick to read as it is, so it gets no small copy.
     static let quickToRead = 1920.0
     /// The share of the limit aimed for: finished files land within about 1% of what's asked.
@@ -123,9 +128,10 @@ nonisolated enum ClipPrep {
         let asset = try await pictureAndSound(of: original, picture: small, sound: hasSound)
         // A composition doesn't keep the asset it reads from, and in the app its export fails (-12780) once that's gone.
         defer { withExtendedLifetime((original, small)) {} }
+        let isFast = try await asset.tracks(withMediaType: .video).first?.load(.nominalFrameRate) ?? 0 > tooFast
         let target = Double(maxBytes) * margin - (hasSound ? soundRate * source.seconds / 8 : 0)
         for size in sizes.drop(while: { $0 != first }) + [lastResort] {
-            var asked = target, encodes = 0, laysOut = stamp != nil
+            var asked = target, encodes = 0, laysOut = stamp != nil || isFast
             while encodes < 2 {
                 let laid = laysOut ? try await laidOut(asset, stamp: stamp, size: size) : nil
                 defer { withExtendedLifetime(laid) {} }
@@ -209,6 +215,10 @@ nonisolated enum ClipPrep {
         }
         layout.instructions = [instruction]
         layout.renderSize = frame
+        if try await picture.load(.nominalFrameRate) > tooFast {
+            layout.sourceTrackIDForFrameTiming = kCMPersistentTrackID_Invalid // or it keeps the clip's own timing
+            layout.frameDuration = CMTime(value: 1, timescale: mostFrames)
+        }
         layout.colorPrimaries = AVVideoColorPrimaries_ITU_R_709_2
         layout.colorTransferFunction = AVVideoTransferFunction_ITU_R_709_2
         layout.colorYCbCrMatrix = AVVideoYCbCrMatrix_ITU_R_709_2
