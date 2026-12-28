@@ -43,6 +43,8 @@ final class ShareModel {
     /// Which clips each blyg takes, as its Studio said. Asked only when there's a clip.
     private var clipLimits: [URL: ClipLimit] = [:]
     var step: PostStep?
+    /// How far a try that failed got, so Post carries on from there.
+    private let unfinished = UnfinishedPost()
     var error: String?
     var loading = true
     /// What each blyg's Studio said when asked whether it bakes photo widths. Only a confirmed answer for the blyg
@@ -229,11 +231,12 @@ final class ShareModel {
         }
         let poster = Poster(client: StudioClient(api: connection.api, token: token, transport: URLSessionTransport()), origin: target)
         let draft = draft
+        guard step == nil else { return } // one of those taps, with the first still sending
         error = nil
         step = .creating
         Task {
             do throws(PostFailure) {
-                _ = try await poster.post(draft) { newStep in
+                _ = try await poster.post(draft, unfinished: unfinished) { newStep in
                     await MainActor.run { self.step = newStep }
                 }
                 PostTarget.lastUsed = target

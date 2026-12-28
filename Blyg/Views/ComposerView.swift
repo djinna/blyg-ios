@@ -35,6 +35,8 @@ struct ComposerView: View {
     /// Whether each blyg's token can post, as its Studio said. Only a confirmed no shows the warning.
     @State private var access: [URL: PostingAccess] = [:]
     @State private var step: PostStep?
+    /// How far a try that failed got, so Post carries on from there.
+    @State private var unfinished = UnfinishedPost()
     @State private var error: String?
     /// The post is out but a stamped copy isn't in Photos: said before the composer closes.
     @State private var copyNote: String?
@@ -828,11 +830,12 @@ struct ComposerView: View {
         let draft = draft
         let sent = photos
         let quote = passage.flatMap { words in quoteSubscription.map { ReplyQuote(subscriptionId: $0, passage: words, wordsAbove: wordsAbove) } }
+        guard step == nil else { return } // one of those taps, with the first still sending
         error = nil
         step = .creating
         Task {
             do throws(PostFailure) {
-                _ = try await poster.post(draft, replyTo: replyTo, quote: quote) { newStep in
+                _ = try await poster.post(draft, replyTo: replyTo, quote: quote, unfinished: unfinished) { newStep in
                     await MainActor.run { step = newStep }
                 }
                 let note = await Self.saveStampedCopies(sent)

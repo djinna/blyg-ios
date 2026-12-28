@@ -39,6 +39,27 @@ final class PhotoUITests: XCTestCase {
         XCTAssertTrue(app.buttons["composeButton"].waitForExistence(timeout: 15), "the composer closes after posting")
     }
 
+    /// `-failOnePublish` refuses a second draft, so the post only goes out if Post carries on with the first.
+    @MainActor
+    func testPostAgainAfterAFailureCarriesOnWithTheSameDraft() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["-useFixtures", "-inMemoryLibrary", "-seedBlyg", "sample.example", "-connectToken", "fixture-token",
+                               "-openComposer", "-seedPhotos", "2", "-failOnePublish"]
+        app.launch()
+        let post = app.buttons["postButton"]
+        XCTAssertTrue(post.waitForExistence(timeout: 15), app.debugDescription)
+        XCTAssertTrue(app.buttons.matching(identifier: "Remove photo").firstMatch.waitForExistence(timeout: 15))
+        post.tap()
+        let error = app.staticTexts["composerError"]
+        XCTAssertTrue(error.waitForExistence(timeout: 15), app.debugDescription)
+        XCTAssertEqual(error.label, "Studio is restarting. A draft was saved in Studio; you can finish it there.")
+        XCTAssertTrue(post.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.textViews["composerText"].exists)
+        post.tap()
+        // Its own text, not the feed's button: that one is found behind an open composer too.
+        XCTAssertTrue(app.textViews["composerText"].waitForNonExistence(timeout: 15), "the composer closes after posting:\n\(app.debugDescription)")
+    }
+
     @MainActor
     func testWithNoCameraThereIsNoTakePhotoButton() throws {
         let app = XCUIApplication()
