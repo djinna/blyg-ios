@@ -45,6 +45,8 @@ final class ShareModel {
     var step: PostStep?
     var error: String?
     var loading = true
+    /// Cancel was tapped. The sheet only disappears a moment later, and no more photos are read meanwhile.
+    private var closed = false
     /// What each blyg's Studio said when asked whether it bakes photo widths. Only a confirmed answer for the blyg
     /// being posted to shows the Size control or writes a width.
     var bakesWidth: [URL: Bool] = [:]
@@ -85,6 +87,7 @@ final class ShareModel {
             let title = (item.attributedTitle ?? item.attributedContentText)?.string
                 .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             for provider in item.attachments ?? [] {
+                guard !closed, !Task.isCancelled else { return }
                 if link.isEmpty, provider.hasItemConformingToTypeIdentifier(UTType.url.identifier),
                    let url = try? await provider.loadItem(forTypeIdentifier: UTType.url.identifier) as? URL, !url.isFileURL {
                     link = url.absoluteString
@@ -154,7 +157,7 @@ final class ShareModel {
         if let url = item as? URL { data = try? Data(contentsOf: url) }
         else if let image = item as? UIImage { data = image.jpegData(compressionQuality: 0.9) }
         else if let raw = item as? Data { data = raw }
-        guard let data, let photo = try? PickedPhoto(data: data, stamp: .remembered) else {
+        guard let data, let photo = try? await PickedPhoto.made(from: data, stamp: .remembered) else {
             error = "Couldn't read that photo."
             return
         }
@@ -221,7 +224,7 @@ final class ShareModel {
 
     func post() {
         // A tap already queued can arrive after the button was disabled.
-        guard !attachments.contains(where: \.blocksPosting) else { return }
+        guard !loading, !attachments.contains(where: \.blocksPosting) else { return }
         guard let target, let connection = connections.first(where: { $0.origin == target }),
               let token = tokens.token(for: target) else {
             error = "This phone isn't connected to that blyg any more. Open Blyglet and connect it again."
@@ -250,6 +253,7 @@ final class ShareModel {
     }
 
     func cancel() {
+        closed = true
         stopLookups()
         context?.cancelRequest(withError: NSError(domain: NSCocoaErrorDomain, code: NSUserCancelledError))
     }
