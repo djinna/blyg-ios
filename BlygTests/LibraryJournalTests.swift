@@ -80,7 +80,9 @@ struct LibraryJournalTests {
         for n in 1...6 {
             refresh(&library, n)
             if n == 3 { library.blygs[2].lastError = "Couldn't reach it" }
-            if n == 5 { library.blygs[1].items["new1"] = item("new1", "edited", version: 2) }
+            // A post whose content only comes later.
+            if n == 3 { library.blygs[1].items["late"] = SavedItem(id: "late", kind: "fragment", version: 1, versionSeenAt: start, document: nil) }
+            if n == 5 { library.blygs[1].items["late"] = item("late", "here now") }
             try store.save(library)
             states.append(library)
             ends.append(try Data(contentsOf: store.journalURL).count)
@@ -221,7 +223,7 @@ struct LibraryJournalTests {
     // MARK: What's taken away
 
     /// By the save after the one that takes it away, as before the journal: then it's in no file, the backup's included.
-    @Test(arguments: ["withdrawn", "unfollowed", "dropped"], [false, true])
+    @Test(arguments: ["withdrawn", "unfollowed", "dropped", "edited", "corrected"], [false, true])
     func whatsTakenAwayLeavesTheDisk(_ how: String, relaunching: Bool) throws {
         var library = library()
         var store = try settled(library, journalLimit: 3_000)
@@ -229,7 +231,7 @@ struct LibraryJournalTests {
         library.blygs[1].items["secret"] = item("secret", "SECRET one")
         for n in 1...30 {
             refresh(&library, n)
-            library.blygs[1].items["secret"] = item("secret", "SECRET \(n)", version: n)
+            library.blygs[1].items["secret"]?.versionSeenAt = start.addingTimeInterval(Double(n)) // so it's written again
             try store.save(library)
             if try files(store, with: "SECRET").count == 4 { break }
         }
@@ -242,6 +244,8 @@ struct LibraryJournalTests {
             Syncer(fetcher: FakeFetcher()).apply(gone, entry: .init(id: "secret", kind: "withdrawn", updated: "", version: 99), to: &library.blygs[1], now: start)
             #expect(library.blygs[1].items["secret"]?.document == nil)
         case "unfollowed": library.blygs.remove(at: 1)
+        case "edited": library.blygs[1].items["secret"] = item("secret", "Something else", version: 2)
+        case "corrected": library.blygs[1].items["secret"]?.document?.contentHTML = "Something else" // the version didn't move
         default: library.blygs[1].items["secret"] = nil
         }
         try store.save(library)
@@ -253,6 +257,66 @@ struct LibraryJournalTests {
         try store.save(library)
         #expect(try files(store, with: "SECRET") == [])
         #expect(relaunched(store).load() == (library, .loaded))
+    }
+
+    /// A damaged journal is kept, but not past the next thing that's taken away, which it may hold.
+    @Test(arguments: [false, true])
+    func whatsTakenAwayLeavesAJournalSetAsideToo(_ savedBetween: Bool) throws {
+        var library = library()
+        var store = try settled(library)
+        library.blygs[1].items["secret"] = item("secret", "SECRET")
+        try store.save(library)
+        refresh(&library, 1)
+        try store.save(library)
+        var journal = try Data(contentsOf: store.journalURL)
+        journal[journal.count - 30] ^= 1
+        try journal.write(to: store.journalURL)
+
+        store = relaunched(store)
+        library = store.load().0
+        #expect(library.blygs[1].items["secret"] != nil)
+        if savedBetween {
+            refresh(&library, 2)
+            try store.save(library)
+            #expect(try files(store, with: "SECRET").contains { $0.hasPrefix("library.unreadable-") })
+            store = relaunched(store)
+            library = store.load().0
+        }
+        library.blygs[1].items["secret"]?.document = nil
+        try store.save(library)
+        refresh(&library, 3)
+        try store.save(library)
+        #expect(try files(store, with: "SECRET") == [])
+        #expect(relaunched(store).load() == (library, .loaded))
+    }
+
+    // MARK: Two stores
+
+    /// The app has one, but nothing says so here. Both write everything at once; if one took the other's file for its own,
+    /// what it adds to the journal next is lost. That's a matter of microseconds, so there are many tries.
+    @Test func twoStoresOnOneFolderLoseNoSaveThatReturned() throws {
+        for round in 0..<400 {
+            let start = library(), old = try settled(start)
+            defer { try? FileManager.default.removeItem(at: old.directory) }
+            // A day old, so the next save is whole and the one after isn't.
+            try FileManager.default.setAttributes([.modificationDate: Date.now.addingTimeInterval(-25 * 3600)],
+                                                  ofItemAtPath: old.fileURL.path(percentEncoded: false))
+            let stores = [relaunched(old), relaunched(old)]
+            for store in stores { #expect(store.load() == (start, .loaded)) }
+            DispatchQueue.concurrentPerform(iterations: 2) { place in
+                var library = start
+                refresh(&library, place)
+                try? stores[place].save(library)
+            }
+            var library = start
+            refresh(&library, round % 2)
+            refresh(&library, 50)
+            try stores[round % 2].save(library)
+            guard relaunched(old).load() == (library, .loaded) else {
+                Issue.record("round \(round): a save that returned isn't there")
+                return
+            }
+        }
     }
 
     // MARK: Damage

@@ -14,7 +14,7 @@ nonisolated protocol LibraryPersisting: Sendable {
 ///
 /// Most saves only add what a refresh brought, so they're appended to a journal beside library.json (`LibraryJournal`)
 /// instead of writing everything again. library.json is written whole when anything else changed, when a post or its
-/// content was taken away, and when the journal is full or library.json a day old. That bounds what reading the journal
+/// content was taken away or edited, and when the journal is full or library.json a day old. That bounds what reading the journal
 /// adds to a launch, and what a build from before it, which reads only library.json, doesn't see until it refreshes.
 nonisolated struct LibraryStore: LibraryPersisting {
     let directory: URL
@@ -32,6 +32,10 @@ nonisolated struct LibraryStore: LibraryPersisting {
     /// What this store last read or wrote. Nil until then, and while library.json is an older build's or unreadable:
     /// the next save then writes everything.
     private let onDisk = OSAllocatedUnfairLock<OnDisk?>(initialState: nil)
+
+    /// One reads or writes at a time, whichever store it is: another one's write between a store's own and its look at the
+    /// file it left would be taken for its own, and what it then adds to the journal would never be read.
+    private static let files = OSAllocatedUnfairLock()
 
     private struct OnDisk: Sendable {
         var library: Library
@@ -55,7 +59,9 @@ nonisolated struct LibraryStore: LibraryPersisting {
     }
 
     func load() -> (Library, LoadOutcome) {
-        onDisk.withLock { onDisk in
+        Self.files.lock()
+        defer { Self.files.unlock() }
+        return onDisk.withLock { onDisk in
             onDisk = nil
             let file = FileStamp(fileURL), journal = FileStamp(journalURL)
             guard let file else {
@@ -83,6 +89,8 @@ nonisolated struct LibraryStore: LibraryPersisting {
     }
 
     func save(_ library: Library) throws {
+        Self.files.lock()
+        defer { Self.files.unlock() }
         try onDisk.withLock { onDisk in
             // Only what's certain to be on disk still can be added to: not after a write that failed, or anyone else's.
             let known = onDisk.flatMap { $0.file == FileStamp(fileURL) && $0.journal == FileStamp(journalURL) ? $0 : nil }
@@ -99,6 +107,8 @@ nonisolated struct LibraryStore: LibraryPersisting {
                 }
             }
             onDisk = try rewrite(library, onlyAdds: changes != nil)
+            // A damaged journal set aside may hold what was just taken away.
+            if known != nil, changes == nil { removeJournalsSetAside() }
         }
     }
 
@@ -221,6 +231,14 @@ nonisolated struct LibraryStore: LibraryPersisting {
         for url in urls {
             let aside = directory.appending(path: "library.unreadable-\(stamp).\(url.pathExtension)")
             try? FileManager.default.moveItem(at: url, to: aside)
+        }
+    }
+
+    private func removeJournalsSetAside() {
+        let fm = FileManager.default
+        for url in (try? fm.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)) ?? []
+        where url.lastPathComponent.hasPrefix("library.unreadable-") && url.pathExtension == journalURL.pathExtension {
+            try? fm.removeItem(at: url)
         }
     }
 }

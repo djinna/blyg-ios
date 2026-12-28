@@ -19,7 +19,8 @@ nonisolated enum LibraryJournal {
 
         /// Nil when the change has to go into library.json itself. That's anything a refresh doesn't bring (what's
         /// followed, connected or chosen, and any member this doesn't know of), so older builds find it there too; and
-        /// anything that takes a post or its content away (§13.4), which has to leave the disk, not be added to.
+        /// anything that takes a post or its content away (§13.4), or puts other content in its place: what was there has
+        /// to leave the disk, not be added to.
         init?(from old: Library, to new: Library) {
             var oldRest = old, newRest = new
             oldRest.blygs = []
@@ -40,7 +41,7 @@ nonisolated enum LibraryJournal {
                 expected.publicTheme = now.publicTheme
                 guard expected == now, was.isFeed == now.isFeed else { return nil }
                 for (id, item) in was.items {
-                    guard let kept = now.items[id], item.document == nil || kept.document != nil else { return nil }
+                    guard let kept = now.items[id], item.document == nil || kept.document == item.document else { return nil }
                 }
                 var change = now
                 change.items = now.items.filter { was.items[$0.key] != $0.value }
