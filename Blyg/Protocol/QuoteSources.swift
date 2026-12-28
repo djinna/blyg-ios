@@ -12,14 +12,14 @@ nonisolated enum QuoteSources {
 
     /// `describe` names a quoted item, given its origin (already scoped: the document's own when absent, §10.3) and id.
     static func annotate(_ html: String, ownOrigin: URL, describe: (URL, String) -> Source) -> String {
-        guard HTMLText.mayHaveQuotes(html) else { return html }
+        guard HTMLText.mayHaveQuotes(html), let blockquoteTags = HTMLText.blockquoteTags else { return html }
         // `scope`: the origin of the innermost quote it's in, itself included.
         struct Layer { var quote: Bool; var id: String?; var origin: URL; var scope: URL; var partial: Bool }
         let text = html as NSString
         var out = ""
         var copied = 0
         var stack: [Layer] = []
-        for match in HTMLText.blockquoteTags.matches(in: html, range: HTMLText.tagRange(of: text)) {
+        for match in blockquoteTags.matches(in: html, range: HTMLText.tagRange(of: text)) {
             let tag = text.substring(with: match.range)
             if tag.hasPrefix("</") {
                 guard let layer = stack.popLast() else { continue }
@@ -47,10 +47,9 @@ nonisolated enum QuoteSources {
     /// Every post quoted, nested quotes included, once each, in order: the posts `annotate` names.
     static func quoted(in html: String, ownOrigin: URL) -> [LinkedPosts.Candidate] {
         var found: [LinkedPosts.Candidate] = []
-        var seen: Set<LinkedPosts.Candidate> = []
         _ = annotate(html, ownOrigin: ownOrigin) { origin, id in
             let quote = LinkedPosts.Candidate(origin: origin, id: id, href: nil)
-            if seen.insert(quote).inserted { found.append(quote) }
+            if !found.contains(quote) { found.append(quote) }
             return Source(title: "")
         }
         return found

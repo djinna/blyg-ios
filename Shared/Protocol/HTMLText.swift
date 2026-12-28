@@ -615,7 +615,7 @@ nonisolated enum HTMLText {
     /// transclusion that itself contains blockquotes is removed whole. Studio does the same for every
     /// one-line summary (its `authorOwnHtml`), so a thread that opens with a quote isn't shown as the quoted words.
     static func withoutTransclusions(_ html: String) -> (html: String, quotes: Int) {
-        guard mayHaveQuotes(html) else { return (html, 0) }
+        guard mayHaveQuotes(html), let blockquoteTags else { return (html, 0) }
         let text = html as NSString
         var out = ""
         var kept = 0 // where the next kept run starts
@@ -662,14 +662,13 @@ nonisolated enum HTMLText {
     static let blockquoteTags = pattern("<blockquote\\b[^>]*>|</blockquote\\s*>")
     private static let rowTags = pattern("<!--[\\s\\S]*?(?:-->|\\z)|<(/?)(ul|ol|li|video)(?=[\\s/>])[^>]*>")
     private static let clipEnd = pattern("</video\\s*>")
-    // From an item's start past whitespace and the blocks around its first words, some at a time: all at once, a long run
-    // of them would use up the pattern's stack.
-    private static let itemLead = pattern("(?:\\s|<(?:p|div|h[1-6]|blockquote|pre)(?=[\\s/>])[^>]*>){1,1000}+")
-    // What follows is the item's first words, not the end of an element, another item or a picture.
-    private static let itemWords = pattern("(?!</|<(?:li|ul|ol|img|figure|video)(?=[\\s/>]))\\S")
+    // From an item's start to its first words, past the blocks around them; no match when it opens with no words.
+    private static let itemLead = pattern("(?:\\s|<(?:p|div|h[1-6]|blockquote|pre)(?=[\\s/>])[^>]*>)*+(?!</|<(?:li|ul|ol|img|figure|video)(?=[\\s/>]))(?=\\S)")
+    // Those blocks alone, some at a time.
+    private static let itemBlocks = pattern("(?:\\s|<(?:p|div|h[1-6]|blockquote|pre)(?=[\\s/>])[^>]*>){1,1000}+")
 
-    private static func pattern(_ text: String) -> NSRegularExpression {
-        try! NSRegularExpression(pattern: text, options: .caseInsensitive) // only ever a pattern written in this file
+    private static func pattern(_ text: String) -> NSRegularExpression? {
+        try? NSRegularExpression(pattern: text, options: .caseInsensitive)
     }
 
     /// A post's HTML as a row reads it, and whether it has a video clip. A row is running text, so each list item starts
@@ -682,21 +681,26 @@ nonisolated enum HTMLText {
 
     /// `forRow`, and the work it did, as `scanWork` counts it.
     private static func readForRow(_ html: String) -> (html: String, hasClip: Bool, fruitless: Int, leads: Int) {
-        guard mayHaveListOrClip(html) else { return (html, false, 0, 0) }
+        guard mayHaveListOrClip(html), let rowTags, let itemLead, let itemBlocks, let clipEnd else { return (html, false, 0, 0) }
         let text = html as NSString
         var out = ""
         var kept = 0 // where the next kept run starts
         var hasClip = false
         var lists: [Int?] = [] // each open list's next number; nil for bullets
         var clipsEnd = true // whether a clip's closing tag may still be ahead
-        var wordless = 0 // an item whose tag ends before here opens with no words
+        var wordless = 0 // `itemLead` finds nothing for an item whose tag ends before here
         var fruitless = 0
         var leads = 0
-        for match in rowTags.matches(in: html, range: tagRange(of: text)) {
+        func tagEnd(_ match: NSTextCheckingResult) -> Int { match.range.location + match.range.length }
+        func words(from place: Int) -> NSTextCheckingResult? {
+            itemLead.firstMatch(in: html, options: .anchored, range: NSRange(location: place, length: text.length - place))
+        }
+        let tags = rowTags.matches(in: html, range: tagRange(of: text))
+        for (index, match) in tags.enumerated() {
             // What's inside a clip is gone; a comment isn't markup.
             guard match.range.location >= kept, match.range(at: 2).location != NSNotFound else { continue }
             let tag = Substring(text.substring(with: match.range).dropFirst().dropLast())
-            let end = match.range.location + match.range.length
+            let end = tagEnd(match)
             let rest = NSRange(location: end, length: text.length - end)
             let closes = match.range(at: 1).length > 0
             switch text.substring(with: match.range(at: 2)).lowercased() {
@@ -725,19 +729,28 @@ nonisolated enum HTMLText {
                     lists[lists.count - 1] = number &+ 1
                 }
                 if attribute("class", in: tag)?.split(separator: " ").contains("task") == true { continue }
-                // An item can start inside another's lead (`<li><p <li>`). Both leads then end at the same place.
                 guard end >= wordless else { continue }
-                var place = end
-                while let lead = itemLead.firstMatch(in: html, options: .anchored, range: NSRange(location: place, length: text.length - place)) {
-                    place = lead.range.location + lead.range.length
-                }
-                leads += place - end
-                guard itemWords.firstMatch(in: html, options: .anchored, range: NSRange(location: place, length: text.length - place)) != nil else {
-                    wordless = place + 1
+                if let words = words(from: end) {
+                    let place = words.range.location + words.range.length
+                    out += text.substring(with: NSRange(location: kept, length: place - kept)) + marker
+                    kept = place
                     continue
                 }
-                out += text.substring(with: NSRange(location: kept, length: place - kept)) + marker
-                kept = place
+                // An item can start inside this one's blocks (`<li><p <li>`), and then its own blocks end where these do. So
+                // the pattern finds nothing for it either, except when it gave up here on hundreds of thousands of blocks: then
+                // it does for the items near enough to their end. The first of those is found by halving.
+                var blocksEnd = end
+                while let some = itemBlocks.firstMatch(in: html, options: .anchored, range: NSRange(location: blocksEnd, length: text.length - blocksEnd)) {
+                    blocksEnd = some.range.location + some.range.length
+                }
+                leads += blocksEnd - end
+                var first = index + 1, last = first
+                while last < tags.count, tagEnd(tags[last]) <= blocksEnd { last += 1 }
+                while first < last {
+                    let middle = (first + last) / 2
+                    if words(from: tagEnd(tags[middle])) == nil { first = middle + 1 } else { last = middle }
+                }
+                wordless = tagEnd(tags[first - 1]) + 1
             default: break
             }
         }
@@ -810,14 +823,14 @@ nonisolated enum HTMLText {
     /// The attributes this app reads, each compiled once; any other name works too, more slowly.
     private static let attributes = Dictionary(uniqueKeysWithValues: [
         "class", "src", "poster", "start", "value", "href", "rel", "type", "data-blyg-id", "data-blyg-origin",
-    ].map { ($0, pattern(attributePattern($0))) })
+    ].map { ($0, pattern(attributePattern($0))) }).compactMapValues { $0 }
 
     private static func attributePattern(_ name: String) -> String {
         "(?:^|\\s)" + name + "\\s*=\\s*(?:\"([^\"]*)\"|'([^']*)'|([^\\s>]+))"
     }
 
     static func attribute(_ name: String, in tag: Substring) -> String? {
-        guard let regex = attributes[name] ?? (try? NSRegularExpression(pattern: attributePattern(name), options: .caseInsensitive)) else { return nil }
+        guard let regex = attributes[name] ?? pattern(attributePattern(name)) else { return nil }
         let text = String(tag)
         let range = NSRange(text.startIndex..., in: text)
         guard let match = regex.firstMatch(in: text, range: range) else { return nil }

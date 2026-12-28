@@ -57,13 +57,19 @@ struct HTMLTextCostTests {
                 #expect(difference(html) == nil, "\(post.name), \(count) times")
             }
         }
-        // An item's words are looked for past 1,000 blanks and blocks at a time.
-        for count in [999, 1000, 1001, 2500] {
-            for unit in [" ", "<p>"] { #expect(difference("<ol><li>" + String(repeating: unit, count: count) + "word</li></ol>") == nil) }
-        }
         // Foundation takes neither for "<img": an accent on the "g", and a sign that joins the "<".
         #expect(difference("<p>é</p><img\u{301} src=a.png><img src=b.png>") == nil)
         #expect(difference("<p>\u{600}<img src=a.png></p><img src=b.png>") == nil)
+    }
+
+    /// The pattern that finds an item's first words gives up on hundreds of thousands of blanks, and the item gets no number.
+    /// Of items started inside one another's blocks, the first near enough to the words gets one.
+    @Test func anItemWithTooManyBlanksReadsAsBefore() {
+        func same(_ html: String) -> Bool { HTMLText.forRow(html).html.utf8.elementsEqual(OldHTMLText.forRow(html).html.utf8) }
+        let blanks = String(repeating: " ", count: 45_000)
+        #expect(same("<ol><li>" + String(repeating: blanks, count: 10) + "word</li></ol>"))
+        #expect(same("<ol><li>" + String(repeating: "<p <li>" + blanks, count: 10) + "word</li><li>next</li></ol>"))
+        #expect(same("<ol><li>" + String(repeating: "<p <li>" + blanks, count: 10) + "</li><li>next</li></ol>"))
     }
 
     /// Random posts put together from tags, halves of tags, entities, blanks and letters that join.
@@ -77,6 +83,8 @@ struct HTMLTextCostTests {
             "</blockquote >", "<bloc\u{212A}quote>", "<\u{FB01}gure>", "<a href=\"https://x.example/\">", "<a>", "</a>", "<em>", "</em>", "<strong>",
             "</strong>", "<code>", "</code>", "<pre>", "</pre>", "&amp;", "&", ";", "&#x1F600;", "&#769;", "&nbsp;", " ", "\n", "\t", "\r\n", "\u{A0}",
             "\u{2003}", "\u{B}", "\u{85}", "\u{200B}", "word", "é", "e\u{301}", "\u{301}", "\u{338}", "\u{200D}", "\u{600}", "👩‍👩‍👧", "🇺🇸", "🇺",
+            "<![CDATA[", "]]>", "<!---->", "\u{0}", "<li\n>", "\r\n<li>\r\n", "title='a\"b'", "title=\"a>b\"", "\"'\"", ">\u{301}", "\"\u{301}", "&#0;", "&#xD;",
+            "<li title=\"" + String(repeating: "ab > c' ", count: 100) + "\">", "<a href='" + String(repeating: "x/", count: 200),
         ]
         var random = SplitMix(state: seed)
         for _ in 0..<250 {
