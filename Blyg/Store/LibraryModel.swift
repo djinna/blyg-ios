@@ -59,7 +59,7 @@ final class LibraryModel {
     @ObservationIgnored var settlingSource: Task<Void, Never>?
     /// The time between two of the follows the app asks a Studio for in a row: a blogroll, or this device's own list.
     @ObservationIgnored let studioFollowPace: Duration
-    private let buildTimeline: @Sendable (Library) -> [TimelineEntry]
+    private let buildTimeline: @Sendable (Library, _ shown: [TimelineEntry]) -> [TimelineEntry]
     /// While several blygs are being refreshed at once, the least time between one timeline rebuild finishing
     /// and the next starting: posts appear as blygs arrive, without a rebuild for every blyg.
     private let timelinePace: Duration
@@ -82,11 +82,11 @@ final class LibraryModel {
     @ObservationIgnored private var directoryCopy: (fetched: Date, listings: [Directory.Listing])?
     @ObservationIgnored private var directoryFetch: Task<[Directory.Listing], Error>?
 
-    /// `buildTimeline` is `Library.timeline()` in the app; tests pass their own to count and hold rebuilds,
-    /// and their own `timelinePace` so they needn't depend on half a second passing or not.
+    /// `buildTimeline` is `Library.timeline(reusing:)` in the app, given the rows now showing; tests pass their own
+    /// to count and hold rebuilds, and their own `timelinePace` so they needn't depend on half a second passing or not.
     init(store: (any LibraryPersisting)?, fetcher: any Fetching, tokens: any TokenStore = MemoryTokenStore(),
          follows: any FollowStore = MemoryFollowStore(), transport: any HTTPTransport = URLSessionTransport(),
-         buildTimeline: @escaping @Sendable (Library) -> [TimelineEntry] = { $0.timeline() },
+         buildTimeline: @escaping @Sendable (Library, _ shown: [TimelineEntry]) -> [TimelineEntry] = { $0.timeline(reusing: $1) },
          timelinePace: Duration = .milliseconds(500), readingCache: ReadingCache = ReadingCache(),
          studioFollowPace: Duration = .seconds(1)) {
         self.reader = StudioReader(cache: readingCache)
@@ -113,7 +113,7 @@ final class LibraryModel {
         }
         tokenHolders = Set(library.blygs.filter { $0.postingAPI != nil }.map(\.origin).filter { tokens.token(for: $0) != nil })
         // The one build on the main actor: the app opens with its saved posts already in place.
-        rows = buildTimeline(library)
+        rows = buildTimeline(library, [])
         lastRebuild = .now // the first blygs to answer wait out the pace like any others, and share a rebuild
         reader.studio = { [weak self] in self?.studio }
         reader.connection = { [weak self] in self?.studioConnection }
@@ -620,7 +620,7 @@ final class LibraryModel {
                     let build = buildTimeline
                     // Nil when nothing changed, as on most refreshes: compared, and the new rows let go, off the main actor.
                     let built = await Self.offMain { () -> [TimelineEntry]? in
-                        let built = build(snapshot)
+                        let built = build(snapshot, shown)
                         return built == shown ? nil : built
                     }
                     // A blyg unfollowed while this was being built is already out of the timeline: keep it out,
