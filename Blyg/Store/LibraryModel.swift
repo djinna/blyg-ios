@@ -528,12 +528,15 @@ final class LibraryModel {
             if !refreshingFollows.contains(where: { $0.origin == origin }) { refreshing.remove(origin) }
         }
         let updated: SavedBlyg
-        let waiting = batch ?? Batch() // what the posts that come in early wait under, for a blyg refreshed alone too
+        // Only a blyg with nothing saved shows its posts as they come in: any other has something to read meanwhile, and
+        // rows that move under the reader once, when its refresh ends.
+        let waiting = batch ?? Batch() // what those posts wait under, for a blyg refreshed alone too
+        let arrived: (@Sendable (SavedItem) async -> Void)? = !current.items.isEmpty ? nil : { @Sendable post in
+            await self.take(post, of: follow, in: waiting)
+        }
         do {
             updated = current.isFeed ? try await FeedSyncer(fetcher: fetcher).refresh(current)
-                                     : try await Syncer(fetcher: fetcher).refresh(current) {
-                                         await self.take($0, of: follow, in: waiting)
-                                     }
+                                     : try await Syncer(fetcher: fetcher).refresh(current, arrived: arrived)
         } catch {
             // A failed refresh records why and changes nothing else (§13.2).
             batch?.failed = true
@@ -565,23 +568,21 @@ final class LibraryModel {
         return follow
     }
 
-    /// Posts of refreshes still under way, until the next rebuild or save takes them into the library.
+    /// Posts of first refreshes still under way, until the next rebuild or save takes them into the library.
     @ObservationIgnored private var arrivals: [Follow: [SavedItem]] = [:]
 
-    /// One post of a refresh still under way: it shows at the next paced rebuild, so nothing that has arrived waits for
-    /// a post that is slow to come, or never does. Saved with the refresh, or at once if the app has left the screen.
+    /// One post of a first refresh still under way: it shows at the next paced rebuild, so nothing that has arrived waits
+    /// for a post that is slow to come, or never does. Saved with the refresh, or sooner if the app leaves the screen.
     private func take(_ item: SavedItem, of follow: Follow, in batch: Batch) {
         arrivals[follow, default: []].append(item)
         awaitingTimeline.insert(batch.id)
+        if store != nil { awaitingSave.insert(batch.id) }
         rebuildTimelineSoon()
-        guard store != nil else { return }
-        awaitingSave.insert(batch.id)
-        if inBackground { startSaving() }
     }
 
     /// Puts the posts that have arrived in the library, together: one by one, each would have every view that reads it
-    /// draw again. Only posts: the rest of a blyg changes when its refresh ends. Those of a blyg unfollowed meanwhile,
-    /// or followed again, belong to a subscription that's gone, and go with it.
+    /// draw again. Those of a blyg unfollowed meanwhile, or followed again, belong to a subscription that's gone, and go
+    /// with it.
     private func takeArrivals() {
         guard !arrivals.isEmpty else { return }
         let taken = arrivals
@@ -647,6 +648,7 @@ final class LibraryModel {
                     unfollowedDuringRebuild = []
                     awaitingTimeline = [] // this copy of the library has everything they were waiting to show
                     takeArrivals()
+                    if inBackground, !awaitingSave.isEmpty { startSaving() } // the end of their refresh may never come
                     let snapshot = library
                     let shown = rows
                     let build = buildTimeline

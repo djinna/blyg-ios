@@ -60,8 +60,8 @@ struct BlygPostsView: View {
                 .accessibilityIdentifier("blygInfoButton")
             }
         }
-        // Built again whenever a refresh of the blyg ends, not for the posts that come in before that: there's a row to
-        // build for every post it has.
+        // Built again whenever the blyg has been refreshed: the only time its posts change, but for its first refresh, whose
+        // posts are saved as they come in.
         // When that happens SwiftUI cancels the build under way, which still finishes: its rows are out of date
         // and are dropped, so a slow old build can't land on top of a newer one.
         .task(id: blyg?.lastRefresh) {

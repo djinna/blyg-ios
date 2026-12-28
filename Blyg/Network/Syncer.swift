@@ -17,12 +17,12 @@ nonisolated struct Syncer: Sendable {
     }
 
     /// Returns the updated blyg. Throws, leaving the caller's copy untouched, if the manifest or index can't be read.
-    /// `arrived` is handed each post as it comes in, while others are still on their way: the last to come is only in the
-    /// blyg returned, right after it. A refresh that throws has handed over nothing.
+    /// `arrived`, when given, is told of each post as it comes in while others are still on their way. What it's told is
+    /// only a preview: the blyg returned is put together the same way without it. A refresh that throws has told nothing.
     /// `@concurrent`: the decoding, sorting and merging run off the caller's actor. Without it this would run
     /// on the main actor whenever the model calls it, since a plain async function stays on its caller's.
     @concurrent func refresh(_ blyg: SavedBlyg, now: Date = .now,
-                             arrived: @Sendable (SavedItem) async -> Void = { _ in }) async throws -> SavedBlyg {
+                             arrived: (@Sendable (SavedItem) async -> Void)? = nil) async throws -> SavedBlyg {
         var blyg = blyg
 
         let manifestResult = await ask(BlygURL.manifest(origin: blyg.origin))
@@ -78,18 +78,30 @@ nonisolated struct Syncer: Sendable {
         return entry.version == saved.version && saved.isSettled
     }
 
-    /// Fetches the documents of the items that changed, newest first, and puts each in `blyg` as it comes in.
+    /// Fetches the documents of the items that changed, newest first, and puts them in `blyg`.
     private func fetchChanges(in index: ItemIndex, manifest: Manifest, into blyg: inout SavedBlyg, now: Date,
-                              arrived: @Sendable (SavedItem) async -> Void) async throws {
+                              arrived: (@Sendable (SavedItem) async -> Void)?) async throws {
         var wanted = index.items.filter { entry in
             ItemKind(rawValue: entry.kind) != nil && !isHeld(entry, in: blyg) // unknown kind: ignore (§5.3)
         }
         wanted.sort { (BlygDate.parse($0.updated) ?? .distantPast) > (BlygDate.parse($1.updated) ?? .distantPast) }
-        let entries = wanted.prefix(maxDocumentsPerRefresh)
+        let batch = Array(wanted.prefix(maxDocumentsPerRefresh))
 
-        let origin = blyg.origin
+        var soFar = blyg
+        let fetched = try await fetchDocuments(batch, origin: blyg.origin, manifest: manifest) { entry, document in
+            guard let arrived else { return }
+            apply(document, entry: entry, to: &soFar, now: now)
+            if let item = soFar.items[entry.id] { await arrived(item) }
+        }
+        for (entry, document) in fetched {
+            apply(document, entry: entry, to: &blyg, now: now)
+        }
+    }
+
+    private func fetchDocuments(_ entries: [ItemIndex.Entry], origin: URL, manifest: Manifest,
+                                early: (ItemIndex.Entry, ItemDocument) async -> Void) async throws -> [(ItemIndex.Entry, ItemDocument)] {
+        var results: [(ItemIndex.Entry, ItemDocument)] = []
         var rateLimited = false
-        var received = 0
         await withTaskGroup(of: (ItemIndex.Entry, ItemDocument?, Bool).self) { group in
             var next = 0, underWay = 0
             func addNext() {
@@ -109,14 +121,14 @@ nonisolated struct Syncer: Sendable {
             for await (entry, document, limited) in group {
                 underWay -= 1
                 if limited { rateLimited = true; group.cancelAll() }
-                if !rateLimited { addNext() } // first, so the next request doesn't wait for the hand-over
-                guard let document, document.id == entry.id else { continue }
-                received += 1
-                apply(document, entry: entry, to: &blyg, now: now)
-                if underWay > 0, let item = blyg.items[entry.id] { await arrived(item) }
+                if let document, document.id == entry.id { results.append((entry, document)) }
+                if !rateLimited { addNext() }
+                // Not the last one: the refresh returns with it.
+                if let document, document.id == entry.id, underWay > 0 { await early(entry, document) }
             }
         }
-        if rateLimited && received == 0 { throw Failure.rateLimited }
+        if rateLimited && results.isEmpty { throw Failure.rateLimited }
+        return results
     }
 
     /// Item documents are ground truth (§13.1 rule 1). Highest version wins; a lower one is a replay and is dropped.
