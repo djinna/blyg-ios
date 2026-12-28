@@ -29,12 +29,12 @@ nonisolated enum LinkedPosts {
             found.append(candidate)
         }
         let own = HTMLText.withoutTransclusions(document.contentHTML).html
-        for href in hrefs(in: own) {
+        for href in hrefs(in: own) where found.count < limit {
             guard let url = BlygURL.resolve(HTMLText.decodeEntities(href), against: origin),
                   let (itemOrigin, id) = itemPage(url) else { continue }
             add(Candidate(origin: itemOrigin, id: id, href: url))
         }
-        for link in document.links {
+        for link in document.links where found.count < limit {
             let linkOrigin = link.origin.flatMap { BlygURL.resolve($0, against: origin) } ?? origin
             add(Candidate(origin: linkOrigin, id: link.id, href: nil))
         }
