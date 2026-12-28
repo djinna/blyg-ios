@@ -3,6 +3,7 @@ import UIKit
 
 // The Watch app compiles Shared/Posting too, and posts no clips.
 #if os(iOS)
+import VideoToolbox
 
 /// A picked clip as it came, and what deciding its size needs.
 nonisolated struct ClipSource: Sendable {
@@ -111,8 +112,10 @@ nonisolated enum ClipPrep {
         defer { withExtendedLifetime(original) {} }
         let target = Double(maxBytes) * margin - (hasSound ? soundRate * source.seconds / 8 : 0)
         for size in sizes.drop(while: { $0 != first }) + [lastResort] {
-            guard let session = AVAssetExportSession(asset: asset, presetName: size.preset) else { throw Failure.unreadable }
-            if let stamp { session.videoComposition = try await stamping(stamp, on: asset, size: size) }
+            let stamped = if let stamp { try await stamping(stamp, on: asset, size: size) } else { nil as Stamped? }
+            defer { withExtendedLifetime(stamped) {} }
+            guard let session = AVAssetExportSession(asset: stamped?.asset ?? asset, presetName: size.preset) else { throw Failure.unreadable }
+            session.videoComposition = stamped?.layout
             session.shouldOptimizeForNetworkUse = true // the index goes first, so it plays before it's all downloaded
             session.metadataItemFilter = .forSharing() // drops the location; clearing `metadata` alone keeps it
             session.fileLengthLimit = Int64(target)
@@ -129,34 +132,92 @@ nonisolated enum ClipPrep {
         throw Failure.tooLong(fits: longest(maxBytes: maxBytes, hasSound: hasSound) * 0.8)
     }
 
-    /// Lays the stamp over every frame. The frames are made at the finished size, not the camera's, so a 4K clip fits in the
-    /// share sheet's memory, and the words are as sharp as on a photo. An HDR clip comes out in ordinary color, as it does
-    /// without a stamp. (Core Animation's way of adding a layer to an export crashes on the simulator.)
-    private static func stamping(_ stamp: StampDrawing, on asset: AVAsset, size: Size) async throws -> AVVideoComposition {
-        guard let track = try await asset.loadTracks(withMediaType: .video).first else { throw Failure.unreadable }
-        let (natural, turn) = try await track.load(.naturalSize, .preferredTransform)
-        let shown = CGRect(origin: .zero, size: natural).applying(turn).size
+    /// A clip with its stamp as a second, see-through picture above it, and how the two are laid out.
+    private struct Stamped {
+        let asset: AVAsset
+        let layout: AVVideoComposition
+        /// The composition reads the words from here until the export is done.
+        let words: AVURLAsset, file: TemporaryFile
+    }
+
+    /// Lays the stamp over every frame. Apple's exporter puts the two pictures together itself, so no frame passes through
+    /// this app: a 4K one is about 25 MB, and the share sheet has little memory. An HDR clip comes out in ordinary color,
+    /// as it does without a stamp. (Core Animation's way of adding a layer to an export crashes on the simulator.)
+    private static func stamping(_ stamp: StampDrawing, on asset: AVMutableComposition, size: Size) async throws -> Stamped {
+        // A copy each time: a clip that goes down a size gets its words drawn again, not twice.
+        guard let both = asset.mutableCopy() as? AVMutableComposition,
+              let picture = both.tracks(withMediaType: .video).first else { throw Failure.unreadable }
+        let turn = picture.preferredTransform
+        let shown = CGRect(origin: .zero, size: picture.naturalSize).applying(turn)
         let scale = min(1, size.long / max(shown.width, shown.height), size.short / min(shown.width, shown.height))
         // An encoder takes only even sizes.
         let frame = CGSize(width: (shown.width * scale / 2).rounded() * 2, height: (shown.height * scale / 2).rounded() * 2)
-        nonisolated(unsafe) let unchanging = asset // nothing edits the composition once `pictureAndSound` has made it
-        guard let words = CIImage(image: stamp.words(size: frame)) else { throw Failure.unreadable }
-        let composition = try await AVMutableVideoComposition.videoComposition(with: unchanging) { request in
-            let picture = request.sourceImage
-            let fitted = picture.transformed(by: CGAffineTransform(translationX: -picture.extent.minX, y: -picture.extent.minY)
-                .concatenating(CGAffineTransform(scaleX: frame.width / picture.extent.width, y: frame.height / picture.extent.height)), highQualityDownsample: true)
-            request.finish(with: words.composited(over: fitted), context: nil)
+        nonisolated(unsafe) let unchanging = asset // nothing edits it once `pictureAndSound` has made it
+        let layout = try await AVMutableVideoComposition.videoComposition(withPropertiesOf: unchanging)
+        let file = try await seeThrough(stamp.words(size: frame), size: frame, lasting: both.duration)
+        let words = AVURLAsset(url: file.url)
+        guard let drawn = try await words.loadTracks(withMediaType: .video).first,
+              let above = both.addMutableTrack(withMediaType: .video, preferredTrackID: kCMPersistentTrackID_Invalid) else { throw Failure.unreadable }
+        try above.insertTimeRange(CMTimeRange(start: .zero, duration: both.duration), of: drawn, at: .zero)
+
+        let fitted = AVMutableVideoCompositionLayerInstruction(assetTrack: picture)
+        fitted.setTransform(turn.concatenating(CGAffineTransform(translationX: -shown.minX, y: -shown.minY))
+            .concatenating(CGAffineTransform(scaleX: frame.width / shown.width, y: frame.height / shown.height)), at: .zero)
+        let instruction = AVMutableVideoCompositionInstruction()
+        instruction.timeRange = CMTimeRange(start: .zero, duration: both.duration)
+        instruction.layerInstructions = [AVMutableVideoCompositionLayerInstruction(assetTrack: above), fitted] // the first is on top
+        layout.instructions = [instruction]
+        layout.renderSize = frame
+        layout.colorPrimaries = AVVideoColorPrimaries_ITU_R_709_2
+        layout.colorTransferFunction = AVVideoTransferFunction_ITU_R_709_2
+        layout.colorYCbCrMatrix = AVVideoYCbCrMatrix_ITU_R_709_2
+        return Stamped(asset: both, layout: layout, words: words, file: file)
+    }
+
+    /// A still as a video with a clear background: the same frame at the start and halfway.
+    private static func seeThrough(_ still: UIImage, size: CGSize, lasting duration: CMTime) async throws -> TemporaryFile {
+        let file = TemporaryFile(extension: "mov")
+        let writer = try AVAssetWriter(outputURL: file.url, fileType: .mov)
+        let input = AVAssetWriterInput(mediaType: .video, outputSettings: [
+            AVVideoCodecKey: AVVideoCodecType.hevcWithAlpha, AVVideoWidthKey: size.width, AVVideoHeightKey: size.height,
+            AVVideoCompressionPropertiesKey: [kVTCompressionPropertyKey_TargetQualityForAlpha as String: 0.9,
+                                              kVTCompressionPropertyKey_AlphaChannelMode as String: kVTAlphaChannelMode_PremultipliedAlpha as String],
+            AVVideoColorPropertiesKey: [AVVideoColorPrimariesKey: AVVideoColorPrimaries_ITU_R_709_2, AVVideoTransferFunctionKey: AVVideoTransferFunction_ITU_R_709_2,
+                                        AVVideoYCbCrMatrixKey: AVVideoYCbCrMatrix_ITU_R_709_2],
+        ])
+        let frames = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: input, sourcePixelBufferAttributes: [
+            kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA, kCVPixelBufferWidthKey as String: size.width, kCVPixelBufferHeightKey as String: size.height])
+        writer.add(input)
+        guard writer.startWriting() else { throw writer.error ?? Failure.unreadable }
+        writer.startSession(atSourceTime: .zero)
+        var made: CVPixelBuffer?
+        if let pool = frames.pixelBufferPool { CVPixelBufferPoolCreatePixelBuffer(nil, pool, &made) }
+        guard let frame = made, let picture = still.cgImage, let colors = CGColorSpace(name: CGColorSpace.sRGB) else { throw Failure.unreadable }
+        CVPixelBufferLockBaseAddress(frame, [])
+        let context = CGContext(data: CVPixelBufferGetBaseAddress(frame), width: Int(size.width), height: Int(size.height), bitsPerComponent: 8,
+                                bytesPerRow: CVPixelBufferGetBytesPerRow(frame), space: colors,
+                                bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue)
+        context?.clear(CGRect(origin: .zero, size: size)) // a buffer from a pool can hold anything
+        context?.draw(picture, in: CGRect(origin: .zero, size: size))
+        CVPixelBufferUnlockBaseAddress(frame, [])
+        guard context != nil else { throw Failure.unreadable }
+        for time in [CMTime.zero, CMTimeMultiplyByRatio(duration, multiplier: 1, divisor: 2)] {
+            while !input.isReadyForMoreMediaData {
+                guard writer.status == .writing else { throw writer.error ?? Failure.unreadable }
+                try await Task.sleep(for: .milliseconds(1))
+            }
+            guard frames.append(frame, withPresentationTime: time) else { throw writer.error ?? Failure.unreadable }
         }
-        composition.renderSize = frame
-        composition.colorPrimaries = AVVideoColorPrimaries_ITU_R_709_2
-        composition.colorTransferFunction = AVVideoTransferFunction_ITU_R_709_2
-        composition.colorYCbCrMatrix = AVVideoYCbCrMatrix_ITU_R_709_2
-        return composition
+        writer.endSession(atSourceTime: duration)
+        input.markAsFinished()
+        await writer.finishWriting()
+        guard writer.status == .completed else { throw writer.error ?? Failure.unreadable }
+        return file
     }
 
     /// Only the picture and, if it's kept, the sound reach the export. A camera's clip also has tracks of timed notes (which
     /// way up the phone was, and others); the exporter keeps those, and any of them could say where it was filmed.
-    private static func pictureAndSound(of original: AVURLAsset, sound: Bool) async throws -> AVAsset {
+    private static func pictureAndSound(of original: AVURLAsset, sound: Bool) async throws -> AVMutableComposition {
         guard let track = try await original.loadTracks(withMediaType: .video).first else { throw Failure.unreadable }
         let composition = AVMutableComposition()
         guard let copy = composition.addMutableTrack(withMediaType: .video, preferredTrackID: kCMPersistentTrackID_Invalid) else { throw Failure.unreadable }

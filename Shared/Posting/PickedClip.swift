@@ -33,7 +33,16 @@ final class PickedClip: Identifiable {
     @ObservationIgnored private var blygTitle = ""
     @ObservationIgnored private var reading: Task<Void, Never>?
     @ObservationIgnored private var converting: Task<Void, Never>?
+    /// The last few conversions, so going back to an earlier corner, or to no stamp, is ready at once.
+    @ObservationIgnored private var finished: [(wanted: Wanted, made: PreparedClip)] = []
     @ObservationIgnored private let convert: (ClipSource, Int, Bool, StampDrawing?) async throws -> PreparedClip
+
+    /// What a conversion was asked for. The same again gives the same file.
+    private struct Wanted: Equatable {
+        let maxBytes: Int
+        let removesSound: Bool
+        let stamp: StampDrawing?
+    }
 
     /// `load` hands over the video as its own file, and tells how it's getting on if it can.
     init(load: @escaping (_ started: @escaping @Sendable (Progress) -> Void) async throws -> TemporaryFile, stamp: PhotoStamp = PhotoStamp(),
@@ -129,7 +138,8 @@ final class PickedClip: Identifiable {
     }
 
     private func refit() {
-        converting?.cancel()
+        let previous = converting
+        previous?.cancel()
         if let why = limit?.refusal(blygTitle: blygTitle) {
             status = .failed(why)
             return
@@ -138,11 +148,20 @@ final class PickedClip: Identifiable {
         status = .converting
         guard case .bytes(let most, _) = limit else { return }
         // Studio counts the still with the clip.
-        let maxBytes = most - (poster?.count ?? 0), removesSound = removesSound, drawing = stamp.drawing
+        let wanted = Wanted(maxBytes: most - (poster?.count ?? 0), removesSound: removesSound, stamp: stamp.drawing)
+        if let made = finished.first(where: { $0.wanted == wanted })?.made {
+            status = .ready(made)
+            return
+        }
         converting = Task {
+            // A cancelled conversion takes a moment to stop, and the share sheet hasn't the memory for two.
+            await previous?.value
+            guard !Task.isCancelled else { return }
             let next: Status
             do {
-                next = .ready(try await convert(source, maxBytes, removesSound, drawing))
+                let made = try await convert(source, wanted.maxBytes, wanted.removesSound, wanted.stamp)
+                finished = finished.suffix(3) + [(wanted, made)]
+                next = .ready(made)
             } catch ClipPrep.Failure.tooLong(let fits) {
                 next = .failed("This video is too long for \(blygTitle): about \(Self.roughly(fits)) fit. Trim it in Photos and add it again.")
             } catch ClipPrep.Failure.keptLocation {

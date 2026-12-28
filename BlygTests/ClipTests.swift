@@ -352,7 +352,7 @@ struct PickedClipTests {
         #expect(conversions.asked.map(\.removingSound) == [false, false, true])
     }
 
-    /// The slow first conversion finishes last, and must not bring the sound back.
+    /// The first conversion must not bring the sound back, and must be over before the next one starts: the share sheet hasn't the memory for two.
     @Test func aConversionOvertakenByAChangeIsDropped() async throws {
         let conversions = Conversions(), gate = Gate()
         conversions.gate = gate
@@ -360,11 +360,14 @@ struct PickedClipTests {
         clip.fit(.bytes(5_000_000, takesPoster: false), blygTitle: "Sample")
         await until { conversions.asked.count == 1 }
         clip.setRemovesSound(true)
-        await until { conversions.asked.count == 2 }
-        #expect(clip.blocksPosting)
+        clip.restamp { $0.setOn(true) }
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(clip.blocksPosting && conversions.asked.count == 1, "the first is still stopping")
         gate.release()
         await until { isReady(clip) }
         #expect(clip.removesSound)
+        #expect(conversions.asked.map(\.removingSound) == [false, true], "the one overtaken before it began never starts")
+        #expect(conversions.stamps.last??.corner == .bottomRight)
     }
 
     // MARK: The date stamp
@@ -391,8 +394,8 @@ struct PickedClipTests {
         await until { isReady(clip) }
         #expect(conversions.stamps.last??.corner == .topLeft)
         clip.restamp { $0.setOn(false) }
-        await until { isReady(clip) }
-        #expect(conversions.stamps == [nil, StampDrawing(lines: [line], corner: .bottomRight), StampDrawing(lines: [line], corner: .topLeft), nil])
+        #expect(isReady(clip), "made before, so there's nothing to wait for")
+        #expect(conversions.stamps == [nil, StampDrawing(lines: [line], corner: .bottomRight), StampDrawing(lines: [line], corner: .topLeft)])
         #expect(clip.upload?.poster == plainStill && clip.upload?.alt == "The pier")
         clip.restamp { $0.setCorner(.topRight) }
         #expect(isReady(clip), "with the stamp off its corner changes nothing")
