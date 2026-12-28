@@ -10,8 +10,7 @@ import WebKit
 @MainActor struct PostPlaceTests {
     @Test func twoReloadsBeforeThePicturesArriveKeepThePlace() async throws {
         let pictures = try await StuckPictures(), post = OpenPost(words(1, pictures))
-        await post.shows(1)
-        await post.scroll(to: 500)
+        try await post.opens(at: 500)
         post.reload(words(2, pictures))
         await post.shows(2)
         post.reload(words(3, pictures))
@@ -27,8 +26,7 @@ import WebKit
 
     @Test func reloadsInQuickSuccessionKeepThePlace() async throws {
         let pictures = try await StuckPictures(), post = OpenPost(words(1, pictures))
-        await post.shows(1)
-        await post.scroll(to: 500)
+        try await post.opens(at: 500)
         for version in 2...5 { post.reload(words(version, pictures)) }
         await post.shows(5)
         await post.settles()
@@ -38,8 +36,7 @@ import WebKit
     /// The reader's own scrolling after a reload stands, when the pictures arrive and through the next reload.
     @Test(arguments: [true, false]) func aReaderWhoScrollsAfterAReloadIsNotPulledBack(byFinger: Bool) async throws {
         let pictures = try await StuckPictures(), post = OpenPost(words(1, pictures))
-        await post.shows(1)
-        await post.scroll(to: 500)
+        try await post.opens(at: 500)
         post.reload(words(2, pictures))
         await post.shows(2)
         await post.settles()
@@ -59,8 +56,7 @@ import WebKit
     /// Going back to the top is a choice too.
     @Test func aReaderWhoGoesBackToTheTopStaysThere() async throws {
         let pictures = try await StuckPictures(), post = OpenPost(words(1, pictures))
-        await post.shows(1)
-        await post.scroll(to: 500)
+        try await post.opens(at: 500)
         post.reload(words(2, pictures))
         await post.shows(2)
         await post.settles()
@@ -74,8 +70,7 @@ import WebKit
     /// Until the page is long enough to have the place, the reader may already be reading what there is.
     @Test func aReaderWhoScrollsAShorterPageIsNotMovedWhenItGrows() async throws {
         let pictures = try await StuckPictures(), post = OpenPost(words(1, pictures))
-        await post.shows(1)
-        await post.scroll(to: 3000)
+        try await post.opens(at: 3000)
         post.reload(words(2, pictures, lines: 40))
         await post.shows(2)
         await post.settles()
@@ -88,8 +83,7 @@ import WebKit
 
     @Test func aShortPageInBetweenDoesNotLoseThePlace() async throws {
         let pictures = try await StuckPictures(), post = OpenPost(words(1, pictures))
-        await post.shows(1)
-        await post.scroll(to: 3000)
+        try await post.opens(at: 3000)
         post.reload(words(2, pictures, lines: 40))
         await post.shows(2)
         await post.settles()
@@ -103,8 +97,7 @@ import WebKit
 
     @Test func aPageThatTurnsOutShorterEndsAtItsEnd() async throws {
         let pictures = try await StuckPictures(), post = OpenPost(words(1, pictures))
-        await post.shows(1)
-        await post.scroll(to: 3000)
+        try await post.opens(at: 3000)
         post.reload(words(2, pictures, lines: 40))
         await post.shows(2)
         pictures.giveUp()
@@ -132,8 +125,7 @@ import WebKit
         let pictures = try await StuckPictures()
         pictures.giveUp()
         let post = OpenPost(words(1, pictures))
-        await post.shows(1)
-        await post.scroll(to: 500)
+        try await post.opens(at: 500)
         for version in 2...12 {
             post.reload(words(version, pictures))
             await post.shows(version)
@@ -182,9 +174,25 @@ import WebKit
         await until { self.web.title == "v\(version)" && self.web.scrollView.contentSize.height > self.web.bounds.height }
     }
 
-    /// Lets what WebKit has already begun reach the screen: two presented updates, and the main actor's own queue after them.
+    /// The first page, with the reader at a place in it. On a busy phone a page is laid out in parts, and WebKit moves
+    /// to its top after the first of them, which would undo a scroll made before that. So this waits for it, then checks.
+    func opens(at y: CGFloat) async throws {
+        await shows(1)
+        await settles()
+        await scroll(to: y)
+        try #require(self.y == y, "the reader is at their place before anything is loaded again")
+    }
+
+    /// Lets what WebKit has already begun reach the screen: two presented updates, and the main actor's own queue after
+    /// them. A snapshot waits for the screen, however long a busy phone takes over it.
     func settles() async {
-        for _ in 0..<2 { _ = try? await web.evaluateJavaScript("document.body.offsetHeight") ; try? await Task.sleep(for: .milliseconds(150)) }
+        let onePoint = WKSnapshotConfiguration()
+        onePoint.rect = CGRect(x: 0, y: 0, width: 1, height: 1)
+        for _ in 0..<2 {
+            _ = try? await web.evaluateJavaScript("document.body.offsetHeight")
+            _ = try? await web.takeSnapshot(configuration: onePoint)
+            try? await Task.sleep(for: .milliseconds(150))
+        }
     }
 
     /// As a finger does, or as VoiceOver and a keyboard do: with no drag.
