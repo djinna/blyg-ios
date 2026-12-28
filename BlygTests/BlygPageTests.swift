@@ -121,6 +121,18 @@ struct BlygPageTests {
         /// The build held from the start, if any.
         let hold: Hold?
 
+        /// What the blyg answers at its next refresh: nothing its phone doesn't have, or one post with these words.
+        func publish(_ words: String? = nil, id: String = "fresh", version: Int = 1, title: String = "Window") {
+            let stamp = BlygPageTests.now.addingTimeInterval(3_600).formatted(.iso8601)
+            fetcher.set("https://window.example/blyg.json", .init(body: #"{"blyg":"0.4","title":"\#(title)"}"#))
+            let entry = #"{"id":"\#(id)","kind":"fragment","version":\#(version),"updated":"\#(stamp)"}"#
+            fetcher.set("https://window.example/items/index.json", .init(body: #"{"items":[\#(words == nil ? "" : entry)]}"#))
+            fetcher.set("https://window.example/items/\(id).json", .init(body: """
+                {"id":"\(id)","kind":"fragment","version":\(version),"page":"f/\(id)/","created":"\(stamp)","updated":"\(stamp)",\
+                "content_html":"<p>\(words ?? "")</p><p><img src=\\"media/\(id).png\\"></p>"}
+                """))
+        }
+
         func close() async {
             window.isHidden = true
             window.rootViewController = nil
@@ -209,13 +221,7 @@ struct BlygPageTests {
     @Test(arguments: [1, 2]) func anOldBuildNeverLandsOnANewerOne(held: Int) async throws {
         let page = try await Page(try Self.blyg(200), holding: held)
         await until { page.hold?.wasReached == true && (held == 1 || page.rows == 30) }
-        let stamp = Self.now.addingTimeInterval(3_600).formatted(.iso8601)
-        page.fetcher.set("https://window.example/blyg.json", .init(body: #"{"blyg":"0.4","title":"Window"}"#))
-        page.fetcher.set("https://window.example/items/index.json",
-                         .init(body: #"{"items":[{"id":"fresh","kind":"fragment","version":1,"updated":"\#(stamp)"}]}"#))
-        page.fetcher.set("https://window.example/items/fresh.json", .init(body: """
-            {"id":"fresh","kind":"fragment","version":1,"page":"f/fresh/","created":"\(stamp)","updated":"\(stamp)","content_html":"<p>Fresh.</p>"}
-            """))
+        page.publish("Fresh.")
         await page.model.refresh(Self.origin)
         #expect(page.model.blyg(Self.origin)?.items.count == 201)
         await until { page.rows == 201 }
@@ -230,18 +236,55 @@ struct BlygPageTests {
     /// Once every post is there, a refresh keeps them on screen until the new list is ready.
     @Test func aRefreshOfAnOpenPageKeepsItsRowsUntilTheNewOnesAreMade() async throws {
         let page = try await Page(try Self.blyg(200), holding: 3)
-        await until { page.rows == 200 }
-        page.fetcher.set("https://window.example/blyg.json", .init(body: #"{"blyg":"0.4","title":"Window"}"#))
-        page.fetcher.set("https://window.example/items/index.json", .init(body: #"{"items":[]}"#))
+        await until { page.rows == 200 && page.ending == .count }
+        page.publish("Fresh.")
         await page.model.refresh(Self.origin)
         await until { page.hold?.wasReached == true }
         #expect(page.rows == 200)
         await until { page.ending == .count }
         page.hold?.release()
-        try await Task.sleep(for: .milliseconds(300))
-        #expect(page.rows == 200)
+        await until { page.rows == 201 }
         #expect(page.builds.asked == [30, .max, .max])
         #expect(page.hold?.gaveUp == false)
+        await page.close()
+    }
+
+    /// The rows aren't made again for nothing: not on the way back from a post, which is to the same place in a long
+    /// list, and not after a refresh that brings nothing or fails. A new name for the blyg is on every row, so it does.
+    @Test func theRowsAreMadeAgainOnlyWhenTheBlygChanged() async throws {
+        let blyg = try Self.blyg(200)
+        let page = try await Page(blyg)
+        await until { page.rows == 200 && page.ending == .count }
+        let list = try #require(page.list)
+        await until {
+            list.scrollToItem(at: IndexPath(item: 150, section: 0), at: .top, animated: false)
+            list.layoutIfNeeded()
+            return list.cellForItem(at: IndexPath(item: 150, section: 0)) != nil
+        }
+        let offset = list.contentOffset
+        page.path.routes = [.post(blyg.posts()[150])]
+        try await Task.sleep(for: .seconds(1)) // the push
+        page.path.routes = []
+        try await Task.sleep(for: .seconds(1)) // and back
+        #expect(page.list === list)
+        #expect(list.contentOffset == offset)
+        #expect(page.builds.asked == [30, .max])
+
+        page.publish()
+        await page.model.refresh(Self.origin)
+        let refreshed = try #require(page.model.blyg(Self.origin)?.lastRefresh)
+        page.fetcher.fail("window.example", with: .timedOut)
+        await page.model.refresh(Self.origin)
+        #expect(page.model.blyg(Self.origin)?.lastError != nil)
+        #expect(page.model.blyg(Self.origin)?.lastRefresh == refreshed)
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(page.builds.asked == [30, .max])
+        #expect(list.contentOffset == offset)
+
+        page.fetcher.fail("window.example", with: nil)
+        page.publish(title: "Renamed")
+        await page.model.refresh(Self.origin)
+        await until { page.builds.asked == [30, .max, .max] }
         await page.close()
     }
 
@@ -255,14 +298,7 @@ struct BlygPageTests {
         let before = height(0)
         #expect(height(1) == before)
 
-        let stamp = Self.now.formatted(.iso8601)
-        page.fetcher.set("https://window.example/blyg.json", .init(body: #"{"blyg":"0.4","title":"Window"}"#))
-        page.fetcher.set("https://window.example/items/index.json",
-                         .init(body: #"{"items":[{"id":"p0","kind":"fragment","version":2,"updated":"\#(stamp)"}]}"#))
-        page.fetcher.set("https://window.example/items/p0.json", .init(body: """
-            {"id":"p0","kind":"fragment","version":2,"page":"f/p0/","created":"\(stamp)","updated":"\(stamp)",\
-            "content_html":"<p>\(String(repeating: "Now with much more to say. ", count: 20))</p><p><img src=\\"media/p0.png\\"></p>"}
-            """))
+        page.publish(String(repeating: "Now with much more to say. ", count: 20), id: "p0", version: 2)
         await page.model.refresh(Self.origin)
         await until { page.model.blyg(Self.origin)?.items["p0"]?.document?.version == 2 }
         // More words: its row grows, and the others don't.

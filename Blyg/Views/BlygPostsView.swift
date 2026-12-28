@@ -13,6 +13,8 @@ struct BlygPostsView: View {
     @State private var posts: [TimelineEntry]?
     /// Whether `posts` is every saved post, not only the first of them. The end line waits for this.
     @State private var hasAll = false
+    /// The blyg as it was when `posts` was made from it. See `task` below.
+    @State private var made: SavedBlyg?
     /// Replying to a feed entry, from its row's long press.
     @State private var replyingTo: ReplyTarget?
 
@@ -74,18 +76,26 @@ struct BlygPostsView: View {
         // When that happens SwiftUI cancels the build under way, which still finishes: its rows are out of date
         // and are dropped, so a slow old build can't land on top of a newer one.
         .task(id: blyg?.lastRefresh) {
+            // This runs again on the way back from a post, too. With nothing changed but when the blyg was last asked,
+            // and how that went, its rows would be the same ones: they aren't made again.
+            var now = model.blyg(origin)
+            now?.lastRefresh = nil
+            now?.lastError = nil
+            if hasAll, now == made { return }
             // Opening: the first screenful, then all of them in its place. Rows already showing stay until then.
             if posts == nil {
                 let first = await model.posts(of: origin, first: Self.firstRows)
                 if Task.isCancelled { return }
                 posts = first
                 hasAll = first.count < Self.firstRows
+                made = now
                 if hasAll { return }
             }
             let built = await model.posts(of: origin)
             if Task.isCancelled { return }
             posts = built
             hasAll = true
+            made = now
         }
     }
 
