@@ -21,6 +21,15 @@
 				<string>CA92.1</string>
 			</array>
 		</dict>
+		<!-- The saved library's own files, in the app's container: their size and dates tell whether they're still as the app last wrote them, and how old they are (LibraryStore). -->
+		<dict>
+			<key>NSPrivacyAccessedAPIType</key>
+			<string>NSPrivacyAccessedAPICategoryFileTimestamp</string>
+			<key>NSPrivacyAccessedAPITypeReasons</key>
+			<array>
+				<string>C617.1</string>
+			</array>
+		</dict>
 	</array>
 </dict>
 </plist>
