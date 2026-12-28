@@ -33,6 +33,7 @@ nonisolated struct LibraryChanges: Codable {
             expected.feed?.etag = now.feed?.etag
             expected.feed?.lastModified = now.feed?.lastModified
             expected.publicTheme = now.publicTheme
+            expected.indexValidator = now.indexValidator
             guard expected == now, was.items.allSatisfy({ Self.isKept($1, in: now.items[$0]) }) else { return nil }
             var change = now
             change.items = now.items.filter { was.items[$0.key] != $0.value }

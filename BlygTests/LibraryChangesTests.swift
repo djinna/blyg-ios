@@ -112,7 +112,7 @@ struct LibraryChangesTests {
     /// take whole, may leave an author's old words on disk. Decide which in `LibraryChanges`, then add it here.
     @Test func everyMemberHasBeenThoughtAbout() throws {
         func members(_ value: Any) -> Set<String> { Set(Mirror(reflecting: value).children.compactMap(\.label)) }
-        let broughtByARefresh: Set = ["lastRefresh", "manifest", "lastError", "items", "feed", "publicTheme"]
+        let broughtByARefresh: Set = ["lastRefresh", "manifest", "lastError", "items", "feed", "publicTheme", "indexValidator"]
         let writtenWhole: Set = ["origin", "addedAt", "postingAPI", "studioAccess", "followsOffered"]
         #expect(members(try SavedBlyg.sample()) == broughtByARefresh.union(writtenWhole))
         // Of a post, `document` may only come, and `id` is the author's. The rest is numbers and dates.
@@ -481,7 +481,7 @@ struct LibraryChangesTests {
 
     @MainActor @Test func unfollowingLeavesNothingOfTheBlygOnDisk() async throws {
         let store = store()
-        let model = LibraryModel(store: store, fetcher: FakeFetcher.sample(), tokens: MemoryTokenStore(), buildTimeline: { $0.timeline(now: feedNow) })
+        let model = LibraryModel(store: store, fetcher: FakeFetcher.sample(), tokens: MemoryTokenStore(), buildTimeline: { $0.timeline(now: feedNow, reusing: $1) })
         let origin = try await model.add("sample.example")
         await model.refreshAll()
         await model.saveFinished()
