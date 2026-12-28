@@ -8,6 +8,16 @@
 
 ## Versions
 
+### Unreleased: date stamp on videos (2026-12-27)
+- **Date stamp** is under a video too, in the composer and the share sheet: photos' own control (`StampControls`), with the same words, corners, Place, defaults and remembered corner and switch. Jenna asked for "the photostamp that we have for our photos", with the "same affordance".
+- The words are drawn by the photo stamp's code, at the finished clip's size, on every frame and on the still that goes with it. The description ends with them, as a photo's does.
+- **The date is the one the camera wrote** (`com.apple.quicktime.creationdate`, with its own offset), read before the conversion drops it. A video without one can't be stamped and says "This video doesn't say when it was filmed", as a photo does.
+- Turning the stamp on or off, another corner or a found place converts the clip again, since the words are part of the picture; Post waits meanwhile.
+- The finished clip passes the same checks as before: no location, no track of notes, no filming date in its data.
+- **Measured on a simulator:** stamped clips of 14, 24 and 58 s came out at the same picture size as unstamped ones and slightly smaller, all under 7 MB. An 8 s 4K 60 fps HDR clip took 4.1 s against 1.7 s without the stamp. Times on a phone will differ.
+- Shared from the simulator's Photos, an upright clip was stamped in the share sheet and was ready to post.
+- **Not tried yet:** on a phone. To look at there: a clip from the camera with its sound, how long a stamped conversion takes, and a 4K HDR clip from the share sheet, whose memory is limited.
+
 ### Unreleased: short video clips in posts (2026-12-27)
 - **Add video** in the composer, and videos in the share sheet. A post holds up to four photos and clips together. Each clip has a frame, its length and the size it will post at ("0:14 · 720p"), a description, **Remove sound** and Remove. Videos have a picker of their own, asked for as filmed (`.current`), so the photo picker is unchanged.
 - **Every clip is converted on the phone** (`ClipPrep`) to an H.264 MP4 that fits the blyg's own limit: 720p to about 15 s, 540p to about 25 s and 360p to about 60 s at Studio's default 7 MB, and longer where the limit is higher. A longer clip says about how many seconds fit and to trim it in Photos. Decision below.
@@ -18,6 +28,9 @@
 - **Uploads go from a file,** not memory, with up to 10 minutes.
 - **Tried on the sandbox** (Studio 0.86.0, 2026-12-27), first with Studio's SDK, then with the app's own code (`LiveClipTests`, opt-in): a 14 s clip with a location was converted, uploaded with a poster and published; its public copy came back byte for byte, plays and says no place; the post was then withdrawn. In the simulator's Photos, a video shared to Blyglet converted and was ready to post.
 - **Not tried yet:** the finished feature on a phone (the conversion was, in a separate test app), an iCloud-only clip, slow motion, clips shared from apps other than Photos, and playing a posted clip on a blyg's page.
+
+### Unreleased: the description hint is no longer cut off (2026-12-27)
+- "Describe the video for people who can't see it", and the photo one, wrap onto more lines instead of ending in "…" on the iPhone Duo's outer screen and at large text sizes (`DescriptionField`, in the composer and the share sheet).
 
 ### Unreleased: `https://` added to a typed link (2026-12-27)
 - `[words](www.example.com)` typed in a post or the share sheet is posted with `https://`; without it Studio links to a page of that name on the blyg itself. Only addresses that start with `www.`, never in code, and not in a post with a `![[id]]` line (`PostMarkdown.completingLinks`).
@@ -225,6 +238,10 @@
   - Place comes from Apple's geocoder only when Place is turned on. A taken photo has no GPS, so Blyglet then asks for When In Use location.
   - Only taken photos get a stamped copy in Photos; picked ones are already there.
   - The feed still shows a photo's top 180 points, which hides a bottom-corner stamp; the stamp shows when the post opens. Weather is left out.
+- **The date stamp on videos (2026-12-27).** Jenna's choice: the photo stamp's control and look.
+  - One `DateStamp` holds what a photo or a video records and what the person chose; `PickedPhoto` redraws from it and `PickedClip` converts again.
+  - Only the date a camera writes counts. The date in the file's header isn't used, because in a copy or an export that's when it was copied. So a clip that has only that one (from some other phones and cameras) can't be stamped.
+  - The stamp is laid over each frame by Core Image inside the one export, with the frames made at the finished size, so the picture is still encoded once. *Beat:* Core Animation's layer tool (crashes on the simulator, so no test could run it); a second pass over the finished clip (loses quality twice); drawing at the camera's size (more memory, which the share sheet lacks).
 - **Follow from the share sheet is a note in the Keychain (2026-12-16).** The extension can't open the app or write its library, and there's no App Group (below). So Follow saves `{address, title}` in the access group the tokens use, and the app follows it at launch or on coming to the foreground, through `add`, as Add a blyg does.
   - **One Keychain item per request, one for the followed list,** so the extension adding a request and the app clearing another can't overwrite each other.
   - **A request is cleared once its blyg is in the saved library,** by whatever route it got there. One that fails waits for the next launch, three tries in all, like a Studio's list, and shares that launch's lookup with them. Unfollowing clears it, so it can't bring back a blyg you unfollowed.
@@ -443,6 +460,8 @@
 - **`URL.path()` is percent-encoded.** `FileManager.fileExists(atPath: url.path())` is false for anything under `Application Support`, so the saved library was always read from its backup. Use `path(percentEncoded: false)`, and give test folders a space in their name. Found by the offline-state screenshot, not by the tests.
 - **Default to the safest target, and make the target visible.** A composer that silently picks a blyg will eventually post somewhere unintended; this happened on the first try (build 6). A reply's natural home is the blyg it answers.
 - **Two `@AppStorage` properties on the same key misbehaved.** The Settings screen and the root view both read `appearance`. After the first change, Settings stopped redrawing, so further taps looked dead; the value was still being saved. Fix: one reader (`ThemedRoot`) passes the theme down; Settings only writes. Caught by Jenna on build 3; a UI test now switches back and forth.
+- **`AVVideoCompositionCoreAnimationTool` crashes an export on the simulator** (iOS 27.2: `_xpc_api_misuse`, under IOSurface). `videoComposition(with:applyingCIFiltersWithHandler:)` works there. Its frames come upright and at the source's size, so a smaller `renderSize` needs the frame scaled in the handler, and an HDR clip needs the composition's colors set to Rec. 709.
+- **A `TemporaryFile` made inside an expression is deleted before anything reads it.** A test read a clip's date from `SeededClip.make(…).url` and found none, so its "no date" half passed for the wrong reason. Keep the file in a constant.
 - **A web view's text reaches the accessibility tree late on a busy simulator.** The UI test waits 20 s for it.
 - **A development archive doesn't register the bundle IDs.** With no capabilities that need one, automatic signing uses the team's wildcard profile, so App Store Connect's New App form can't find the IDs. An App Store export (`xcodebuild -exportArchive` with `destination` `export`, nothing uploaded) registers them. Afterwards, reload App Store Connect.
 - **Internal TestFlight needs an emailed invitation, even for the account holder.** The tester shows as "Invited", and the app doesn't appear in TestFlight until the email's link or redeem code is used; refreshing TestFlight doesn't help. The external public link has no such step.
