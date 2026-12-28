@@ -259,7 +259,6 @@ struct PictureLoaderTests {
     @Test func rowsThatLeftDontHoldUpTheRowsOnScreen() async {
         let loader = loader()
         let names = (0..<PictureLoader.mostAtOnce).map { "https://slow.example/\($0).jpg" }, gates = names.map { server.delay($0) }
-        defer { for gate in gates { gate.release() } }
         let left = names.map { name in Task { await load(loader, name) } }
         await until { gates.allSatisfy(\.wasReached) }
         // All of them still on screen: one more waits its turn, and goes if its row does.
@@ -269,7 +268,11 @@ struct PictureLoaderTests {
         #expect(await waiting.value.isEmpty)
         for row in left { row.cancel() }
         for row in left { #expect(await row.value.isEmpty) }
-        #expect(await load(loader).count == 1)
+        var shown = 0
+        let onScreen = Task { shown = await load(loader).count }
+        await until { shown == 1 }
+        for gate in gates { gate.release() }
+        await onScreen.value
         #expect(server.requests.count == names.count + 1 && !server.requests.contains("https://sample.example/waiting.jpg"))
     }
 
@@ -342,7 +345,23 @@ struct PictureLoaderTests {
         for _ in 0..<50 { await Task.yield() }
         gate.release()
         #expect(await after.value.last?.width == 2370)
-        #expect(clock.waits == 0)
+        #expect(server.requests.count == 1 && clock.waits == 0)
+    }
+
+    /// The same, but the server was only being asked whether the narrow one is still good.
+    @Test func aRowThatGrowsWhileItsPictureIsCheckedStillEndsUpSharp() async {
+        server.set(Self.a, .init(data: madePicture(4000, 3000), etag: "1"))
+        let loader = loader()
+        await load(loader)
+        let gate = server.delay(Self.a)
+        let before = Task { await load(loader) }
+        await until { gate.wasReached }
+        let after = Task { await load(loader, width: 2370) }
+        for _ in 0..<50 { await Task.yield() }
+        gate.release()
+        #expect(await after.value.last?.width == 2370)
+        _ = await before.value
+        #expect(server.headers == [[:], ["If-None-Match": "1"], [:]] && clock.waits == 0)
     }
 
     /// The view itself: it asks for its own width in pixels, and again when the phone is turned or unfolded.
