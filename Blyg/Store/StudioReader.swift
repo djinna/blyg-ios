@@ -427,6 +427,13 @@ final class StudioFeed {
             failure = nil
             await rebuild()
             try await fill(from: source, reader, sequence: mine)
+        } catch let error as StudioError where error.code == "cursor-expired" && !shown.isEmpty {
+            // Changed again while it was read, or twice while Studio put the first page together: it's looking for new posts,
+            // and each blyg it finishes counts as a change. Nothing is wrong. What was read shows above what was showing, and
+            // scrolling to the end reads on.
+            guard mine == sequence, reader.isCurrent(source) else { return false }
+            failure = nil
+            await rebuild()
         } catch {
             guard mine == sequence, reader.isCurrent(source) else { return false }
             failure = StudioReader.describe(error)
