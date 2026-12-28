@@ -77,17 +77,6 @@ final class PictureServer: Fetching, @unchecked Sendable {
     }
 }
 
-/// A folder of its own for one test's pictures.
-final class PictureFolder {
-    let url = FileManager.default.temporaryDirectory.appending(path: "blyg pictures \(UUID().uuidString)")
-    deinit { try? FileManager.default.removeItem(at: url) }
-
-    var files: [URL] {
-        (FileManager.default.enumerator(at: url, includingPropertiesForKeys: [.isRegularFileKey])?.allObjects as? [URL] ?? [])
-            .filter { (try? $0.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true }
-    }
-}
-
 @Suite("A feed row's picture is made at the row's size")
 struct RowImageTests {
     static let fresh = PictureFreshness(FetchResult(data: Data(), finalURL: Fixtures.origin, status: 200), now: .now)
@@ -146,23 +135,36 @@ struct RowImageTests {
         #expect(made(madePicture(400, 300).prefix(40)) == nil)
     }
 
-    @Test func aPictureWithTooManyPixelsIsntUnpacked() {
-        let gray = CGContext(data: nil, width: 7200, height: 7200, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceGray(), bitmapInfo: 0)!
-        #expect(made(UIImage(cgImage: gray.makeImage()!).pngData()!) == nil)
-        #expect(RowImage.mostPixels(UTType.heic.identifier) >= 8064 * 6048) // a phone's 48 MP photo still shows
-        #expect(RowImage.mostPixels(UTType.jpeg.identifier) >= 12_000 * 9000)
+    /// One that says it's larger than any phone's photo isn't unpacked to find out. The same file with its true size is.
+    @Test func aPictureWithTooManyPixelsIsntUnpacked() throws {
+        func claiming(_ width: Int, _ height: Int) throws -> Data {
+            var gif = madePicture(400, 300, as: .gif)
+            let size = [UInt8(400 & 255), 1, UInt8(300 & 255), 1], claimed = [width & 255, width >> 8, height & 255, height >> 8].map(UInt8.init)
+            for place in gif.ranges(of: size).reversed() { gif.replaceSubrange(place, with: claimed) }
+            return gif
+        }
+        #expect(try made(claiming(400, 300)) != nil)
+        #expect(try made(claiming(12_100, 10_000)) == nil)
+        #expect(RowImage.mostPixels >= 12_000 * 9000) // a phone's 108 MP photo still shows
     }
 
-    @Test func aSavedCopyKeepsWhatIsSeeThrough() throws {
-        let picture = try #require(made(madePicture(1600, 1200, as: .png, seeThrough: true)))
-        let file = try #require(picture.encoded)
-        let again = try #require(made(file))
-        #expect(pixel(again.image, 1000, 400)[3] == 0 && pixel(again.image, 100, 400)[3] == 255)
+    /// What's kept packed comes back the same size and very nearly the same colors, see-through parts included.
+    @Test(arguments: [(1600, 1200, false), (1600, 1200, true), (1179, 12_000, false), (120, 1600, false), (6000, 700, false)])
+    func aPackedPictureComesBackAsItWas(_ width: Int, _ height: Int, _ seeThrough: Bool) async throws {
+        let picture = try #require(made(madePicture(width, height, as: .png, seeThrough: seeThrough)))
+        let packed = try #require(PackedRowImage(picture)), again = try #require(await packed.unpacked())
+        #expect(again.image.size == picture.image.size && again.isWhole == picture.isWhole && again.width == picture.width)
+        #expect(again.freshness == picture.freshness && packed.data.count < picture.cost / 4)
+        for (x, y) in [(5, 5), (60, 40), (Int(picture.image.size.width) - 5, Int(picture.image.size.height) - 5)] {
+            #expect(zip(pixel(picture.image, x, y), pixel(again.image, x, y)).allSatisfy { abs($0 - $1) < 12 })
+        }
     }
 
+    /// An hour at most, however long the server says; and asked each time, as `AsyncImage` asks, where it says nothing.
     @Test(arguments: [
-        ("public, max-age=31536000, immutable", 30 * 86_400.0), ("max-age=7200", 7200), ("max-age=60", 3600), ("no-cache", 3600), (nil, 86_400), ("public", 86_400),
-    ] as [(String?, Double)]) func aPictureIsAskedAboutAgainWhenTheServerSaysWithinReason(_ header: String?, _ seconds: Double) {
+        ("public, max-age=31536000, immutable", 3600), ("max-age=600", 600), ("Max-Age=60, public", 60), ("max-age=0", 0), ("max-age=-5", 0),
+        ("no-cache", 0), ("private, no-store, max-age=600", 0), ("max-age=soon", 0), ("s-maxage=600", 0), (nil, 0), ("public", 0),
+    ] as [(String?, Double)]) func aPictureIsAskedAboutAgainWhenTheServerSaysAndWithinTheHour(_ header: String?, _ seconds: Double) {
         let now = Date(timeIntervalSince1970: 1_798_000_000)
         #expect(PictureFreshness(FetchResult(data: Data(), finalURL: Fixtures.origin, status: 200, cacheControl: header), now: now).until == now + seconds)
     }
@@ -170,53 +172,64 @@ struct RowImageTests {
 
 @MainActor @Suite("The feed's pictures are downloaded once and kept small")
 struct PictureLoaderTests {
-    static let a = "https://sample.example/a.jpg"
-    static let place = PicturePlace.blyg(Fixtures.origin)
+    static let a = "https://sample.example/a.jpg", url = URL(string: a)!
     static let photo = madePicture(1600, 1200)
 
     let server = PictureServer()
-    let folder = PictureFolder()
     let clock = Clock()
     /// Its own, as the suites run side by side and a warning empties every loader that hears it.
     let warnings = NotificationCenter()
 
     final class Clock {
         var now = Date(timeIntervalSince1970: 1_798_000_000)
-        var waits: [Double] = []
+        var waits = 0
     }
 
-    init() { server.set(Self.a, Self.photo) }
+    init() { server.set(Self.a, .init(data: Self.photo, cacheControl: "max-age=3600")) }
 
     /// A loader whose waits pass at once, on a clock of the test's own.
-    func loader(mostInMemory: Int = 48 << 20) -> PictureLoader {
-        let loader = PictureLoader(fetcher: server, directory: folder.url, mostInMemory: mostInMemory, warnings: warnings)
+    func loader(mostReady: Int = 16 << 20, mostPacked: Int = 32 << 20) -> PictureLoader {
+        let loader = PictureLoader(fetcher: server, mostReady: mostReady, mostPacked: mostPacked, warnings: warnings)
         loader.now = { [clock] in clock.now }
-        loader.pause = { [clock] seconds in clock.waits.append(seconds); clock.now += seconds }
+        loader.pause = { [clock] in clock.waits += 1; clock.now += 3 }
         return loader
     }
 
     @discardableResult
-    func load(_ loader: PictureLoader, _ url: String = a, width: Int = 1086, keeping: PictureKeeping = .saved(place)) async -> [RowImage] {
+    func load(_ loader: PictureLoader, _ url: String = a, width: Int = 1086) async -> [RowImage] {
         var shown: [RowImage] = []
-        await loader.load(URL(string: url)!, width: width, keeping: keeping) { shown.append($0) }
+        await loader.load(URL(string: url)!, width: width) { shown.append($0) }
         return shown
     }
 
-    func warnOfMemory() { warnings.post(name: UIApplication.didReceiveMemoryWarningNotification, object: nil) }
-
     // MARK: Once
 
+    /// Far more rows than are kept ready to draw: the rest come back from their packed copies.
     @Test func scrollingBackDownloadsNothing() async {
+        let loader = loader(mostReady: 8 << 20)
+        let urls = (0..<20).map { "https://sample.example/\($0).jpg" }
+        for url in urls { server.set(url, .init(data: Self.photo, cacheControl: "max-age=3600")) }
+        for url in urls { #expect(await load(loader, url).count == 1) }
+        let ready = urls.compactMap { loader.inMemory(URL(string: $0)!)?.cost }
+        #expect(!ready.isEmpty && ready.reduce(0, +) <= 8 << 20)
+        for url in urls.reversed() { #expect(await load(loader, url).map { $0.image.cgImage?.width } == [1086]) }
+        #expect(server.requests == urls)
+    }
+
+    @Test func aMemoryWarningEmptiesItAndTheRowsDownloadAgain() async {
         let loader = loader()
+        await load(loader)
+        warnings.post(name: UIApplication.didReceiveMemoryWarningNotification, object: nil)
+        #expect(loader.inMemory(Self.url) == nil)
         #expect(await load(loader).count == 1)
+        #expect(server.requests.count == 2)
+    }
+
+    @Test func packedPicturesTakeNoMoreThanTheirLimit() async {
+        let loader = loader(mostReady: 1, mostPacked: 1)
+        await load(loader)
         #expect(await load(loader).count == 1)
-        await loader.written()
-        warnOfMemory()
-        #expect(loader.inMemory(URL(string: Self.a)!) == nil)
-        #expect(await load(loader).first?.image.cgImage?.width == 1086) // from disk
-        #expect(await load(self.loader()).count == 1) // the next launch
-        #expect(server.requests == [Self.a])
-        #expect(folder.files.count == 1)
+        #expect(server.requests.count == 2)
     }
 
     @Test func twoRowsWithOnePictureShareItsDownload() async {
@@ -237,386 +250,343 @@ struct PictureLoaderTests {
         row.cancel()
         #expect(await row.value.isEmpty) // it returns without waiting for the server
         gate.release()
-        await until { loader.inMemory(URL(string: Self.a)!) != nil }
-        await loader.written()
-        #expect(folder.files.count == 1)
+        await until { loader.inMemory(Self.url) != nil }
         #expect(await load(loader).count == 1)
         #expect(server.requests.count == 1)
     }
 
-    /// Of the rows waiting for a place in line, the last to appear is on screen: it goes first. One that left is dropped.
-    @Test func theRowsOnScreenComeFirst() async {
+    /// A server that never answers holds every place, and its rows have scrolled away: the rows on screen still get theirs.
+    @Test func rowsThatLeftDontHoldUpTheRowsOnScreen() async {
         let loader = loader()
-        let gates = (0..<4).map { server.delay("https://sample.example/busy\($0).jpg") }
-        let busy = (0..<4).map { n in Task { await load(loader, "https://sample.example/busy\(n).jpg") } }
+        let names = (0..<PictureLoader.mostAtOnce).map { "https://slow.example/\($0).jpg" }, gates = names.map { server.delay($0) }
+        defer { for gate in gates { gate.release() } }
+        let left = names.map { name in Task { await load(loader, name) } }
         await until { gates.allSatisfy(\.wasReached) }
-        let names = ["left", "first", "second"].map { "https://sample.example/\($0).jpg" }
-        for name in names { server.set(name, Self.photo) }
-        var rows: [Task<[RowImage], Never>] = []
-        for name in names {
-            rows.append(Task { await load(loader, name) })
-            for _ in 0..<20 { await Task.yield() } // each gets in line before the next
-            try? await Task.sleep(for: .milliseconds(20))
+        // All of them still on screen: one more waits its turn, and goes if its row does.
+        let waiting = Task { await load(loader, "https://sample.example/waiting.jpg") }
+        for _ in 0..<50 { await Task.yield() }
+        waiting.cancel()
+        #expect(await waiting.value.isEmpty)
+        for row in left { row.cancel() }
+        for row in left { #expect(await row.value.isEmpty) }
+        #expect(await load(loader).count == 1)
+        #expect(server.requests.count == names.count + 1 && !server.requests.contains("https://sample.example/waiting.jpg"))
+    }
+
+    // MARK: The right picture
+
+    /// Rows appear, leave, turn into other posts' rows and change width at random, over a server that's slow, cut off or in
+    /// trouble at random. A row is only ever shown pictures of its own address, and one that stays ends up with the newest.
+    @Test(arguments: 1...12) func aRowNeverShowsAnotherRowsPicture(_ seed: UInt64) async {
+        var dice = Dice(state: seed)
+        let loader = loader(mostReady: 6 << 20, mostPacked: 400_000)
+        // Told apart by their shape: the nth is 400 by 100 + 20n.
+        let urls = (0..<10).map { "https://sample.example/\($0).jpg" }
+        func height(_ n: Int) -> Int { 100 + 20 * n }
+        for (n, url) in urls.enumerated() { server.set(url, .init(data: madePicture(400, height(n)), etag: "\(n)", cacheControl: n % 2 == 0 ? "max-age=60" : nil)) }
+        var rows: [Task<Void, Never>] = [], wrong = 0
+        for _ in 0..<150 {
+            let n = Int.random(in: 0..<urls.count, using: &dice), width = [300, 400, 1086].randomElement(using: &dice)!
+            rows.append(Task { await loader.load(URL(string: urls[n])!, width: width) { shown in
+                let size = shown.image.size
+                if abs(size.height / size.width - Double(height(n)) / 400) > 0.02 { wrong += 1 }
+            } })
+            switch Int.random(in: 0..<8, using: &dice) {
+            case 0: rows.randomElement(using: &dice)?.cancel()
+            case 1: server.fail(with: URLError(.networkConnectionLost))
+            case 2, 3: server.fail(with: nil)
+            case 4: clock.now += 61
+            case 5: warnings.post(name: UIApplication.didReceiveMemoryWarningNotification, object: nil)
+            case 6: try? await Task.sleep(for: .milliseconds(1))
+            default: await Task.yield()
+            }
         }
-        rows[0].cancel()
-        #expect(await rows[0].value.isEmpty)
-        #expect(server.requests.count == 4) // no more than four at once from one server
-        gates[0].release()
-        #expect(await rows[2].value.count == 1)
-        #expect(await rows[1].value.count == 1)
-        #expect(Array(server.requests.dropFirst(4).prefix(2)) == [names[2], names[1]])
-        #expect(!server.requests.contains(names[0]))
-        for gate in gates { gate.release() }
-        for row in busy { _ = await row.value }
-        #expect(server.mostAtOnce == 4)
+        server.fail(with: nil)
+        for row in rows { await row.value }
+        #expect(wrong == 0)
+        for (n, url) in urls.enumerated() { #expect(await load(loader, url).last?.image.size.height == CGFloat(height(n))) }
+    }
+
+    struct Dice: RandomNumberGenerator {
+        var state: UInt64
+        mutating func next() -> UInt64 {
+            state &+= 0x9E37_79B9_7F4A_7C15
+            var x = state
+            x = (x ^ (x >> 30)) &* 0xBF58_476D_1CE4_E5B9
+            x = (x ^ (x >> 27)) &* 0x94D0_49BB_1331_11EB
+            return x ^ (x >> 31)
+        }
     }
 
     // MARK: Widths
 
     @Test func aWiderRowGetsASharperPictureAndANarrowerOneNeedsNone() async {
-        server.set(Self.a, madePicture(4000, 3000))
+        server.set(Self.a, .init(data: madePicture(4000, 3000), cacheControl: "max-age=3600"))
         let loader = loader()
         await load(loader)
         let turned = await load(loader, width: 2370)
         #expect(turned.map(\.width) == [1086, 2370]) // what's kept shows meanwhile
         #expect(turned.last?.image.cgImage?.width == 2370)
         #expect(await load(loader).count == 1)
-        await loader.written()
-        warnOfMemory()
-        #expect(await load(loader).first?.image.cgImage?.width == 1086) // made smaller from the wider copy
-        warnOfMemory()
-        #expect(await load(loader, width: 2370).count == 1)
         #expect(server.requests.count == 2)
+    }
+
+    /// The phone is turned while the picture is on its way for the narrower row.
+    @Test func aRowThatGrowsMeanwhileStillEndsUpSharp() async {
+        server.set(Self.a, .init(data: madePicture(4000, 3000), cacheControl: "max-age=3600"))
+        let loader = loader(), gate = server.delay(Self.a)
+        let before = Task { await load(loader) }
+        await until { gate.wasReached }
+        before.cancel()
+        let after = Task { await load(loader, width: 2370) }
+        for _ in 0..<50 { await Task.yield() }
+        gate.release()
+        #expect(await after.value.last?.width == 2370)
+        #expect(clock.waits == 0)
     }
 
     /// The view itself: it asks for its own width in pixels, and again when the phone is turned or unfolded.
     @Test func aRowAsksForItsOwnWidthAgainWhenThePhoneIsTurned() async throws {
-        server.set(Self.a, madePicture(4000, 3000))
-        let loader = loader(), url = try #require(URL(string: Self.a))
-        let model = LibraryModel(store: nil, fetcher: FakeFetcher.sample(), pictures: loader)
-        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
-        let window = UIWindow(windowScene: scene)
-        window.frame = CGRect(x: 0, y: 0, width: 362, height: 400)
-        window.rootViewController = UIHostingController(rootView: RowPicture(url: url, keeping: .saved(Self.place)).ignoresSafeArea().environment(model))
-        window.isHidden = false
+        server.set(Self.a, .init(data: madePicture(4000, 3000), cacheControl: "max-age=3600"))
+        let loader = loader()
+        let window = try Self.window(RowPicture(url: Self.url, loader: loader), width: 362)
         defer { window.isHidden = true }
         let scale = window.traitCollection.displayScale
-        await until { loader.inMemory(url)?.width == Int(362 * scale) }
+        await until { loader.inMemory(Self.url)?.width == Int(362 * scale) }
         window.frame.size.width = 700
-        await until { loader.inMemory(url)?.width == Int(700 * scale) }
-        #expect(loader.inMemory(url)?.image.cgImage?.width == Int(700 * scale))
+        await until { loader.inMemory(Self.url)?.width == Int(700 * scale) }
+        #expect(loader.inMemory(Self.url)?.image.cgImage?.width == Int(700 * scale))
         #expect(server.requests.count == 2)
+    }
+
+    @Observable final class Post { var url: URL; init(url: URL) { self.url = url } }
+    struct ReusedRow: View {
+        let post: Post, loader: PictureLoader
+        var body: some View { VStack(spacing: 0) { RowPicture(url: post.url, loader: loader); Spacer(minLength: 0) } }
+    }
+
+    /// The list uses a row again for another post. The last one's picture is gone at once, and an answer that comes late for it
+    /// changes nothing.
+    @Test func aRowUsedForAnotherPostNeverShowsTheLastOnesPicture() async throws {
+        let loader = loader(), b = "https://sample.example/b.jpg", late = "https://sample.example/late.jpg"
+        server.set(b, madePicture(1600, 1200, orientation: 3)) // blue at the top, where the first is red
+        server.set(late, Self.photo)
+        let gate = server.delay(b), lateGate = server.delay(late)
+        let post = Post(url: Self.url)
+        let window = try Self.window(ReusedRow(post: post, loader: loader), width: 300)
+        defer { window.isHidden = true }
+        func top() -> [Int] { pixel(RowLookTests.draw(window), 20, 5) }
+        func isRed(_ color: [Int]) -> Bool { color[0] > 200 && color[2] < 60 }
+        func isBlue(_ color: [Int]) -> Bool { color[2] > 200 && color[0] < 60 }
+        await until { isRed(top()) }
+        post.url = URL(string: late)!
+        await until { lateGate.wasReached }
+        #expect(!isRed(top()) && !isBlue(top()))
+        post.url = URL(string: b)!
+        await until { gate.wasReached }
+        #expect(!isRed(top()) && !isBlue(top()))
+        gate.release()
+        await until { isBlue(top()) }
+        lateGate.release()
+        await until { loader.inMemory(URL(string: late)!) != nil }
+        for _ in 0..<10 { try await Task.sleep(for: .milliseconds(5)); #expect(isBlue(top())) }
+    }
+
+    static func window(_ view: some View, width: CGFloat) throws -> UIWindow {
+        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(x: 0, y: 0, width: width, height: 400)
+        window.rootViewController = UIHostingController(rootView: view.ignoresSafeArea())
+        window.isHidden = false
+        return window
     }
 
     // MARK: Failures
 
-    @Test func aFailedPictureIsAskedForOnceMoreAndAgainWhenItsRowComesBack() async {
+    @Test func aFailedPictureIsAskedForOnceMoreAndAgainEachTimeItsRowComesBack() async {
         let loader = loader()
         server.fail(with: URLError(.networkConnectionLost))
         #expect(await load(loader).isEmpty)
-        #expect(server.requests.count == 2 && clock.waits == [3])
+        #expect(server.requests.count == 2 && clock.waits == 1)
+        for _ in 0..<5 { await load(loader) }
+        #expect(server.requests.count == 12)
         server.fail(with: nil)
+        #expect(await load(loader).count == 1) // at once, however often it failed
+        #expect(server.requests.count == 13 && clock.waits == 6)
+    }
+
+    @Test func aServerInTroubleIsAskedOnceMoreAndOneThatSaysNoIsnt() async {
+        let loader = loader()
+        for (status, requests) in [(503, 2), (404, 1), (403, 1), (429, 1)] {
+            server.set(Self.a, .init(status: status))
+            let before = server.requests.count
+            #expect(await load(loader).isEmpty)
+            #expect(server.requests.count == before + requests, "\(status)")
+        }
+    }
+
+    /// A Wi-Fi sign-in page in place of the picture, say: nothing to show, and nothing remembered against the picture.
+    @Test(arguments: [FetchError.tooLarge as Error?, nil]) func whatIsntAPictureIsAskedForAgainOnlyWhenTheRowComesBack(_ error: Error?) async {
+        let loader = loader()
+        server.set(Self.a, Data("<p>Sign in</p>".utf8))
+        server.fail(with: error)
+        #expect(await load(loader).isEmpty)
+        #expect(server.requests.count == 1 && clock.waits == 0)
+        server.fail(with: nil)
+        server.set(Self.a, Self.photo)
         #expect(await load(loader).count == 1)
-        #expect(server.requests.count == 3 && clock.waits == [3, 6])
     }
 
     @Test func aRowThatLeavesWhileItWaitsDoesntAskAgain() async {
         let loader = loader()
         server.fail(with: URLError(.networkConnectionLost))
         var row: Task<[RowImage], Never>?
-        loader.pause = { _ in row?.cancel() }
+        loader.pause = { row?.cancel() }
         row = Task { await load(loader) }
         _ = await row?.value
         #expect(server.requests.count == 1)
     }
 
-    @Test func aDeadServerIsAskedLessAndLess() async {
-        let loader = loader()
-        server.fail(with: URLError(.cannotConnectToHost))
-        for _ in 0..<100 { await load(loader) } // scrolled past again and again, on a clock that stands still but for the waits
-        #expect(server.requests.count < 8)
-        clock.now += 61
-        await load(loader)
-        #expect(server.requests.count < 9)
-        #expect(clock.waits.allSatisfy { $0 <= PictureLoader.longestWait })
-    }
-
-    @Test func beingOfflineDoesntMakeTheWaitGrow() async {
-        let loader = loader()
-        server.fail(with: URLError(.notConnectedToInternet))
-        for _ in 0..<10 { await load(loader) }
-        #expect(Set(clock.waits) == [3])
-    }
-
-    @Test(arguments: [FetchError.tooLarge as Error?, nil]) func whatCantBeShownIsntDownloadedAgain(_ error: Error?) async {
-        let loader = loader()
-        server.set(Self.a, Data("not a picture".utf8))
-        server.fail(with: error)
-        for _ in 0..<3 { #expect(await load(loader).isEmpty) }
-        #expect(server.requests.count == 1 && clock.waits.isEmpty)
-        #expect(folder.files.isEmpty)
-    }
-
-    @Test func aDownloadStopsAtItsLimit() { #expect(PictureLoader.fetcher().limit == 32 * 1024 * 1024) }
-
     // MARK: The server's own copy
 
-    @Test func aPictureReplacedAtItsAddressIsNoticed() async {
-        server.set(Self.a, .init(data: Self.photo, etag: "1", cacheControl: "max-age=7200"))
+    /// Where the server doesn't say how long, a picture replaced at its address shows as soon as its row comes back.
+    @Test func aPictureReplacedAtItsAddressShowsWhenItsRowComesBack() async {
+        server.set(Self.a, .init(data: Self.photo, etag: "1"))
         let loader = loader()
         await load(loader)
-        clock.now += 7100
-        await load(loader)
-        #expect(server.requests.count == 1)
-        clock.now += 200
         #expect(await load(loader).count == 2) // the kept one at once, then the server's word that it's the same
         #expect(server.headers.last == ["If-None-Match": "1"])
-        await loader.written()
-        #expect(await load(self.loader()).count == 1) // that word is saved too
-        #expect(server.requests.count == 2)
-        clock.now += 7300
         server.set(Self.a, .init(data: madePicture(800, 200), etag: "2"))
         let replaced = await load(loader)
-        #expect(replaced.count == 2 && replaced[0].image.cgImage!.height > 800 && replaced[1].image.cgImage!.height == 200)
-        await loader.written()
-        #expect(await load(self.loader()).first?.image.cgImage?.height == 200)
+        #expect(replaced.count == 2 && replaced[0].image.size.height > 800 && replaced[1].image.size.height == 200)
+        #expect(await load(loader).first?.image.size.height == 200)
+    }
+
+    /// Kept packed or ready, it's asked about again after an hour, and "not changed" is good for as long again.
+    @Test(arguments: [1, 16 << 20]) func aPictureTheServerSaysToKeepIsAskedAboutAfterAnHour(_ mostReady: Int) async {
+        server.set(Self.a, .init(data: Self.photo, etag: "1", cacheControl: "public, max-age=31536000, immutable"))
+        let loader = loader(mostReady: mostReady)
+        await load(loader)
+        for requests in 2...4 {
+            clock.now += 3590
+            await load(loader)
+            #expect(server.requests.count == requests - 1)
+            clock.now += 20
+            #expect(await load(loader).count == 2)
+            #expect(server.requests.count == requests)
+        }
+        #expect(server.headers.dropFirst().allSatisfy { $0 == ["If-None-Match": "1"] })
     }
 
     @Test func aPictureThatCantBeCheckedStaysAndOneTakenDownGoes() async {
+        server.set(Self.a, Self.photo)
         let loader = loader()
         await load(loader)
-        await loader.written()
-        clock.now += 90_000
         server.fail(with: URLError(.timedOut))
         #expect(await load(loader).count == 1)
         #expect(server.requests.count == 2) // once, not twice
         server.fail(with: nil)
         server.set(Self.a, .init(status: 410))
-        clock.now += 90_000
-        #expect(await load(loader).count == 1)
-        await loader.written()
-        #expect(folder.files.isEmpty && loader.inMemory(URL(string: Self.a)!) == nil)
-    }
-
-    // MARK: Memory and disk
-
-    @Test func memoryHoldsNoMoreThanItsLimit() async {
-        let loader = loader(mostInMemory: 10 << 20)
-        let urls = (0..<20).map { "https://sample.example/\($0).jpg" }
-        for url in urls {
-            server.set(url, Self.photo)
-            await load(loader, url)
-        }
-        let held = urls.compactMap { loader.inMemory(URL(string: $0)!)?.cost }
-        #expect(!held.isEmpty && held.reduce(0, +) <= 10 << 20)
-    }
-
-    @Test func diskHoldsNoMoreThanItsLimitAndTheLongestUnusedGo() async throws {
-        let picture = try #require(RowImage(data: Self.photo, width: 1086, freshness: RowImageTests.fresh))
-        let size = try #require(picture.encoded).count + 500 // with what's kept beside it
-        let files = PictureFiles(folder: folder.url, mostBytes: size * 10)
-        let urls = (0..<10).map { URL(string: "https://sample.example/\($0).jpg")! }
-        for url in urls { await files.write(picture, for: url, in: Self.place) }
-        #expect(await files.read(urls[0], in: Self.place) != nil)
-        for n in 10..<14 { await files.write(picture, for: URL(string: "https://sample.example/\(n).jpg")!, in: Self.place) }
-        let bytes = try folder.files.reduce(0) { $0 + (try $1.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0) }
-        #expect(bytes <= size * 10 && folder.files.count >= 6)
-        #expect(await files.read(urls[0], in: Self.place) != nil) // shown since the others
-        #expect(await files.read(urls[1], in: Self.place) == nil)
-    }
-
-    @Test func aPictureNobodyHasSeenForAMonthGoesAtLaunch() async throws {
-        let files = PictureFiles(folder: folder.url)
-        let picture = try #require(RowImage(data: Self.photo, width: 1086, freshness: RowImageTests.fresh))
-        await files.write(picture, for: URL(string: Self.a)!, in: Self.place)
-        await files.tidy(keeping: [Self.place], studios: [], now: .now + 29 * 86_400)
-        #expect(folder.files.count == 1)
-        await files.tidy(keeping: [Self.place], studios: [], now: .now + 31 * 86_400)
-        #expect(folder.files.isEmpty)
-    }
-
-    // MARK: What must never be saved
-
-    /// No cache of the system's own, no cookies, and nothing of the phone's sent along.
-    @Test func thePicturesConnectionKeepsNothingOfItsOwn() {
-        for config in [PictureLoader.configuration(), PictureLoader.fetcher().session.configuration] {
-            #expect(config.urlCache == nil)
-            #expect(!config.httpShouldSetCookies)
-            #expect(config.httpAdditionalHeaders as? [String: String] == ["Accept": "*/*"])
-            #expect(config.urlCredentialStorage != URLCredentialStorage.shared)
-            #expect(config.httpCookieStorage != HTTPCookieStorage.shared)
-        }
-    }
-
-    @Test(arguments: [PictureKeeping.secret, .shown]) func aPictureOfAPostThatIsntSavedStaysInMemory(_ keeping: PictureKeeping) async {
-        let loader = loader()
-        #expect(await load(loader, keeping: keeping).count == 1)
-        await loader.written()
-        #expect(folder.files.isEmpty)
-        #expect(await load(loader, keeping: keeping).count == 1)
-        #expect(server.requests.count == 1)
-        #expect(await load(self.loader(), keeping: keeping).count == 1)
-        #expect(server.requests.count == 2) // a relaunch has nothing to show it from
-    }
-
-    /// A public post made private again, or one picture in both: private wins, whichever row came first.
-    @Test func aPrivatePostsPictureIsntSavedForAPublicOneEither() async {
-        let loader = loader()
         await load(loader)
-        await loader.written()
-        #expect(folder.files.count == 1)
-        await load(loader, keeping: .secret)
-        await loader.written()
-        #expect(folder.files.isEmpty)
-        warnOfMemory()
-        await load(loader)
-        await loader.written()
-        #expect(folder.files.isEmpty)
-
-        // Both on their way together, the public row's first.
-        let b = "https://sample.example/b.jpg"
-        server.set(b, Self.photo)
-        let gate = server.delay(b)
-        async let open = load(loader, b)
-        await until { gate.wasReached }
-        async let secret = load(loader, b, keeping: .secret)
-        try? await Task.sleep(for: .milliseconds(50))
-        gate.release()
-        _ = await (open, secret)
-        await loader.written()
-        #expect(folder.files.isEmpty && server.requests.count { $0 == b } == 1)
+        #expect(await load(loader).isEmpty && loader.inMemory(Self.url) == nil)
     }
 
-    @Test func aServerThatAsksForNoSavingIsHeeded() async {
-        server.set(Self.a, .init(data: Self.photo, cacheControl: "private, no-store"))
-        let loader = loader()
-        #expect(await load(loader).count == 1)
-        await loader.written()
-        #expect(folder.files.isEmpty)
+    // MARK: Nothing on disk
+
+    /// No cache of the system's own, no cookies, and it waits as long for an answer as `AsyncImage` does.
+    @Test func thePicturesConnectionLeavesNothingOnDisk() {
+        let config = PictureLoader.configuration(), usual = URLSessionConfiguration.default
+        #expect(config.urlCache == nil && !config.httpShouldSetCookies)
+        #expect(config.httpCookieStorage != HTTPCookieStorage.shared && config.urlCredentialStorage != URLCredentialStorage.shared)
+        #expect(config.timeoutIntervalForRequest == usual.timeoutIntervalForRequest && config.timeoutIntervalForResource == usual.timeoutIntervalForResource)
     }
 
-    @Test func aPictureWrittenOutInThePostShowsWithoutARequestOrAFile() async {
+    @Test func aPictureWrittenOutInThePostShowsWithoutARequest() async {
         let loader = loader()
         #expect(await load(loader, "data:image/jpeg;base64,\(madePicture(80, 60).base64EncodedString())").count == 1)
         #expect(await load(loader, "file:///etc/hosts").isEmpty)
-        await loader.written()
-        #expect(server.requests.isEmpty && folder.files.isEmpty)
+        #expect(server.requests.isEmpty)
     }
+}
 
-    // MARK: Unfollowing
-
-    @Test func unfollowingABlygDeletesItsPicturesAndNoOthers() async throws {
-        let loader = loader(), other = PicturePlace.blyg(URL(string: "https://other.example/")!)
-        let model = LibraryModel(store: nil, fetcher: FakeFetcher.sample(), pictures: loader)
-        try await model.add("sample.example")
-        loader.isKept = { [kept = loader.isKept] in $0 == other || kept($0) }
-        server.set("https://other.example/b.jpg", Self.photo)
-        await load(loader)
-        await load(loader, "https://other.example/b.jpg", keeping: .saved(other))
-        await loader.written()
-        #expect(folder.files.count == 2)
-
-        // One still arriving when its blyg goes isn't saved.
-        let late = "https://sample.example/late.jpg"
-        server.set(late, Self.photo)
-        let gate = server.delay(late)
-        let row = Task { await load(loader, late) }
-        await until { gate.wasReached }
-        model.remove(Fixtures.origin)
-        gate.release()
-        _ = await row.value
-        await loader.written()
-        #expect(folder.files.count == 1)
-        #expect(loader.inMemory(URL(string: Self.a)!) == nil)
-        await load(loader) // a row not gone yet
-        await loader.written()
-        #expect(folder.files.count == 1)
-    }
-
-    @Test func theNextLaunchDeletesPicturesOfABlygThatIsGone() async throws {
-        let store = CountingStore()
-        defer { store.removeFiles() }
-        try store.save({ var library = Library(); library.blygs = [try SavedBlyg.sample()]; return library }())
-        let files = PictureFiles(folder: folder.url)
-        let picture = try #require(RowImage(data: Self.photo, width: 1086, freshness: RowImageTests.fresh))
-        for place in [Self.place, .blyg(URL(string: "https://gone.example/")!), .studio(Fixtures.origin, subscription: "own")] {
-            await files.write(picture, for: URL(string: Self.a)!, in: place)
+/// `main`'s row as it was, next to the new one: the same height and the same picture in it, for each kind of picture and width.
+@MainActor @Suite("A row looks as it did with AsyncImage")
+struct RowLookTests {
+    struct Before: View {
+        let url: URL
+        @Environment(\.theme) private var theme
+        var body: some View {
+            AsyncImage(url: url) { phase in
+                if let picture = phase.image {
+                    picture.resizable().scaledToFill()
+                } else {
+                    theme.sunk.frame(height: 180)
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: 180, alignment: .top)
         }
-        #expect(folder.files.count == 3)
-        let loader = loader()
-        _ = LibraryModel(store: store, fetcher: FakeFetcher.sample(), pictures: loader)
-        await loader.written()
-        #expect(folder.files.count == 1)
-        #expect(await files.read(URL(string: Self.a)!, in: Self.place) != nil)
     }
 
-    /// The same post with a picture in it.
-    static func pictured(_ entry: String, _ name: String) -> String {
-        entry.replacingOccurrences(of: #""contentHtml":"<p>"#, with: #""contentHtml":"<p><img src=\"https://media.example/\#(name).jpg\"></p>\n<p>"#)
-    }
+    static let pictures: [(name: String, data: Data)] = [
+        ("photo", madePicture(1600, 1200)), ("sideways", madePicture(1600, 1200, orientation: 6)), ("mirrored", madePicture(1600, 1200, orientation: 2)),
+        ("upside down", madePicture(1200, 1600, orientation: 3)), ("heic", madePicture(1600, 1200, as: .heic)), ("gif", madePicture(900, 500, as: .gif, frames: 3)),
+        ("see-through", madePicture(1600, 1200, as: .png, seeThrough: true)), ("tiny", madePicture(3, 2, as: .png)), ("one pixel", madePicture(1, 1, as: .png)),
+        ("very tall", madePicture(1179, 9000, as: .png)), ("very wide", madePicture(6000, 200)), ("a line", madePicture(2, 3000, as: .png)),
+    ]
+    static let notPictures: [(name: String, data: Data)] = [
+        ("a page", Data("<p>Not found</p>".utf8)),
+        ("svg", Data("<svg xmlns='http://www.w3.org/2000/svg' width='40' height='30'><rect width='40' height='30'/></svg>".utf8)),
+    ]
 
-    /// Studio's feed at sample.example with these entries, its pictures served, and every row's picture loaded as its row does it.
-    func studio(_ entries: [String], loader: PictureLoader, extra: [String: (Int, String)] = [:]) async throws -> LibraryModel {
-        var answers = StudioFeedsTests.answers(manage: true, extra)
-        if !entries.isEmpty { answers[StudioFeedsTests.readingKey] = (200, StudioAnswers.page(entries)) }
-        let model = LibraryModel(store: nil, fetcher: FakeFetcher.sample(), transport: FakeTransport(answers), studioFollowPace: .zero, pictures: loader)
-        model.reader.looksAgainAfter = []
-        try await model.add("sample.example")
-        try await model.connect(Fixtures.origin, token: "secret")
-        await model.sourceChange?.value
-        for row in model.reader.feed?.rows ?? [] {
-            guard let url = row.imageURL else { continue }
-            server.set(url.absoluteString, Self.photo)
-            await load(loader, url.absoluteString, keeping: PictureKeeping(for: row))
+    /// The row's height as each view last had it, `main`'s first.
+    final class Heights { var rows: [[CGFloat]] = [] }
+
+    @Test(arguments: [320, 700] as [CGFloat]) func itLooksTheSame(_ width: CGFloat) async throws {
+        let all = Self.pictures + Self.notPictures, heights = Heights(), room: CGFloat = 200
+        heights.rows = all.map { _ in [0, 0] }
+        let urls = all.map { URL(string: "data:application/octet-stream;base64,\($0.data.base64EncodedString())")! }
+        let loader = PictureLoader(fetcher: PictureServer())
+        func measured(_ view: some View, _ n: Int, _ side: Int) -> some View {
+            view.clipped().onGeometryChange(for: CGFloat.self) { $0.size.height } action: { heights.rows[n][side] = $0 }
+                .fixedSize(horizontal: false, vertical: true) // as tall as it likes, as in a list
+                .frame(width: width, height: room, alignment: .top)
         }
-        await loader.written()
-        return model
-    }
+        let page = VStack(spacing: 0) {
+            ForEach(all.indices, id: \.self) { n in
+                HStack(spacing: 0) { measured(Before(url: urls[n]), n, 0); measured(RowPicture(url: urls[n], loader: loader), n, 1) }
+            }
+        }.background(.white)
+        let window = try PictureLoaderTests.window(page, width: width * 2)
+        window.frame.size.height = room * CGFloat(all.count)
+        defer { window.isHidden = true }
 
-    /// docs/privacy.md: drafts and private posts "are shown but never saved".
-    @Test func aStudiosDraftsAndPrivatePostsLeaveNoPictureOnDisk() async throws {
-        func own(_ id: String, _ fields: String) -> String {
-            StudioAnswers.ownDraft.replacingOccurrences(of: "16fbvzsxbc5hc4mzj5pynf54qb", with: id).replacingOccurrences(of: #""draft":true"#, with: fields)
+        // Every picture is there once its row's corner is no longer the pale placeholder: each is red or blue.
+        var image = Self.draw(window)
+        func hasArrived(_ n: Int, _ side: Int) -> Bool {
+            let corner = pixel(image, Int(width) * side + 10, Int(room) * n + 3)
+            return corner[0...2].max()! - corner[0...2].min()! > 150
         }
-        let loader = loader()
-        let model = try await studio([
-            Self.pictured(StudioAnswers.own, "public"), Self.pictured(StudioAnswers.oak, "oak"), Self.pictured(StudioAnswers.ownDraft, "draft"),
-            Self.pictured(own("private", #""private":true"#), "private"), Self.pictured(own("odd", #""private":"yes""#), "odd"),
-            Self.pictured(own("null", #""private":null"#), "null"),
-        ], loader: loader)
-        #expect(model.reader.feed?.rows.map(\.isSaved) == [true, true, false, false, false, false])
-        #expect(server.requests.count == 6) // all shown
-        #expect(folder.files.count == 2)
-        let files = PictureFiles(folder: folder.url)
-        for (name, subscription) in [("public", ReplyQuote.ownSubscription), ("oak", "2rnatd0jeqrmqvwdqghb98b02m")] {
-            let url = try #require(URL(string: "https://media.example/\(name).jpg"))
-            #expect(await files.read(url, in: .studio(Fixtures.origin, subscription: subscription)) != nil)
+        let deadline = ContinuousClock.now + .seconds(30)
+        while ContinuousClock.now < deadline, !Self.pictures.indices.allSatisfy({ hasArrived($0, 0) && hasArrived($0, 1) }) {
+            try await Task.sleep(for: .milliseconds(100))
+            image = Self.draw(window)
         }
-        model.disconnect(Fixtures.origin)
-        await loader.written()
-        #expect(folder.files.isEmpty)
+        for (n, picture) in all.enumerated() {
+            let isPicture = n < Self.pictures.count
+            #expect(hasArrived(n, 0) == isPicture && hasArrived(n, 1) == isPicture, "\(picture.name)")
+            #expect(abs(heights.rows[n][0] - heights.rows[n][1]) <= 0.5, "\(picture.name): \(heights.rows[n])")
+            for x in [10, Int(width) / 2 - 7, Int(width) - 10] {
+                for y in [3, 20, 52, 75, 110, 150, 174, 190] { // clear of the line between red and blue
+                    let was = pixel(image, x, Int(room) * n + y), now = pixel(image, Int(width) + x, Int(room) * n + y)
+                    #expect(zip(was, now).allSatisfy { abs($0 - $1) <= 24 }, "\(picture.name) at \(x), \(y): \(was) and \(now)")
+                }
+            }
+        }
     }
 
-    /// Unfollowed here or on another device, a subscription's pictures go with its posts.
-    @Test func aSubscriptionLetGoTakesItsPicturesWithIt() async throws {
-        let loader = loader()
-        let model = try await studio([Self.pictured(StudioAnswers.oak, "oak"), Self.pictured(StudioAnswers.radio2, "radio")], loader: loader,
-                                     extra: ["DELETE \(StudioFeedsTests.api)/subscriptions/\(StudioFeedsTests.radio)": (200, StudioAnswers.deleted)])
-        #expect(folder.files.count == 2)
-        try await model.studioUnfollow(StudioFeedsTests.radio)
-        await loader.written()
-        #expect(folder.files.count == 1)
-        await load(loader, "https://media.example/radio.jpg", keeping: .saved(.studio(Fixtures.origin, subscription: StudioFeedsTests.radio)))
-        await loader.written()
-        #expect(folder.files.count == 1)
-    }
-
-    /// The first 200 posts of a Studio's feed are saved, so the pictures of those after them aren't.
-    @Test func aStudioFeedsPicturesAreSavedAsFarAsItsPostsAre() async throws {
-        let model = try await studio([], loader: loader(), extra: StudioAnswers.pages(of: 250, path: "reading?limit=50"))
-        await model.reader.feed?.loadMore()
-        let rows = try #require(model.reader.feed?.rows)
-        #expect(rows.count == 250 && rows.prefix(200).allSatisfy(\.isSaved) && !rows.dropFirst(200).contains(where: \.isSaved))
-        #expect(PictureKeeping(for: rows[200]) == .shown)
+    static func draw(_ window: UIWindow) -> UIImage {
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        return UIGraphicsImageRenderer(bounds: window.bounds, format: format).image { window.layer.render(in: $0.cgContext) }
     }
 }

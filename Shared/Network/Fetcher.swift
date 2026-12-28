@@ -10,7 +10,7 @@ nonisolated struct FetchResult: Sendable {
     /// The validators the server sent, for asking next time whether it has changed.
     var etag: String? = nil
     var lastModified: String? = nil
-    /// How long the server says its answer may be kept, for a picture kept on the phone.
+    /// How long the server says its answer may be kept, for a picture kept in memory.
     var cacheControl: String? = nil
 
     var isOK: Bool { (200..<300).contains(status) }

@@ -38,8 +38,6 @@ final class StudioReader {
     @ObservationIgnored var readTheme: @Sendable (URL, PublicTheme?) async -> PublicTheme? = { _, _ in nil }
     /// Called when the Studio has said what it follows, or the app has changed it.
     @ObservationIgnored var onListChanged: () -> Void = {}
-    /// Called with a Studio and the subscriptions that have left its list, whose posts are no longer kept.
-    @ObservationIgnored var onLetGo: (URL, Set<String>) -> Void = { _, _ in }
 
     /// The feed in use: nil until a Studio is the source.
     private(set) var feed: StudioFeed?
@@ -247,14 +245,10 @@ final class StudioReader {
                 for id in gone { kept.lenses[ReadingLens.subscription(id: id).storageKey] = nil }
             }
         }
-        if !gone.isEmpty { onLetGo(origin, gone) }
         onListChanged()
         guard isNew || !gone.isEmpty else { return }
         for feed in feeds.allObjects { await feed.listChanged(letGo: gone) }
     }
-
-    /// Whether a subscription has left the list, here or on another device, and hasn't come back.
-    func isLetGo(_ subscription: String) -> Bool { letGo[subscription] != nil }
 
     /// The entries of a page asked for at `asked`, less those of a blyg let go since.
     func stillFollowed(_ entries: [ReadingEntry], asked: Int) -> [ReadingEntry] {
@@ -608,15 +602,11 @@ nonisolated enum StudioRows {
         let made = reusing.names == names ? reusing.rows : [:]
         var built = Built(names: names)
         var rows: [TimelineEntry] = []
-        var saved = 0
         for entry in entries where built.rows[entry.key] == nil {
-            // As `StudioFeed.save` picks them: the first so many that anyone could read.
-            if entry.isPublic { saved += 1 }
             let known = made[entry.key].flatMap { $0.entry == entry ? $0 : nil } ?? (entry: entry, row: row(entry, names: names))
             built.rows[entry.key] = known
             guard var row = known.row else { continue }
             row.tint = row.isFeed ? nil : tints[row.origin]
-            row.isSaved = entry.isPublic && saved <= StudioReader.savedPosts
             rows.append(row)
         }
         return (rows == showing ? nil : rows, built)

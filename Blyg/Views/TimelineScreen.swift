@@ -378,7 +378,7 @@ struct TimelineRow: View {
                     .foregroundStyle(theme.pencil)
             }
             if let image = entry.imageURL {
-                RowPicture(url: image, keeping: PictureKeeping(for: entry))
+                RowPicture(url: image)
                 .clipShape(.rect(cornerRadius: 2))
                 .padding(.top, 2)
                 .accessibilityHidden(true)

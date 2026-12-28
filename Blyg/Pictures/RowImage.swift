@@ -11,7 +11,7 @@ nonisolated struct RowImage: Sendable {
     var width: Int
     /// The original has no more pixels across than this, so no wider row could be sharper.
     var isWhole: Bool
-    /// Nothing in it is see-through, so it can be saved as a JPEG.
+    /// Nothing in it is see-through, so it can be packed as a JPEG.
     var isOpaque: Bool
     var freshness: PictureFreshness
 
@@ -20,10 +20,8 @@ nonisolated struct RowImage: Sendable {
     /// The memory it takes, in bytes.
     var cost: Int { image.cgImage.map { $0.bytesPerRow * $0.height } ?? 0 }
 
-    /// The most pixels an original may have, so that a hostile one can't use up the phone's memory. ImageIO reads a JPEG a
-    /// strip at a time, but an interlaced PNG only whole: 48 MP of that takes 200 MB while it's read. Phones take 48 MP HEICs
-    /// and 108 MP JPEGs.
-    static func mostPixels(_ type: String?) -> Double { type == UTType.jpeg.identifier ? 120e6 : 50e6 }
+    /// The most pixels an original may have, so that a hostile one can't use up the phone's memory. Phones take 108 MP photos.
+    static let mostPixels = 120e6
 
     /// The most pixels to make before the top is taken: 48 MB.
     private static let mostMade = 12e6
@@ -32,6 +30,9 @@ nonisolated struct RowImage: Sendable {
     /// more as the whole of it would, also when the phone is turned or unfolded to a narrower one.
     static let tallest = 0.75
 
+}
+
+nonisolated extension RowImage {
     /// Made with ImageIO, which reads a large JPEG at about the size asked for instead of unpacking all of it. Nil for what
     /// isn't a picture here, SVG included (`AsyncImage` doesn't show one either).
     init?(data: Data, width: Int, freshness: PictureFreshness) {
@@ -39,7 +40,7 @@ nonisolated struct RowImage: Sendable {
         let index = CGImageSourceGetPrimaryImageIndex(source) // the first frame of an animated one
         guard let about = CGImageSourceCopyPropertiesAtIndex(source, index, nil) as? [CFString: Any],
               let across = about[kCGImagePropertyPixelWidth] as? Double, let down = about[kCGImagePropertyPixelHeight] as? Double,
-              across >= 1, down >= 1, across * down <= Self.mostPixels(CGImageSourceGetType(source) as String?) else { return nil }
+              across >= 1, down >= 1, across * down <= Self.mostPixels else { return nil }
         let orientation = about[kCGImagePropertyOrientation] as? Int ?? 1
         let upright = orientation >= 5 ? CGSize(width: down, height: across) : CGSize(width: across, height: down)
         let scale = min(1, Double(width) / upright.width)
@@ -80,36 +81,54 @@ nonisolated struct RowImage: Sendable {
         context.draw(part, in: CGRect(x: 0, y: 0, width: width, height: height))
         return context.makeImage()
     }
+}
 
-    /// As a file: JPEG, or PNG when it has see-through parts.
-    var encoded: Data? {
-        guard let picture = image.cgImage else { return nil }
+/// A row's picture packed as a file is, but kept in memory: about a twentieth of the room.
+nonisolated struct PackedRowImage: Sendable {
+    let data: Data
+    let width: Int
+    let isWhole: Bool
+    let isOpaque: Bool
+    var freshness: PictureFreshness
+
+    /// As a JPEG, or a PNG when it has see-through parts.
+    init?(_ picture: RowImage) {
+        guard let image = picture.image.cgImage else { return nil }
         let data = NSMutableData()
-        guard let file = CGImageDestinationCreateWithData(data, (isOpaque ? UTType.jpeg : .png).identifier as CFString, 1, nil) else { return nil }
-        CGImageDestinationAddImage(file, picture, [kCGImageDestinationLossyCompressionQuality: 0.85] as CFDictionary)
-        return CGImageDestinationFinalize(file) ? data as Data : nil
+        guard let file = CGImageDestinationCreateWithData(data, (picture.isOpaque ? UTType.jpeg : .png).identifier as CFString, 1, nil) else { return nil }
+        CGImageDestinationAddImage(file, image, [kCGImageDestinationLossyCompressionQuality: 0.85] as CFDictionary)
+        guard CGImageDestinationFinalize(file) else { return nil }
+        self.data = data as Data
+        width = picture.width
+        isWhole = picture.isWhole
+        isOpaque = picture.isOpaque
+        freshness = picture.freshness
+    }
+
+    @concurrent func unpacked() async -> RowImage? {
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+              let image = CGImageSourceCreateImageAtIndex(source, 0, [kCGImageSourceShouldCacheImmediately: true] as CFDictionary) else { return nil }
+        return RowImage(image: UIImage(cgImage: image), width: width, isWhole: isWhole, isOpaque: isOpaque, freshness: freshness)
     }
 }
 
-/// How long a picture is taken as the newest at its address, and what to ask the server with after that.
-nonisolated struct PictureFreshness: Codable, Sendable, Equatable {
+/// How long a kept picture is shown without asking the server for a newer one, and what to ask with after that.
+nonisolated struct PictureFreshness: Sendable, Equatable {
     var until: Date
     var etag: String?
     var lastModified: String?
 
-    /// The server's own word (`max-age`), but asked again no sooner than after an hour and no later than after 30 days. A day
-    /// where it says nothing.
+    /// As long as the server says (`max-age`), an hour at most. Where it says nothing, it's asked each time the row comes back,
+    /// as `AsyncImage` asks.
     /// `before`: what was known, for a server that says "not changed" without repeating it.
     init(_ answer: FetchResult, now: Date, after before: PictureFreshness? = nil) {
-        let said = Self.directives(answer.cacheControl)
-        let seconds = if said["no-cache"] != nil || said["no-store"] != nil { 0.0 } else { said["max-age"].map { Double($0) ?? 0 } ?? 86_400 }
-        until = now.addingTimeInterval(min(max(seconds, 3_600), 30 * 86_400))
+        let said = (answer.cacheControl ?? "").lowercased().split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
+        let mayStay = !said.contains { $0.hasPrefix("no-cache") || $0.hasPrefix("no-store") }
+        let age = said.first { $0.hasPrefix("max-age=") }.flatMap { Double($0.dropFirst(8)) } ?? 0
+        until = now.addingTimeInterval(mayStay ? min(max(age, 0), 3_600) : 0)
         etag = answer.etag ?? before?.etag
         lastModified = answer.lastModified ?? before?.lastModified
     }
-
-    /// The server asks for its answer not to be saved at all.
-    static func forbidsSaving(_ answer: FetchResult) -> Bool { directives(answer.cacheControl)["no-store"] != nil }
 
     /// Asks for the picture only if it has changed.
     var questions: [String: String] {
@@ -117,14 +136,5 @@ nonisolated struct PictureFreshness: Codable, Sendable, Equatable {
         if let etag { headers["If-None-Match"] = etag }
         if let lastModified { headers["If-Modified-Since"] = lastModified }
         return headers
-    }
-
-    private static func directives(_ header: String?) -> [String: String] {
-        var found: [String: String] = [:]
-        for part in (header ?? "").lowercased().split(separator: ",") {
-            let pair = part.split(separator: "=", maxSplits: 1).map { $0.trimmingCharacters(in: CharacterSet(charactersIn: " \t\"")) }
-            if let name = pair.first { found[name] = pair.count > 1 ? pair[1] : "" }
-        }
-        return found
     }
 }

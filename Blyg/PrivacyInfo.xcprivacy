@@ -21,15 +21,6 @@
 				<string>CA92.1</string>
 			</array>
 		</dict>
-		<!-- The dates of the small pictures kept for the feed, in this app's own Caches folder: the ones longest unused are deleted. -->
-		<dict>
-			<key>NSPrivacyAccessedAPIType</key>
-			<string>NSPrivacyAccessedAPICategoryFileTimestamp</string>
-			<key>NSPrivacyAccessedAPITypeReasons</key>
-			<array>
-				<string>C617.1</string>
-			</array>
-		</dict>
 	</array>
 </dict>
 </plist>

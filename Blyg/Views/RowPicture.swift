@@ -4,8 +4,7 @@ import SwiftUI
 /// at full size and downloads it again each time its row comes back.
 struct RowPicture: View {
     let url: URL
-    let keeping: PictureKeeping
-    @Environment(LibraryModel.self) private var model
+    var loader = PictureLoader.shared
     @Environment(\.theme) private var theme
     @Environment(\.displayScale) private var scale
     @State private var shown: (url: URL, picture: RowImage)?
@@ -14,13 +13,12 @@ struct RowPicture: View {
 
     private struct Wanted: Equatable {
         var url: URL
-        var keeping: PictureKeeping
         var width: Int
     }
 
     var body: some View {
         Group {
-            if let picture = shown.flatMap({ $0.url == url ? $0.picture : nil }) ?? model.pictures.inMemory(url) {
+            if let picture = shown.flatMap({ $0.url == url ? $0.picture : nil }) ?? loader.inMemory(url) {
                 Image(uiImage: picture.image).resizable().scaledToFill()
             } else {
                 // The room most pictures take, so the row doesn't jump when this one loads.
@@ -30,10 +28,10 @@ struct RowPicture: View {
         // Crop from the top: a tall screenshot cropped from its middle starts mid-sentence.
         .frame(maxWidth: .infinity, maxHeight: 180, alignment: .top)
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
-        .task(id: Wanted(url: url, keeping: keeping, width: Int((width * scale).rounded(.up)))) {
+        .task(id: Wanted(url: url, width: Int((width * scale).rounded(.up)))) {
             let pixels = Int((width * scale).rounded(.up))
             guard pixels > 0 else { return }
-            await model.pictures.load(url, width: pixels, keeping: keeping) { shown = (url, $0) }
+            await loader.load(url, width: pixels) { shown = (url, $0) }
         }
     }
 }
