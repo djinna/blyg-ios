@@ -105,7 +105,8 @@ nonisolated struct TimelineEntry: Sendable, Identifiable, Hashable {
     /// `excerpt` with its links, inline styles and quoted passages marked, when it has any (only in the main feed,
     /// and not for a plain feed's entries). Kept apart from `excerpt`, which replies quote. Worked out here, with the
     /// row, and not as a row is drawn: a large post takes long enough to read to be felt while scrolling.
-    var styledExcerpt: AttributedString?
+    /// Set only as the row is made, from `document`: `==` counts on that.
+    private(set) var styledExcerpt: AttributedString?
     var imageURL: URL?
     /// How many other posts a thread quotes (baked transclusions, §10). They're kept out of `excerpt`.
     var quoteCount = 0
@@ -137,6 +138,27 @@ nonisolated struct TimelineEntry: Sendable, Identifiable, Hashable {
 
     /// Ids are scoped to their origin (§13.1 rule 7).
     var id: String { origin.absoluteString + "#" + document.id }
+}
+
+/// Written by hand to leave out the words of `styledExcerpt`. SwiftUI compares every row of the feed several times
+/// each time posts arrive, on the main actor, and comparing styled text was nearly all of what that cost. It can't differ
+/// on its own: it's made from the document's HTML alone, and only for a styled row that isn't a feed's, so two rows
+/// with the same document that both have one have the same one. Whether there is one is compared, as a blyg's own page
+/// has the same posts unstyled. A property added to `TimelineEntry` must be compared here too (`RowEqualityTests`).
+nonisolated extension TimelineEntry {
+    static func == (a: TimelineEntry, b: TimelineEntry) -> Bool {
+        a.origin == b.origin && a.blygTitle == b.blygTitle && a.document == b.document && a.sortDate == b.sortDate
+            && a.excerpt == b.excerpt && (a.styledExcerpt == nil) == (b.styledExcerpt == nil) && a.imageURL == b.imageURL
+            && a.quoteCount == b.quoteCount && a.hasClip == b.hasClip && a.isFeed == b.isFeed && a.tint == b.tint
+            && a.partLabels == b.partLabels && a.studioItem == b.studioItem && a.notPublic == b.notPublic
+    }
+
+    /// Which post it is, and its version: enough to tell rows apart, and equal rows always agree on it.
+    func hash(into hasher: inout Hasher) {
+        hasher.combine(origin)
+        hasher.combine(document.id)
+        hasher.combine(document.version)
+    }
 }
 
 nonisolated extension TimelineEntry {
