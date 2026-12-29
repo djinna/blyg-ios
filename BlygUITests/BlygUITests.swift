@@ -303,6 +303,24 @@ extension XCUIElement {
         return true
     }
 
+    /// Waits until the element is there and has stopped moving. For a button on one of iOS's own sheets, such as the one that
+    /// asks where to save: while the sheet arrives, for about 1.2 s, it ignores taps, though its buttons are there already.
+    /// XCTest waits for the app to be idle before a tap, but such a sheet belongs to another process.
+    func settles(within timeout: TimeInterval) -> Bool {
+        let deadline = Date.now + timeout
+        var place = CGRect.null, since = Date.now
+        while Date.now < deadline {
+            let now = exists ? frame : .null
+            if now.isNull || now != place {
+                (place, since) = (now, .now)
+            } else if Date.now.timeIntervalSince(since) >= 0.5 {
+                return true
+            }
+            RunLoop.current.run(until: .now + 0.1)
+        }
+        return false
+    }
+
     func waitForSelected(timeout: TimeInterval = 3) -> Bool {
         let expectation = XCTNSPredicateExpectation(predicate: NSPredicate(format: "isSelected == true"), object: self)
         return XCTWaiter.wait(for: [expectation], timeout: timeout) == .completed
