@@ -1,5 +1,8 @@
 # AGENTLOG
 
+- 2026-12-28 · claude-code (in T3 Code) · anthropic/claude-opus-5-6 · thread 5a54e9fd-3b4a-4b15-b07f-d845c34db3d3
+  Finished and timed the parallel test run (#30, started by another session): three simulators by default, a limit of three shared by every app's sessions, simulators it started shut down afterwards, and four as a trial (times in `BUILD.md`, Decisions). All parallel runs passed, the last on `main` at a341fb1. The unit suite also ran 8 times each with two, three and four simulators working, with no failure of the two tests known to fail on a busy Mac. The one-simulator run had one failure: `testThePhonesOwnFollowsCanBeSavedOrLeftAndStayOnThePhone`, where iOS's Save sheet stayed open; it then passed 10 times out of 10. The likely cause, not confirmed, is a tap before the sheet was ready. No app change, nothing uploaded, the live blyg not touched.
+
 - 2026-12-28 · claude-code (in T3 Code) · anthropic/claude-opus-5-6
   Fixed four small faults found by the audit of 2026-12-27, approved by Jenna: an unreadable library that looked like a new phone, a wrong "doesn't publish a blogroll", a renamed blyg's old name in the share sheet and on the watch, and accented letters shown as code (details in `BUILD.md`, Unreleased). Tested with made-up blygs and a pretend Studio on a simulator only: not on a phone, a watch or the sandbox. Nothing uploaded, the live blyg not touched.
 
