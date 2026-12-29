@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 /// A connected Studio as the source of what the device reads and follows. With none connected (or none whose token
 /// can read), nothing here is used and the device follows and reads on its own.
@@ -86,6 +87,40 @@ extension LibraryModel {
             setStudioAccess(access, for: blyg.origin)
         }
         reconsiderSource()
+    }
+
+    // MARK: Names
+
+    /// A blyg's own name as its `blyg.json` gives it now, for each connected blyg. Reading from a Studio refreshes no blyg,
+    /// so one renamed since would keep its old name here, in the share sheet and on the watch.
+    func refreshConnectedNames() async {
+        for origin in postingBlygs.map(\.origin) {
+            let connection = connectionChanges[origin]
+            guard let manifest = try? await publishedManifest(of: origin), connectionChanges[origin] == connection else { continue }
+            setTitle(manifest.title, for: origin)
+            shareName(of: origin)
+        }
+    }
+
+    /// The share sheet and the watch know a blyg by the name kept with its token. Kept again when the blyg has another.
+    func shareName(of origin: URL) {
+        guard let blyg = blyg(origin), isConnected(origin),
+              let shared = tokenStore.connections().first(where: { $0.origin == origin }), shared.title != blyg.title,
+              let token = tokenStore.token(for: origin) else { return }
+        do {
+            try tokenStore.save(token, for: origin, title: blyg.title, api: shared.api)
+            onConnectionsChanged?()
+        } catch {
+            Log.store.error("couldn't share a blyg's new name: \(String(describing: error), privacy: .public)")
+        }
+    }
+
+    /// What a blyg's `blyg.json` says now.
+    private func publishedManifest(of origin: URL) async throws(BlogrollFailure) -> Manifest {
+        guard let answer = try? await fetcher.get(BlygURL.manifest(origin: origin)) else { throw .unreadable(status: nil) }
+        guard answer.isOK else { throw .unreadable(status: answer.status) }
+        guard let manifest = try? JSONDecoder().decode(Manifest.self, from: answer.data) else { throw .unreadable(status: nil) }
+        return manifest
     }
 
     /// After a post went out from `origin`: the feed it shows in is read again.
@@ -210,7 +245,13 @@ extension LibraryModel {
         let connection = connection(to: studio.origin)
         let manifest: Manifest
         if let known = blyg(origin) {
-            manifest = known.manifest
+            // This phone's copy isn't refreshed while it reads from a Studio: only the blyg itself can say it has no blogroll.
+            do {
+                manifest = known.isFeed ? known.manifest : try await publishedManifest(of: origin)
+            } catch {
+                guard known.manifest.blogroll != nil else { throw error }
+                manifest = known.manifest
+            }
         } else if let found = try? await Resolver(fetcher: fetcher, blygsOnly: true).resolve(origin.absoluteString) {
             manifest = found.manifest
         } else {

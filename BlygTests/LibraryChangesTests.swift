@@ -381,6 +381,8 @@ struct LibraryChangesTests {
         let left = try files(store)
         #expect(left.first { $0.key.hasPrefix("library.unreadable-") }?.value == Data("{ not json".utf8))
         #expect(left["library.backup.json"] == Data("{ nor this".utf8))
+        // Opened again before anything is saved: the first file has been set aside, and it's no new phone all the same.
+        #expect(store.load() == (Library(), .unreadable))
     }
 
     /// While the app runs: the next save writes everything again.

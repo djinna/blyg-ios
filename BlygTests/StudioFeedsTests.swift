@@ -1154,6 +1154,90 @@ struct StudioFeedsTests {
         }
     }
 
+    /// This phone's copy of a blyg stays as it was while it reads from a Studio, so a blogroll added since isn't in it. Only
+    /// what the blyg says now can mean it has none.
+    @Test func aBlogrollAddedSinceTheStudioWasConnectedIsFound() async throws {
+        let now = "https://sample.example/blyg.json"
+        let before = Fixtures.manifest.replacingOccurrences(of: #""blogroll""#, with: #""blogroll-not-yet""#)
+        try #require(before != Fixtures.manifest)
+        let fetcher = FakeFetcher.sample()
+        fetcher.set(now, .init(body: before))
+        let (model, _) = try await studio(manage: true, answers: [Self.subscriptionsKey: (200, StudioAnswers.list([]))], fetcher: fetcher)
+        await #expect(throws: LibraryModel.BlogrollFailure.none) { try await model.blogrollPlan(of: Fixtures.origin) }
+
+        fetcher.set(now, .init(status: 503, body: "Busy"))
+        await #expect(throws: LibraryModel.BlogrollFailure.unreadable(status: 503)) { try await model.blogrollPlan(of: Fixtures.origin) }
+
+        fetcher.set(now, .init(body: Fixtures.manifest))
+        #expect(try await model.blogrollPlan(of: Fixtures.origin).toFollow.count == 3)
+    }
+
+    /// A blogroll the phone knows of is still read when the blyg's manifest can't be; one taken down since is none.
+    @Test func aKnownBlogrollIsReadWithoutTheManifestAndOneTakenDownIsNone() async throws {
+        let now = "https://sample.example/blyg.json"
+        let fetcher = FakeFetcher.sample()
+        let (model, _) = try await studio(manage: true, answers: [Self.subscriptionsKey: (200, StudioAnswers.list([]))], fetcher: fetcher)
+        fetcher.set(now, .init(status: 503, body: "Busy"))
+        #expect(try await model.blogrollPlan(of: Fixtures.origin).toFollow.count == 3)
+        fetcher.set(now, .init(body: Fixtures.manifest.replacingOccurrences(of: #""blogroll""#, with: #""blogroll-gone""#)))
+        await #expect(throws: LibraryModel.BlogrollFailure.none) { try await model.blogrollPlan(of: Fixtures.origin) }
+    }
+
+    // MARK: A blyg's new name
+
+    /// The share sheet and the watch show the name kept with the token. A blyg renamed since gets its new one there, with
+    /// the same token and address, whether this phone reads from its Studio or from the blyg itself.
+    @Test(arguments: [true, false]) func aRenamedBlygHasItsNewNameInTheShareSheetAndOnTheWatch(readsFromStudio: Bool) async throws {
+        let now = "https://sample.example/blyg.json"
+        let title = try #require(try decode(Manifest.self, Fixtures.manifest).title)
+        let renamed = Fixtures.manifest.replacingOccurrences(of: "\"\(title)\"", with: #""Renamed Journal""#)
+        let fetcher = FakeFetcher.sample(), tokens = MemoryTokenStore()
+        var answers = Self.answers(manage: true)
+        if !readsFromStudio { // a Studio from before its feeds could be read
+            answers[Self.capabilitiesKey] = (200, StudioAnswers.capabilities(manage: false).replacingOccurrences(of: #""listReading","#, with: ""))
+        }
+        let model = model(FakeTransport(answers), fetcher: fetcher, tokens: tokens)
+        try await model.add("sample.example")
+        try await connect(model)
+        #expect(model.readsFromStudio == readsFromStudio)
+        var told = 0
+        model.onConnectionsChanged = { told += 1 }
+        let connected = try #require(tokens.connections().first)
+        #expect(connected.title == title)
+
+        await model.refreshAtLaunch() // nothing new: the watch isn't told
+        fetcher.set(now, .init(body: renamed))
+        await model.refreshAtLaunch()
+        await until { tokens.connections().first?.title == "Renamed Journal" }
+        #expect(tokens.connections() == [.init(origin: connected.origin, title: "Renamed Journal", api: connected.api)])
+        #expect(tokens.token(for: Fixtures.origin) == "secret")
+        #expect(model.blyg(Fixtures.origin)?.title == "Renamed Journal")
+        #expect(told == 1)
+
+        // An answer that can't be read changes no name.
+        fetcher.set(now, .init(status: 503, body: "Busy"))
+        await model.refreshAtLaunch()
+        #expect(tokens.connections().first?.title == "Renamed Journal")
+        #expect(told == 1)
+    }
+
+    /// Disconnected while its name is being read: the token stays gone.
+    @Test func aNameThatComesAfterDisconnectingBringsNoTokenBack() async throws {
+        let now = "https://sample.example/blyg.json"
+        let fetcher = FakeFetcher.sample(), tokens = MemoryTokenStore()
+        let model = model(FakeTransport(Self.answers(manage: true)), fetcher: fetcher, tokens: tokens)
+        try await model.add("sample.example")
+        try await connect(model)
+        fetcher.set(now, .init(body: Fixtures.manifest.replacingOccurrences(of: "\"title\"", with: "\"was\"")))
+        let gate = fetcher.delayNext(now)
+        let reading = Task { await model.refreshConnectedNames() }
+        await until { gate.wasReached }
+        model.disconnect(Fixtures.origin)
+        gate.release()
+        await reading.value
+        #expect(tokens.connections().isEmpty && tokens.token(for: Fixtures.origin) == nil)
+    }
+
     /// The rule a blogroll keeps without a Studio: what the person unfollows while it runs, it doesn't follow again, by the
     /// address it lists or by one that leads to the same blyg.
     @Test func aBlogrollThroughStudioDoesntBringBackWhatIsUnfollowedMeanwhile() async throws {

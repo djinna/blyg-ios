@@ -39,6 +39,7 @@ struct BlygApp: App {
             readingCache = ReadingCache()
             tokens = MemoryTokenStore()
             follows = MemoryFollowStore()
+            if LaunchFlags.has(LaunchFlags.unreadableLibrary) { store = .damaged() }
         }
         if LaunchFlags.has(LaunchFlags.useFixtures) {
             // The fixture blyg's posts are dated November 2026. The feed's window is measured from then (or from

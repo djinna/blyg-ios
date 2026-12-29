@@ -6,6 +6,8 @@ nonisolated enum LaunchFlags {
     static let useFixtures = "-useFixtures"
     /// Keep the library in memory: start empty, save nothing.
     static let inMemory = "-inMemoryLibrary"
+    /// The saved library and its backup can't be read (DEBUG, with -inMemoryLibrary): damaged files in a temporary folder.
+    static let unreadableLibrary = "-unreadableLibrary"
     /// `-seedBlyg <url>`: add this blyg at launch.
     static let seedBlyg = "-seedBlyg"
     /// `-seedFeed <url>`: also follow this plain feed at launch, after the seeded blyg (screenshots of both together).

@@ -27,6 +27,12 @@
 - **Tests:** `scripts/test.sh --rest` runs only what hasn't passed yet (#29), and UI tests no longer wait a second for what's already on screen (#27).
 - **To try on a phone:** scrolling a feed full of pictures, a refresh on a slow connection, a post that fails partway, and adding four photos.
 
+### Unreleased: four small fixes from the audit (2026-12-28)
+- **A saved library that can't be read says so.** When neither it nor its backup could be read, the first screen said "No blygs yet", as on a new phone. It now says the saved blygs couldn't be read and to add them again, also at the next launch if nothing has been saved since.
+- **"This blyg doesn't publish a blogroll" is only said when that's so.** With a connected Studio the answer came from this phone's copy of the blyg, which isn't refreshed then, so a blogroll added later was missed.
+- **A renamed blyg gets its new name in the share sheet and on the watch,** at the next launch or refresh. They kept the name from the day it was connected.
+- **Accented letters and signs written by name** (`&eacute;`, `&pound;`) show as é and £ in feed rows and other plain text. All the names of HTML 4 are known now, not 13.
+
 ### Unreleased: date stamp on videos (2026-12-27)
 - **Date stamp** is under a video too, in the composer and the share sheet: photos' own control (`StampControls`), with the same words, corners, Place, defaults and remembered corner and switch. Jenna asked for "the photostamp that we have for our photos", with the "same affordance".
 - The words are drawn by the photo stamp's code, at the finished clip's size, on every frame and on the still that goes with it. The description ends with them, as a photo's does.

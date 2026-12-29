@@ -68,6 +68,17 @@ final class BlygUITests: XCTestCase {
         XCTAssertFalse(app.buttons["postButton"].exists)
     }
 
+    /// A saved library that can't be read, nor its backup, used to look like a phone that had never followed anything.
+    @MainActor
+    func testAnUnreadableLibrarySaysSoInsteadOfLookingNew() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["-useFixtures", "-inMemoryLibrary", "-unreadableLibrary"]
+        app.launch()
+        XCTAssertTrue(app.buttons["emptyAddBlygButton"].appears(within: 10), "adding a blyg is still at hand")
+        XCTAssertTrue(app.staticTexts["Your saved blygs couldn't be read"].exists, app.debugDescription)
+        XCTAssertFalse(app.staticTexts["No blygs yet"].exists)
+    }
+
     /// The main feed is a 14-day window. When nothing is that recent it says so, posting is still at hand,
     /// and the blyg's own page still lists every saved post. (`-feedNow` moves the app's "now" for the window.)
     @MainActor

@@ -142,6 +142,13 @@ final class LibraryModel {
         save()
     }
 
+    /// Takes the title a blyg gives itself now.
+    func setTitle(_ title: String?, for origin: URL) {
+        guard let index = library.blygs.firstIndex(where: { $0.origin == origin }), library.blygs[index].manifest.title != title else { return }
+        library.blygs[index].manifest.title = title
+        save()
+    }
+
     /// The Studio isn't offered this device's follows again while it stays connected.
     func settleOffer() {
         guard let index = library.blygs.firstIndex(where: { $0.origin == studio?.origin }), library.blygs[index].followsOffered != true else { return }
@@ -416,7 +423,7 @@ final class LibraryModel {
         } else {
             Task { await refreshStudioAccess() }
         }
-        if !readsFromStudio { await refreshAll() }
+        if readsFromStudio { Task { await refreshConnectedNames() } } else { await refreshAll() }
     }
 
     /// Coming back to the app: catch up without hammering anyone. Your own blygs are refreshed after 30 seconds,
@@ -560,6 +567,7 @@ final class LibraryModel {
         // A color read since the sync began is the newer; a blyg that no longer says it is a Studio has none.
         merged.publicTheme = PublicTheme.isStudio(merged.manifest) ? library.blygs[index].publicTheme : nil
         library.blygs[index] = merged
+        shareName(of: origin)
         save(in: batch)
         if let batch {
             awaitingTimeline.insert(batch.id)
