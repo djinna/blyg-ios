@@ -102,6 +102,74 @@ struct ClipPrepTests {
         }
     }
 
+    /// The second stamp on a 4K clip starts from the small copy, and must come out as if it hadn't.
+    @Test(arguments: [false, true])
+    func aStampPutOnTheSmallCopyIsTheSameClip(upright: Bool) async throws {
+        var source = try await ClipPrep.inspect(SeededClip.make(seconds: 1, width: 3840, height: 2160, upright: upright))
+        let stamp = StampDrawing(lines: ["Dec 6, 2026 · 4:31 PM"], corner: .bottomLeft)
+        let size = try #require(ClipPrep.size(seconds: source.seconds, maxBytes: Self.sevenMB, hasSound: true))
+        let direct = try await ClipPrep.convert(source, maxBytes: Self.sevenMB, removingSound: false, stamp: stamp)
+        let small = try #require(try await ClipPrep.small(of: source, size: size))
+        #expect(try await tracks(small.file, .audio).isEmpty)
+        #expect(try await tracks(small.file, .metadata).isEmpty)
+        source.small = small
+        let made = try await ClipPrep.convert(source, maxBytes: Self.sevenMB, removingSound: false, stamp: stamp)
+
+        #expect(made.label == direct.label && made.lines == 720 && made.file.byteCount <= Self.sevenMB)
+        #expect(try await tracks(made.file, .audio).count == 1)
+        #expect(try await !ClipPrep.saysWhere(AVURLAsset(url: made.file.url)))
+        let length = try await AVURLAsset(url: made.file.url).load(.duration).seconds, before = try await AVURLAsset(url: direct.file.url).load(.duration).seconds
+        #expect(abs(length - before) < 0.05)
+        for second in [0.0, 0.5, 0.95] {
+            let one = try await frame(of: made.file, at: second), other = try await frame(of: direct.file, at: second)
+            #expect(one.size == other.size && (one.size.height > one.size.width) == upright)
+            let a = try words(in: one), b = try words(in: other)
+            #expect(!a.isNull && abs(a.minX - b.minX) < 0.01 && abs(a.maxX - b.maxX) < 0.01 && abs(a.minY - b.minY) < 0.01 && abs(a.maxY - b.maxY) < 0.01, "\(a) against \(b)")
+        }
+        // A copy of another size isn't used: this one would come out at 720 lines too if it were.
+        let long = ClipSource(file: source.file, seconds: 20, hasSound: true, metadata: source.metadata, still: nil, small: small)
+        #expect(try await ClipPrep.convert(long, maxBytes: Self.sevenMB, removingSound: false).lines == 540)
+    }
+
+    /// The exporter hands a picture already at the size asked for straight on, whatever the limit says, and one over the limit
+    /// went down a size. The small copy is just such a picture.
+    @Test(arguments: [(true, false), (false, false), (false, true)])
+    func aClipMadeFromTheSmallCopyKeepsItsSize(removingSound: Bool, stamped: Bool) async throws {
+        var source = try await ClipPrep.inspect(SeededClip.make(seconds: 1, width: 3840, height: 2160, noisy: true))
+        let small = try #require(try await ClipPrep.small(of: source, size: ClipPrep.sizes[0]))
+        let limit = small.file.byteCount * 2 / 3
+        source.small = small
+        let made = try await ClipPrep.convert(source, maxBytes: limit, removingSound: removingSound, stamp: stamped ? StampDrawing(lines: ["Dec 6, 2026"], corner: .topLeft) : nil)
+        #expect(made.lines == 720 && made.file.byteCount <= limit, "\(made.label), \(made.file.byteCount) bytes from a copy of \(small.file.byteCount)")
+    }
+
+    /// The same without a copy: a clip shared at the size it posts at. (Pure noise at 720p can't be made to fit, so this is noise shrunk from 4K.)
+    @Test func aClipAlreadyAtItsSizeKeepsIt() async throws {
+        let large = try await ClipPrep.inspect(SeededClip.make(seconds: 1, width: 3840, height: 2160, noisy: true))
+        let source = try await ClipPrep.inspect(#require(try await ClipPrep.small(of: large, size: ClipPrep.sizes[0])).file)
+        let limit = source.file.byteCount * 2 / 3
+        let made = try await ClipPrep.convert(source, maxBytes: limit, removingSound: false)
+        #expect(made.lines == 720 && made.file.byteCount <= limit, "\(made.label), \(made.file.byteCount) bytes from \(source.file.byteCount)")
+    }
+
+    /// Its length stays the same, and so does the sound; an ordinary 60 a second is left alone.
+    @Test(arguments: [(240, false), (240, true), (120, false), (60, false)])
+    func aSlowMotionClipKeepsNoMoreFramesThanCanBeSeen(fps: Int, stamped: Bool) async throws {
+        let source = try await ClipPrep.inspect(SeededClip.make(seconds: 1, width: 1280, height: 720, fps: fps))
+        let filmed = try await #require(tracks(source.file, .video).first).load(.nominalFrameRate)
+        #expect(abs(filmed - Float(fps)) < 2)
+        let made = try await ClipPrep.convert(source, maxBytes: Self.sevenMB, removingSound: false, stamp: stamped ? StampDrawing(lines: ["Dec 6, 2026"], corner: .topLeft) : nil)
+        let (rate, range) = try await #require(tracks(made.file, .video).first).load(.nominalFrameRate, .timeRange)
+        #expect(abs(rate - 60) < 2 && abs(range.duration.seconds - 1) < 0.05, "\(rate) a second for \(range.duration.seconds) s")
+        #expect(try await tracks(made.file, .audio).count == 1)
+        #expect(made.lines == 720)
+    }
+
+    @Test func aClipThatsQuickToReadGetsNoSmallCopy() async throws {
+        let source = try await ClipPrep.inspect(SeededClip.make(seconds: 0.2, width: 1920, height: 1080))
+        #expect(try await ClipPrep.small(of: source, size: ClipPrep.sizes[0]) == nil)
+    }
+
     @Test func aHardStampedClipStillFitsATightLimit() async throws {
         let source = try await ClipPrep.inspect(SeededClip.make(seconds: 4, width: 1280, height: 720, noisy: true))
         let made = try await ClipPrep.convert(source, maxBytes: ClipLimit.megabyte, removingSound: false, stamp: StampDrawing(lines: ["Dec 6, 2026"], corner: .topLeft))
@@ -163,6 +231,99 @@ struct ClipPrepTests {
         #expect(source.file.byteCount > limit)
         let made = try await ClipPrep.convert(source, maxBytes: limit, removingSound: false)
         #expect(made.file.byteCount <= limit)
+    }
+
+    /// The picture as it's stored, frame by frame.
+    private func storedPicture(_ file: TemporaryFile) async throws -> Data {
+        let asset = AVURLAsset(url: file.url), reader = try AVAssetReader(asset: asset)
+        let output = AVAssetReaderTrackOutput(track: try #require(try await asset.loadTracks(withMediaType: .video).first), outputSettings: nil)
+        reader.add(output)
+        #expect(reader.startReading())
+        var bytes = Data()
+        while let sample = output.copyNextSampleBuffer() { if let block = sample.dataBuffer { bytes.append(try block.dataBytes()) } }
+        #expect(reader.status == .completed && !bytes.isEmpty)
+        return bytes
+    }
+
+    @Test(arguments: [(false, 30), (true, 30), (false, 240)])
+    func withoutItsSoundAFinishedClipIsTheSamePictureAndPassesTheSameChecks(upright: Bool, fps: Int) async throws {
+        let source = try await ClipPrep.inspect(SeededClip.make(seconds: 2, upright: upright, fps: fps)), stamp = StampDrawing(lines: ["Dec 6, 2026"], corner: .topLeft)
+        let sounding = try await ClipPrep.convert(source, maxBytes: Self.sevenMB, removingSound: false, stamp: stamp)
+        let muted = try #require(try await ClipPrep.withoutSound(sounding, maxBytes: Self.sevenMB))
+
+        let copied = try await storedPicture(muted.file), was = try await storedPicture(sounding.file)
+        #expect(copied == was, "copied, not made again")
+        #expect(muted.label == sounding.label && muted.size == sounding.size && muted.file != sounding.file)
+        #expect(muted.file.byteCount < sounding.file.byteCount)
+        let made = AVURLAsset(url: muted.file.url)
+        #expect(try await made.load(.tracks).map(\.mediaType) == [.video], "no sound and no notes")
+        #expect(try await !ClipPrep.saysWhere(made))
+        let bytes = try Data(contentsOf: muted.file.url)
+        #expect(String(decoding: bytes[4..<8], as: UTF8.self) == "ftyp")
+        #expect(bytes.range(of: Data("+34.0083".utf8)) == nil && bytes.range(of: Data("2026-12-06".utf8)) == nil)
+        #expect(abs(try await made.load(.duration).seconds - 2) < 0.15)
+        let (size, turn, rate) = try await #require(tracks(muted.file, .video).first).load(.naturalSize, .preferredTransform, .nominalFrameRate)
+        #expect((abs(size.applying(turn).height) > abs(size.applying(turn).width)) == upright && abs(rate - Float(min(fps, 60))) < 2)
+        #expect(try await tracks(sounding.file, .audio).count == 1, "the finished clip keeps its sound")
+        #expect(try await ClipPrep.withoutSound(sounding, maxBytes: 1000) == nil, "never over the limit")
+    }
+
+    /// As if a finished clip had kept its place and the camera's notes: the copy is made and checked like any export.
+    @Test func aCopyWithoutSoundNeverCarriesAPlaceOver() async throws {
+        let source = try await SeededClip.make(seconds: 1)
+        #expect(try await ClipPrep.saysWhere(AVURLAsset(url: source.url)))
+        let made = try #require(try await ClipPrep.withoutSound(PreparedClip(file: source, seconds: 1, lines: 360), maxBytes: Self.sevenMB))
+        #expect(try await !ClipPrep.saysWhere(AVURLAsset(url: made.file.url)))
+        #expect(try Data(contentsOf: made.file.url).range(of: Data("+34.0083".utf8)) == nil)
+    }
+
+    /// This one plays the same stored frames twice, and Apple's copy stores them twice.
+    @Test func aCopyThatIsntExactIsRefused() async throws {
+        let source = try await SeededClip.make(seconds: 1), twice = TemporaryFile(extension: "mov")
+        let original = AVMovie(url: source.url), movie = try AVMutableMovie(settingsFrom: original, options: nil)
+        movie.defaultMediaDataStorage = AVMediaDataStorage(url: twice.url, options: nil)
+        let whole = CMTimeRange(start: .zero, duration: CMTime(value: 1, timescale: 1))
+        try movie.insertTimeRange(whole, of: original, at: .zero, copySampleData: true)
+        try movie.writeHeader(to: twice.url, fileType: .mov, options: .addMovieHeaderToDestination)
+        let track = try #require(movie.tracks(withMediaType: .video).first)
+        try track.insertTimeRange(whole, of: track, at: whole.end, copySampleData: false)
+        try movie.writeHeader(to: twice.url, fileType: .mov, options: .addMovieHeaderToDestination)
+        #expect(try await ClipPrep.withoutSound(PreparedClip(file: twice, seconds: 2, lines: 360), maxBytes: Self.sevenMB) == nil)
+    }
+
+    /// The app's own steps with real conversions: Remove sound on a stamped 4K clip, then its stamp off, copied and (when that fails) converted.
+    @MainActor @Test func aLargeClipKeepsItsSizeWithoutItsSound() async throws {
+        let file = try await SeededClip.make(seconds: 1, width: 3840, height: 2160, noisy: true)
+        let small = try #require(try await ClipPrep.small(of: ClipPrep.inspect(file), size: ClipPrep.sizes[0]))
+        let limit = small.file.byteCount * 9 / 10 // so it can't be handed on as it is
+        for copies in [true, false] {
+            var fromCopy: [Bool] = []
+            let clip = PickedClip(load: { _ in file }, convert: {
+                fromCopy.append($0.small != nil)
+                var source = $0
+                source.small = small // the first one too: noise this large, read from the original, goes down a size by itself
+                return try await ClipPrep.convert(source, maxBytes: $1, removingSound: $2, stamp: $3)
+            }, shrink: { _, _ in small }, mute: { copies ? try await ClipPrep.withoutSound($0, maxBytes: $1) : nil })
+            let steps: [(String, () -> Void)] = [("picked", { clip.fit(.bytes(limit, takesPoster: false), blygTitle: "Sample") }), ("stamped", { clip.restamp { $0.setOn(true) } }),
+                                                 ("without its sound", { clip.setRemovesSound(true) }), ("or its stamp", { clip.restamp { $0.setOn(false) } })]
+            for (name, step) in steps {
+                step()
+                let end = ContinuousClock.now + .seconds(60)
+                while clip.blocksPosting, ContinuousClock.now < end { try await Task.sleep(for: .milliseconds(5)) }
+                guard case .ready(let made) = clip.status else { Issue.record("\(name), copies \(copies): \(clip.status)"); break }
+                #expect(made.lines == 720 && made.file.byteCount <= limit, "\(name), copies \(copies): \(made.label), \(made.file.byteCount) of \(limit)")
+            }
+            #expect(fromCopy == (copies ? [false, true] : [false, true, true, true]))
+        }
+    }
+
+    @Test func stoppingACopyWithoutSoundHandsOverNothing() async throws {
+        let sounding = PreparedClip(file: try await SeededClip.make(seconds: 1), seconds: 1, lines: 360)
+        let job = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            return try await ClipPrep.withoutSound(sounding, maxBytes: Self.sevenMB)
+        }
+        await #expect(throws: (any Error).self) { try await job.value }
     }
 
     @Test func aSilentClipSaysSoAndAClipThatsTooLongSaysHowMuchFits() async throws {
@@ -297,16 +458,40 @@ struct PickedClipTests {
         var asked: [(maxBytes: Int, removingSound: Bool)] = []
         var stamps: [StampDrawing?] = []
         var gate: Gate?
+        /// The small copies asked for, and whether each conversion was given one.
+        var copies: [ClipPrep.Size] = []
+        var fromCopy: [Bool] = []
+        var copyGate: Gate?
+        /// Whether a finished clip can have its sound taken out, and which ones did. Each is told by its lines: 1 for the first conversion.
+        var canMute = false
+        var muted: [Int] = []
+        var muteFails = false
+        var muteGate: Gate?
+        /// Finishes though it was stopped, as an export already past its last check does.
+        var ignoresStopping = false
     }
 
     private func clip(_ conversions: Conversions, seconds: Double = 1, stamp: PhotoStamp = PhotoStamp(), dated: Bool = true) -> PickedClip {
         PickedClip(load: { _ in try await SeededClip.make(seconds: seconds, dated: dated) }, stamp: stamp, convert: { source, maxBytes, removingSound, stamp in
             conversions.asked.append((maxBytes, removingSound))
             conversions.stamps.append(stamp)
+            conversions.fromCopy.append(source.small != nil)
             await conversions.gate?.wait()
-            try Task.checkCancellation()
+            if !conversions.ignoresStopping { try Task.checkCancellation() }
             if source.seconds > 1.5 { throw ClipPrep.Failure.tooLong(fits: 61) }
-            return PreparedClip(file: source.file, seconds: source.seconds, lines: 720)
+            guard conversions.canMute else { return PreparedClip(file: source.file, seconds: source.seconds, lines: 720) }
+            return PreparedClip(file: source.file, seconds: source.seconds, lines: conversions.asked.count,
+                                size: ClipPrep.size(seconds: source.seconds, maxBytes: maxBytes, hasSound: !removingSound))
+        }, shrink: { source, size in
+            conversions.copies.append(size)
+            await conversions.copyGate?.wait()
+            try Task.checkCancellation()
+            return SmallCopy(file: source.file, size: size)
+        }, mute: { made, _ in
+            conversions.muted.append(made.lines)
+            await conversions.muteGate?.wait()
+            if conversions.muteFails { throw AVError(.diskFull) }
+            return PreparedClip(file: made.file, seconds: made.seconds, lines: made.lines + 100, size: made.size)
         })
     }
 
@@ -352,7 +537,7 @@ struct PickedClipTests {
         #expect(conversions.asked.map(\.removingSound) == [false, false, true])
     }
 
-    /// The slow first conversion finishes last, and must not bring the sound back.
+    /// The first conversion must not bring the sound back, and must be over before the next one starts: the share sheet hasn't the memory for two.
     @Test func aConversionOvertakenByAChangeIsDropped() async throws {
         let conversions = Conversions(), gate = Gate()
         conversions.gate = gate
@@ -360,11 +545,14 @@ struct PickedClipTests {
         clip.fit(.bytes(5_000_000, takesPoster: false), blygTitle: "Sample")
         await until { conversions.asked.count == 1 }
         clip.setRemovesSound(true)
-        await until { conversions.asked.count == 2 }
-        #expect(clip.blocksPosting)
+        clip.restamp { $0.setOn(true) }
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(clip.blocksPosting && conversions.asked.count == 1, "the first is still stopping")
         gate.release()
         await until { isReady(clip) }
         #expect(clip.removesSound)
+        #expect(conversions.asked.map(\.removingSound) == [false, true], "the one overtaken before it began never starts")
+        #expect(conversions.stamps.last??.corner == .bottomRight)
     }
 
     // MARK: The date stamp
@@ -391,11 +579,152 @@ struct PickedClipTests {
         await until { isReady(clip) }
         #expect(conversions.stamps.last??.corner == .topLeft)
         clip.restamp { $0.setOn(false) }
-        await until { isReady(clip) }
-        #expect(conversions.stamps == [nil, StampDrawing(lines: [line], corner: .bottomRight), StampDrawing(lines: [line], corner: .topLeft), nil])
+        #expect(isReady(clip), "made before, so there's nothing to wait for")
+        #expect(conversions.stamps == [nil, StampDrawing(lines: [line], corner: .bottomRight), StampDrawing(lines: [line], corner: .topLeft)])
         #expect(clip.upload?.poster == plainStill && clip.upload?.alt == "The pier")
         clip.restamp { $0.setCorner(.topRight) }
         #expect(isReady(clip), "with the stamp off its corner changes nothing")
+    }
+
+    /// The first conversion reads the original, for the best picture. The copy is made once it's ready, and the next stamp waits for it.
+    @Test func laterStampsStartFromOneSmallCopy() async throws {
+        let conversions = Conversions(), gate = Gate()
+        conversions.copyGate = gate
+        let clip = clip(conversions)
+        clip.fit(.bytes(5_000_000, takesPoster: false), blygTitle: "Sample")
+        await until { isReady(clip) && conversions.copies.count == 1 }
+        #expect(!clip.blocksPosting, "the copy is for later, so Post doesn't wait for it")
+        clip.restamp { $0.setOn(true) }
+        clip.restamp { $0.setCorner(.topLeft) }
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(conversions.asked.count == 1 && clip.blocksPosting, "never both at once")
+        gate.release()
+        await until { isReady(clip) }
+        clip.restamp { $0.setCorner(.topRight) }
+        await until { isReady(clip) }
+        #expect(conversions.fromCopy == [false, true, true] && conversions.copies == [ClipPrep.sizes[0]])
+        #expect(conversions.stamps.map { $0?.corner } == [nil, .topLeft, .topRight])
+
+        // A much smaller blyg wants another size, so it's read from the original again and gets a copy of its own.
+        clip.fit(.bytes(300_000, takesPoster: false), blygTitle: "Small")
+        await until { isReady(clip) && conversions.copies.count == 2 }
+        #expect(conversions.fromCopy.last == false && conversions.copies.last != ClipPrep.sizes[0])
+    }
+
+    // MARK: Without its sound
+
+    private func made(_ clip: PickedClip) -> Int? { if case .ready(let made) = clip.status { made.lines } else { nil } }
+
+    /// Always from the finished clip with the same limit and stamp, whichever order they were asked for in.
+    @Test func removingTheSoundCopiesTheFinishedClipWithTheSameLimitAndStamp() async throws {
+        let conversions = Conversions()
+        conversions.canMute = true
+        let clip = clip(conversions)
+        clip.fit(.bytes(5_000_000, takesPoster: false), blygTitle: "Sample")
+        await until { made(clip) == 1 }
+        clip.setRemovesSound(true)
+        await until { made(clip) == 101 }
+        #expect(conversions.asked.count == 1, "copied, not converted")
+        clip.restamp { $0.setOn(true) }
+        await until { made(clip) == 2 }
+        #expect(conversions.asked.last?.removingSound == true && conversions.muted == [1], "none has this stamp and its sound yet")
+        clip.setRemovesSound(false)
+        await until { made(clip) == 3 }
+        clip.restamp { $0.setCorner(.topLeft) }
+        await until { made(clip) == 4 }
+        #expect(conversions.asked.map(\.removingSound) == [false, true, false, false] && conversions.fromCopy == [false, true, true, true])
+        clip.setRemovesSound(true)
+        await until { made(clip) == 104 }
+        #expect(conversions.muted == [1, 4])
+        clip.fit(.bytes(9_000_000, takesPoster: false), blygTitle: "Other")
+        await until { made(clip) == 5 }
+        #expect(conversions.muted == [1, 4], "another blyg's clip is never the start")
+    }
+
+    @Test func removingTheSoundDoesntWaitForTheSmallCopyAndTheNextStampStillDoes() async throws {
+        let conversions = Conversions(), gate = Gate()
+        conversions.canMute = true
+        conversions.copyGate = gate
+        let clip = clip(conversions)
+        clip.fit(.bytes(5_000_000, takesPoster: false), blygTitle: "Sample")
+        await until { isReady(clip) && conversions.copies.count == 1 }
+        clip.setRemovesSound(true)
+        await until { made(clip) == 101 }
+        #expect(!clip.blocksPosting && conversions.asked.count == 1)
+        clip.restamp { $0.setOn(true) }
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(clip.blocksPosting && conversions.asked.count == 1)
+        gate.release()
+        await until { made(clip) == 2 }
+        #expect(conversions.fromCopy == [false, true] && conversions.copies.count == 1)
+    }
+
+    @Test func soundThatCantBeTakenOutOrLeavesRoomForALargerSizeIsConvertedAsBefore() async throws {
+        let failing = Conversions(), gate = Gate()
+        failing.canMute = true
+        failing.muteFails = true
+        failing.copyGate = gate
+        let clip = clip(failing)
+        clip.fit(.bytes(5_000_000, takesPoster: false), blygTitle: "Sample")
+        await until { isReady(clip) && failing.copies.count == 1 }
+        clip.setRemovesSound(true)
+        await until { failing.muted == [1] }
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(failing.asked.count == 1, "a conversion waits for the small copy")
+        gate.release()
+        await until { made(clip) == 2 }
+        #expect(failing.asked.map(\.removingSound) == [false, true] && failing.fromCopy == [false, true])
+
+        // Without its sound this one has room for 720p; with it, for 540p.
+        let larger = Conversions()
+        larger.canMute = true
+        let other = self.clip(larger)
+        other.fit(.bytes(447_000, takesPoster: false), blygTitle: "Small")
+        await until { isReady(other) }
+        other.setRemovesSound(true)
+        await until { made(other) == 2 }
+        #expect(larger.muted.isEmpty && larger.asked.map(\.removingSound) == [false, true])
+    }
+
+    @Test func soundPutBackDuringACopyStays() async throws {
+        let conversions = Conversions(), gate = Gate()
+        conversions.canMute = true
+        conversions.muteGate = gate
+        let clip = clip(conversions)
+        clip.fit(.bytes(5_000_000, takesPoster: false), blygTitle: "Sample")
+        await until { isReady(clip) }
+        clip.setRemovesSound(true)
+        await until { conversions.muted == [1] }
+        #expect(clip.blocksPosting, "the file with sound mustn't go")
+        clip.setRemovesSound(false)
+        #expect(made(clip) == 1)
+        gate.release()
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(made(clip) == 1 && conversions.asked.count == 1)
+    }
+
+    /// The stopped conversion leaves the very clip that's wanted, which mustn't be taken for one to mute.
+    @Test func quickTapsNeverTakeOutSoundThatsWanted() async throws {
+        let conversions = Conversions(), gate = Gate()
+        conversions.canMute = true
+        conversions.ignoresStopping = true
+        conversions.gate = gate
+        let clip = clip(conversions)
+        clip.fit(.bytes(5_000_000, takesPoster: false), blygTitle: "Sample")
+        await until { conversions.asked.count == 1 }
+        clip.setRemovesSound(true)
+        clip.setRemovesSound(false)
+        gate.release()
+        await until { isReady(clip) }
+        #expect(conversions.muted.isEmpty && conversions.asked.allSatisfy { !$0.removingSound })
+    }
+
+    @Test func aVideoThatCantBeStampedGetsNoSmallCopy() async throws {
+        let conversions = Conversions(), clip = clip(conversions, dated: false)
+        clip.fit(.assumed, blygTitle: "Sample")
+        await until { isReady(clip) }
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(conversions.copies.isEmpty)
     }
 
     @Test func aRememberedStampIsThereFromTheStartAndAVideoWithNoDateGetsNone() async throws {
@@ -453,10 +782,17 @@ struct PickedClipTests {
         #expect(clip.blocksPosting)
     }
 
-    @Test func aVideoThatCantBeReadSaysSo() async throws {
+    @Test func aVideoThatNeverCameSaysWhatToTryAndABrokenOneSaysSo() async throws {
         let clip = PickedClip(load: { _ in throw URLError(.cannotOpenFile) })
-        await until { clip.status == .failed("Couldn't read that video.") }
+        await until { clip.status == .failed(PickedClip.neverCame) }
         clip.fit(.assumed, blygTitle: "Sample")
-        #expect(clip.status == .failed("Couldn't read that video."))
+        #expect(clip.status == .failed(PickedClip.neverCame))
+
+        let broken = PickedClip(load: { _ in
+            let file = TemporaryFile(extension: "mov")
+            try Data("not a video".utf8).write(to: file.url)
+            return file
+        })
+        await until { broken.status == .failed("Couldn't read that video.") }
     }
 }

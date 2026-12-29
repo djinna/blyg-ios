@@ -258,7 +258,7 @@ struct PublicThemeRefreshTests {
         if !due { blyg.publicTheme = PublicTheme(pencilLight: nil, pencilDark: nil, checkedAt: now) }
         let store = CountingStore()
         try store.store.save(Library(blygs: [blyg]))
-        return (LibraryModel(store: store, fetcher: fetcher, buildTimeline: { $0.timeline(now: feedNow) }), store, blyg.origin)
+        return (LibraryModel(store: store, fetcher: fetcher, buildTimeline: { $0.timeline(now: feedNow, reusing: $1) }), store, blyg.origin)
     }
 
     /// Whether `work` returned within a bound. A caller holding a gate releases it in a `defer`, so a regression that
@@ -421,7 +421,7 @@ struct PublicThemeRefreshTests {
         let store = CountingStore()
         defer { store.removeFiles() }
         try store.store.save(Library(blygs: [blyg]))
-        let model = LibraryModel(store: store, fetcher: fetcher, buildTimeline: { $0.timeline(now: feedNow) })
+        let model = LibraryModel(store: store, fetcher: fetcher, buildTimeline: { $0.timeline(now: feedNow, reusing: $1) })
         let gate = fetcher.holdStyle()
         defer { gate.release() }
         #expect(await finishes { await model.refresh(blyg.origin) }) // a read is out, held
@@ -447,7 +447,7 @@ struct PublicThemeRefreshTests {
         let store = CountingStore()
         defer { store.removeFiles() }
         try store.store.save(Library(blygs: [studio, slow]))
-        let model = LibraryModel(store: store, fetcher: fetcher, buildTimeline: { $0.timeline(now: feedNow) })
+        let model = LibraryModel(store: store, fetcher: fetcher, buildTimeline: { $0.timeline(now: feedNow, reusing: $1) })
         let gate = fetcher.hold(host: "elsewhere.example")
         defer { gate.release() }
         let refreshing = Task { await model.refreshAll() }

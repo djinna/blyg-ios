@@ -29,7 +29,7 @@ struct RefreshTests {
         let store = CountingStore()
         let timeline = TimelineCounter()
         let model = LibraryModel(store: store, fetcher: fetcher, tokens: tokens, transport: transport,
-                                 buildTimeline: { timeline.build($0) }, timelinePace: pace)
+                                 buildTimeline: { timeline.build($0, showing: $1) }, timelinePace: pace)
         for host in ["sample"] + Self.hosts { try await model.add("\(host).example") }
         await model.saveFinished()
         timeline.reset()
@@ -263,7 +263,7 @@ struct RefreshTests {
         f.fetcher.publish("8a8a8a8a8a8a8a8a8a8a8a8a8a", on: "second")
         // The app opens again: a new model on the same file, which builds its timeline once as it starts.
         let timeline = TimelineCounter()
-        let reopened = LibraryModel(store: f.store, fetcher: f.fetcher, buildTimeline: { timeline.build($0) }, timelinePace: .seconds(60))
+        let reopened = LibraryModel(store: f.store, fetcher: f.fetcher, buildTimeline: { timeline.build($0, showing: $1) }, timelinePace: .seconds(60))
         #expect(reopened.library.blygs.count == 4)
         timeline.reset()
         let slow = f.fetcher.delay("https://third.example/blyg.json")

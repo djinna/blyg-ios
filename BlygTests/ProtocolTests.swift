@@ -169,6 +169,16 @@ struct HTMLTextTests {
         #expect(styled?.runs.contains { $0.underlineStyle == .single } == false)
     }
 
+    /// The names HTML 4 gives characters: accented letters used to show as "caf&eacute;".
+    @Test func namedCharactersAreReadAsTheCharacters() {
+        #expect(HTMLText.plainText(from: "<p>Caf&eacute; &Eacute;t&eacute; &ntilde;and&uacute;, &szlig; &oslash; &AElig;</p>") == "Café Été ñandú, ß ø Æ")
+        #expect(HTMLText.excerpt(from: "<p>Ren&eacute;e &amp; Zo&euml;, &pound;5 &times; 2</p>", length: 600).text == "Renée & Zoë, £5 × 2")
+        #expect(HTMLText.decodeEntities("&euro;1&nbsp;&middot;&nbsp;20&deg; &rarr; &frac12; &trade; &thetasym;") == "€1\u{A0}·\u{A0}20° → ½ ™ ϑ")
+        #expect(HTMLText.decodeEntities("&iexcl;&yuml;&Yuml;&bull;&copy;") == "¡ÿŸ•©")
+        // Names are told apart by case, one that isn't a name stays as written, and an escaped one is read once.
+        #expect(HTMLText.decodeEntities("&EACUTE; &nosuch; &eacute &amp;eacute;") == "&EACUTE; &nosuch; &eacute &eacute;")
+    }
+
     // Intent: an entity that a link's edge splits costs that link only; the others are still styled.
     @Test func aLinkEdgeInsideAnEntityCostsOnlyThatLink() {
         let html = "<p>x &am<a href=\"/split\">p;</a> y <a href=\"/after\">after</a></p>"

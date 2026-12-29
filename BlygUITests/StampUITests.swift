@@ -12,7 +12,7 @@ final class StampUITests: XCTestCase {
                                "-openComposer", "-seedPhotos", "3", "-datedPhotos", "-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
             + (forgetting ? ["-forgetStamp"] : []) + extra
         app.launch()
-        XCTAssertTrue(app.switches.matching(identifier: "photoStamp").firstMatch.waitForExistence(timeout: 15), app.debugDescription)
+        XCTAssertTrue(app.switches.matching(identifier: "photoStamp").firstMatch.appears(within: 15), app.debugDescription)
         return app
     }
 
@@ -36,7 +36,7 @@ final class StampUITests: XCTestCase {
         flip(stamp)
         XCTAssertEqual(stamp.value as? String, "1")
         let sentence = app.staticTexts.matching(identifier: "stampSentence").firstMatch
-        XCTAssertTrue(sentence.waitForExistence(timeout: 5))
+        XCTAssertTrue(sentence.appears(within: 5))
         XCTAssertFalse(sentence.label.contains("Santa Monica"))
 
         let corner = app.segmentedControls.matching(identifier: "stampCorner").firstMatch
@@ -121,11 +121,11 @@ final class StampUITests: XCTestCase {
                                "-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
         app.launch()
         let note = app.staticTexts["photoSavedNote"]
-        XCTAssertTrue(note.waitForExistence(timeout: 15), app.debugDescription)
+        XCTAssertTrue(note.appears(within: 15), app.debugDescription)
         XCTAssertEqual(note.label, "Saved to Photos.")
         let stamp = app.switches.matching(identifier: "photoStamp").firstMatch
         reveal(stamp, in: app)
         flip(stamp)
-        XCTAssertTrue(app.staticTexts["Saved to Photos. The stamped copy goes beside it when you post."].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Saved to Photos. The stamped copy goes beside it when you post."].appears(within: 5))
     }
 }
