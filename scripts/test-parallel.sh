@@ -1,21 +1,19 @@
 #!/bin/zsh
 # The whole suite on several simulators at once: build, then the unit tests, then the UI tests divided evenly.
-# Usage: scripts/test-parallel.sh [simulators, 1 to 4; 3 by default]   Log: DerivedData.noindex/test.log, as scripts/test.sh writes it.
+# Usage: scripts/test-parallel.sh [simulators, 1 to 3; 3 by default]   Log: DerivedData.noindex/test.log, as scripts/test.sh writes it.
 # The simulators are Blyglet-agent, Blyglet-agent-2 and so on; a missing one is made. Each takes turns of its own
 # (scripts/simulator.sh), so a run here waits for another checkout's. They start one after another, because several
 # starting at once take the whole Mac (BUILD.md Lessons). At most three work at once on this Mac, every app's counted;
 # scripts/simulator.sh sees to that, so when others are testing the parts here wait and the run takes longer.
-# Four is a trial: it uses a fourth shared turn that nothing else takes.
 # A simulator this script started is shut down when its part is done; one that was already running is left running.
 set -euo pipefail
 cd "${0:A:h}/.."
 COUNT=${1:-3} OUT=DerivedData.noindex LOG=DerivedData.noindex/test.log
-[[ $COUNT == [1-4] ]] || { print -u2 "Usage: scripts/test-parallel.sh [simulators, 1 to 4]"; exit 2; }
-(( COUNT < 4 )) || export SIMULATORS_AT_ONCE=4
+[[ $COUNT == [1-3] ]] || { print -u2 "Usage: scripts/test-parallel.sh [simulators, 1 to 3]"; exit 2; }
 mkdir -p $OUT
 parts=$(scripts/test-parts.py $COUNT $LOG)  # reads the last run's times, so before the log is replaced
 PARTS=(${(f)parts})
-NAMES=(Blyglet-agent Blyglet-agent-2 Blyglet-agent-3 Blyglet-agent-4)
+NAMES=(Blyglet-agent Blyglet-agent-2 Blyglet-agent-3)
 RUNTIME=$(xcrun simctl list devices available -j | python3 -I -c 'import json, sys
 print(next((r for r, ds in json.load(sys.stdin)["devices"].items() for d in ds if d["name"] == "Blyglet-agent"), ""))')
 [[ -n $RUNTIME ]] || { print -u2 "No simulator named Blyglet-agent. Make it with: xcrun simctl create Blyglet-agent \"iPhone 18 Pro\""; exit 1; }
@@ -24,9 +22,9 @@ existing=$(xcrun simctl list devices available)
 for name in $NAMES[1,$COUNT]; do
   [[ $existing == *"    $name ("* ]] && continue
   print "Making $name"
-  id=$(xcrun simctl create $name "iPhone 18 Pro" $RUNTIME)
+  xcrun simctl create $name "iPhone 18 Pro" $RUNTIME >/dev/null
   # A newly made simulator can say it's in dark mode and stay light until it has been restarted once (BUILD.md Lessons).
-  xcrun simctl bootstatus $id -b >/dev/null; xcrun simctl shutdown $id
+  BLYG_SIMULATOR=$name scripts/simulator.sh zsh -c 'xcrun simctl bootstatus $SIMULATOR_UDID -b >/dev/null; xcrun simctl shutdown $SIMULATOR_UDID'
 done
 
 print "Building for testing (log: $LOG)"

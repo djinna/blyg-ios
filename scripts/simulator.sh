@@ -34,17 +34,16 @@ print -r -- "$PWD (pid $$, since $(date '+%Y-%m-%d %H:%M:%S'))" >$LOCK.holder
 # Then one of the Mac's three turns, shared by every app's sessions (Daymine's scripts use the same files), so at most
 # three simulators work at once. Always after the simulator's own turn: whoever holds one of the three is never waiting
 # for a simulator, so two sessions can't end up waiting for each other. Don't call this script from inside its command.
-# A trial of four at once (scripts/test-parallel.sh 4) sets SIMULATORS_AT_ONCE=4; everything else keeps to three.
-SLOTS=$HOME/Library/Caches/agent-simulators MOST=${SIMULATORS_AT_ONCE:-3}
+SLOTS=$HOME/Library/Caches/agent-simulators
 mkdir -p $SLOTS
-for n in {1..$MOST}; do : >>$SLOTS/slot-$n.lock; done
+for n in 1 2 3; do : >>$SLOTS/slot-$n.lock; done
 slot= waiting=
 while true; do
-  for n in {1..$MOST}; do zsystem flock -t 0 -e $SLOTS/slot-$n.lock 2>/dev/null && { slot=$n; break; }; done
+  for n in 1 2 3; do zsystem flock -t 0 -e $SLOTS/slot-$n.lock 2>/dev/null && { slot=$n; break; }; done
   [[ -n $slot ]] && break
-  [[ -n $waiting ]] || { print -u2 "Waiting: $MOST simulators are already in use on this Mac."; waiting=1; }
+  [[ -n $waiting ]] || { print -u2 "Waiting: three simulators are already in use on this Mac."; waiting=1; }
   sleep 2
 done
-[[ -z $waiting ]] || print -u2 "One of the Mac's $MOST turns is free now."
+[[ -z $waiting ]] || print -u2 "One of the Mac's three turns is free now."
 export SIMULATOR_NAME=$NAME SIMULATOR_UDID=$UDIDS[1]
 exec "$@"
