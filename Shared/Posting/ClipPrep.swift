@@ -31,6 +31,8 @@ nonisolated struct PreparedClip: Sendable, Equatable {
     let seconds: Double
     /// The short side of the finished picture, not of the size asked for: an export never enlarges.
     let lines: Int
+    /// The size it was made at, which can be smaller than its length alone would give.
+    var size: ClipPrep.Size?
 
     /// "0:14 · 720p"
     var label: String {
@@ -148,7 +150,7 @@ nonisolated enum ClipPrep {
                 let (picture, bytes) = try await track.load(.naturalSize, .totalSampleDataLength)
                 if made.byteCount <= maxBytes {
                     guard try await !saysWhere(result) else { throw Failure.keptLocation }
-                    return PreparedClip(file: made, seconds: source.seconds, lines: Int(min(picture.width, picture.height)))
+                    return PreparedClip(file: made, seconds: source.seconds, lines: Int(min(picture.width, picture.height)), size: size)
                 }
                 if !laysOut {
                     laysOut = true // it may have been handed on; a layout makes the exporter encode it
@@ -159,6 +161,26 @@ nonisolated enum ClipPrep {
             }
         }
         throw Failure.tooLong(fits: longest(maxBytes: maxBytes, hasSound: hasSound) * 0.8)
+    }
+
+    /// A finished clip's picture as it is, without the sound; nil unless the copy is that picture, whole and alone. A new
+    /// conversion would spend the sound's share on the picture: measured at 7 MB, that gains 0.2 dB (PSNR) at 10 s and 1 dB at 60 s.
+    @concurrent static func withoutSound(_ finished: PreparedClip, maxBytes: Int) async throws -> PreparedClip? {
+        let original = AVURLAsset(url: finished.file.url)
+        let asset = try await pictureAndSound(of: original, sound: false)
+        defer { withExtendedLifetime(original) {} } // as in `convert`
+        guard let session = AVAssetExportSession(asset: asset, presetName: AVAssetExportPresetPassthrough) else { return nil }
+        session.shouldOptimizeForNetworkUse = true
+        session.metadataItemFilter = .forSharing()
+        let made = TemporaryFile(extension: "mp4")
+        try await session.export(to: made.url, as: .mp4)
+        try Task.checkCancellation()
+        let result = AVURLAsset(url: made.url), tracks = try await result.load(.tracks)
+        guard made.byteCount <= maxBytes, tracks.count == 1, try await !saysWhere(result),
+              let picture = try await original.loadTracks(withMediaType: .video).first else { return nil }
+        let was = try await picture.load(.totalSampleDataLength, .timeRange, .naturalSize, .preferredTransform)
+        let now = try await tracks[0].load(.totalSampleDataLength, .timeRange, .naturalSize, .preferredTransform)
+        return was == now ? PreparedClip(file: made, seconds: finished.seconds, lines: finished.lines, size: finished.size) : nil
     }
 
     /// The small copy for a clip that will post at this size, or nil when it wouldn't save anything.
