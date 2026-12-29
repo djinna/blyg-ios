@@ -276,7 +276,7 @@ final class StudioFeedsUITests: XCTestCase {
             XCTAssertTrue(app.buttons["offerSave"].appears(within: 10), app.debugDescription)
             app.buttons["offerSave"].tap()
             let choice = app.navigationBars.buttons[button].firstMatch
-            XCTAssertTrue(choice.appears(within: 15), "iOS asks where to save:\n\(app.debugDescription)")
+            XCTAssertTrue(choice.settles(within: 15), "iOS asks where to save:\n\(app.debugDescription)")
             choice.tap()
             XCTAssertTrue(choice.waitForNonExistence(timeout: 15), app.debugDescription)
             XCTAssertTrue(app.staticTexts["https://feeds.example/feed.xml"].exists, "\(button) leaves it on offer:\n\(app.debugDescription)")
@@ -324,7 +324,7 @@ final class StudioFeedsUITests: XCTestCase {
         for _ in 0..<6 where !export.isHittable { app.swipeUp() }
         export.tap()
         let save = app.navigationBars.buttons["Save"].firstMatch
-        XCTAssertTrue(save.appears(within: 15), "iOS asks where to save:\n\(app.debugDescription)")
+        XCTAssertTrue(save.settles(within: 15), "iOS asks where to save:\n\(app.debugDescription)")
         save.tap()
         XCTAssertTrue(save.waitForNonExistence(timeout: 15), app.debugDescription)
         let written = expectation(for: NSPredicate { _, _ in !saved.contents.isEmpty }, evaluatedWith: nil)

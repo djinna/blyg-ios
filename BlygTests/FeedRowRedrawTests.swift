@@ -21,7 +21,7 @@ struct FeedRowRedrawTests {
         let counts: Counts
 
         var body: some View {
-            let _ = model.library.blygs.count
+            let _ = (model.library.blygs.count, model.loadProblem)
             let _ = counts.watcher += 1
             Color.clear.frame(height: 1)
         }
@@ -51,6 +51,22 @@ struct FeedRowRedrawTests {
         }
     }
 
+    /// Waits until SwiftUI leaves out rows that haven't changed. It works out in the background how to compare what a view is
+    /// given with what it was given before, and until it has, every redraw of the screen draws every row: for seconds on a
+    /// busy Mac. So the screen is told of a change to something that it shows and no row does, until that draws no row.
+    /// A row that watches the library isn't let off by this: what the test then changes still draws it.
+    private func rowsAreCompared(_ model: LibraryModel, _ counts: Counts) async -> Bool {
+        let deadline = ContinuousClock.now + .seconds(120)
+        while ContinuousClock.now < deadline {
+            let (rows, watched) = (counts.rows, counts.watcher)
+            model.withMutation(keyPath: \.loadProblem) {}
+            await until { counts.watcher > watched }
+            await settle(counts)
+            if counts.rows == rows { return true }
+        }
+        return false
+    }
+
     @Test func aChangeToTheLibraryDrawsNoRowOfAPlainFeedAgain() async throws {
         let fetcher = FakeFetcher.sample()
         fetcher.set(Self.feed.absoluteString, .init(body: Fixtures.plainFeed))
@@ -62,6 +78,7 @@ struct FeedRowRedrawTests {
         let window = try await shown(model, counts)
         defer { window.isHidden = true; PostLink.drawn = nil }
         #expect(model.timeline.filter { $0.feedLink != nil }.count == 2)
+        try #require(await rowsAreCompared(model, counts), "for two minutes, each redraw of the screen drew its rows too")
 
         var before = counts.rows, watched = counts.watcher
         await model.refresh(Self.feed)

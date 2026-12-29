@@ -1,5 +1,8 @@
 # AGENTLOG
 
+- 2026-12-29 15:55 ET · claude-code (in T3 Code) · anthropic/claude-opus-5-6 · session 2a3e1c17-7e6b-4b00-ba39-d89dfd33698f
+  Fixed three tests that sometimes failed on code that was fine, approved by Jenna: the feed row redraw test, the photo preparing tests and the save sheet tests (causes in `BUILD.md`, Lessons). Only tests changed, no app code. Each cause was reproduced first, and each changed test was seen to fail with the app broken on purpose. Nothing uploaded or installed, the live blyg not touched.
+
 - 2026-12-28 · claude-code (in T3 Code) · anthropic/claude-opus-5-6 · thread 5a54e9fd-3b4a-4b15-b07f-d845c34db3d3
   Finished and timed the parallel test run (#30, started by another session): three simulators by default, a limit of three shared by every app's sessions, simulators it started shut down afterwards, and a trial of four, since removed because Jenna chose three (times in `BUILD.md`, Decisions). All parallel runs passed, the last on `main` at a341fb1. The unit suite also ran 8 times each with two, three and four simulators working, with no failure of the two tests known to fail on a busy Mac. The one-simulator run had one failure: `testThePhonesOwnFollowsCanBeSavedOrLeftAndStayOnThePhone`, where iOS's Save sheet stayed open; it then passed 10 times out of 10. The likely cause, not confirmed, is a tap before the sheet was ready. No app change, nothing uploaded, the live blyg not touched.
 
