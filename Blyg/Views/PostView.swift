@@ -237,6 +237,14 @@ struct PostWebView: UIViewRepresentable {
     func makeCoordinator() -> Coordinator { Coordinator(open: open) }
 
     func makeUIView(context: Context) -> WKWebView {
+        let view = SparePostPage.shared.take()
+        view.navigationDelegate = context.coordinator
+        context.coordinator.watch(view)
+        return view
+    }
+
+    /// Everything a post's web view is, before it has a post.
+    static func newView() -> WKWebView {
         let config = WKWebViewConfiguration()
         config.defaultWebpagePreferences.allowsContentJavaScript = false
         config.websiteDataStore = .nonPersistent()
@@ -244,8 +252,6 @@ struct PostWebView: UIViewRepresentable {
         config.allowsInlineMediaPlayback = true
         config.setURLSchemeHandler(BundledFontSchemeHandler(), forURLScheme: BundledFonts.scheme)
         let view = WKWebView(frame: .zero, configuration: config)
-        view.navigationDelegate = context.coordinator
-        context.coordinator.watch(view)
         view.isOpaque = false
         view.backgroundColor = .clear
         view.allowsLinkPreview = true
@@ -257,12 +263,15 @@ struct PostWebView: UIViewRepresentable {
         guard context.coordinator.loadedHTML != html else { return }
         // A reload (cards arriving, a refresh) keeps the reader where they were rather than jumping to the top.
         context.coordinator.loadedHTML = html
+        context.coordinator.baseURL = baseURL
         view.loadHTMLString(html, baseURL: baseURL)
     }
 
     final class Coordinator: NSObject, WKNavigationDelegate, UIScrollViewDelegate {
         var open: (URL) -> Void
         var loadedHTML: String?
+        var baseURL: URL?
+        private var broughtBack: ContinuousClock.Instant?
         /// Where the reader was when the page was replaced, until the new one has finished loading or the reader scrolls it.
         /// Another reload in between keeps it, as the page that one replaces may still be at its top.
         private(set) var place: CGPoint?
@@ -304,6 +313,14 @@ struct PostWebView: UIViewRepresentable {
             // A short page can finish before WebKit has moved to its top, which would undo this: then it waits for that.
             isFinished = true
             putBack(webView.scrollView)
+        }
+
+        /// iOS ended the page's process, for its memory or for a page that broke it. Without this the post is blank from
+        /// then on. Not twice in ten seconds: a page that breaks its process each time isn't loaded for ever.
+        func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+            guard let loadedHTML, broughtBack.map({ .now - $0 > .seconds(10) }) ?? true else { return }
+            broughtBack = .now
+            webView.loadHTMLString(loadedHTML, baseURL: baseURL)
         }
 
         func scrollViewDidScroll(_ scrollView: UIScrollView) {
