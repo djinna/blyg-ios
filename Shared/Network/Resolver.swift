@@ -30,14 +30,15 @@ nonisolated struct Resolver: Sendable {
         case notAURL
         /// `answered`: whether any of those fetches got an HTTP answer. False means nothing is there at all
         /// (no such host, or it never responds), which is when `nearby(after:for:)` looks one domain up.
-        case notFound(tried: [URL], answered: Bool = true)
+        /// `limited`: whether one of the answers was a 429, so the address may well be good and asked too often.
+        case notFound(tried: [URL], answered: Bool = true, limited: Bool = false)
     }
 
     /// `@concurrent`: a page of up to 8 MB may be scanned here, so it runs off the caller's actor (see `Syncer.refresh`).
     @concurrent func resolve(_ input: String) async throws -> Resolved {
         guard let candidate = BlygURL.candidateOrigin(from: input) else { throw Failure.notAURL }
         var tried: [URL] = []
-        var answered = false
+        var answered = false, limited = false
         /// Step 3's feed when it's a plain one: held, since a later step may still find a manifest (§12.1).
         var heldFeed: Resolved?
         /// Step 6's autodiscovery: a feed the input's HTML names with `rel="alternate"`.
@@ -48,6 +49,7 @@ nonisolated struct Resolver: Sendable {
             tried.append(url)
             guard let result = try? await fetcher.get(url) else { return nil }
             answered = true
+            if result.status == 429 { limited = true }
             return result
         }
 
@@ -104,7 +106,7 @@ nonisolated struct Resolver: Sendable {
                 if !blygsOnly, let feed = Self.plainFeed(result) { return feed }
             }
         }
-        throw Failure.notFound(tried: tried, answered: answered)
+        throw Failure.notFound(tried: tried, answered: answered, limited: limited)
     }
 
     /// After a failed resolution where nothing answered at all: is there a blyg one domain up?
@@ -112,7 +114,7 @@ nonisolated struct Resolver: Sendable {
     /// the input's own host, so that every reader handed one URL reaches the same blyg. It's a separate resolution
     /// of a different address, for the person to accept or not; never followed without their say.
     @concurrent func nearby(after failure: Error, for input: String) async -> Resolved? {
-        guard case Failure.notFound(_, answered: false) = failure, let parent = Self.parentAddress(of: input),
+        guard case Failure.notFound(_, answered: false, _) = failure, let parent = Self.parentAddress(of: input),
               let found = try? await resolve(parent), found.feed == nil else { return nil } // offered as a blyg, so only a blyg
         return found
     }

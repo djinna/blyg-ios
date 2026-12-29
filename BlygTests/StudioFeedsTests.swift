@@ -1452,6 +1452,54 @@ struct StudioFeedsTests {
         #expect(model.isConnected(Fixtures.origin))
     }
 
+    /// Several are looked up at once: the device's list comes out in Studio's order, and so do those it couldn't follow.
+    @Test(arguments: 0..<4) func keepingTheSameBlygsKeepsTheStudiosOrder(seed: UInt64) async throws {
+        let hosts = (0..<12).map { [3, 8].contains($0) ? "empty\($0).example" : "b\($0).example" }
+        let list = hosts.map { #"{"id":"\#($0)","kind":"blyg","origin":"https://\#($0)/","title":"\#($0)","hopperFeedUrl":null}"# }
+        let fetcher = ListedBlygs(seed: seed)
+        let (model, _) = try await studio(manage: true, answers: [Self.subscriptionsKey: (200, StudioAnswers.list(list))], fetcher: fetcher)
+        var steps: [Int] = []
+        let missed = try await model.disconnectKeepingFollows(Fixtures.origin) { done, _ in steps.append(done) }
+        #expect(missed.map(\.name) == ["empty3.example", "empty8.example"])
+        #expect(model.library.blygs.map { $0.origin.host() } == ["sample.example"] + hosts.filter { $0.hasPrefix("b") })
+        #expect(steps == Array(0...12))
+        #expect(fetcher.mostHostsAtOnce > 1)
+    }
+
+    /// The connection ends with several lookups out: none of their answers is followed, and no more addresses are asked.
+    @Test func keepingTheSameBlygsStopsWithSeveralUnderWay() async throws {
+        let list = (0..<12).map { #"{"id":"s\#($0)","kind":"blyg","origin":"https://b\#($0).example/","title":"b\#($0)","hopperFeedUrl":null}"# }
+        let fetcher = ListedBlygs(seed: nil)
+        let (model, _) = try await studio(manage: true, answers: [Self.subscriptionsKey: (200, StudioAnswers.list(list))], fetcher: fetcher)
+        let gates = (0..<12).map { fetcher.hang("b\($0).example") }
+        func looked() -> Int { fetcher.asked.count { $0.contains("//b") } }
+        let keeping = Task { try await model.disconnectKeepingFollows(Fixtures.origin) }
+        await until { looked() == LibraryModel.followsAtOnce }
+        try await model.connect(Fixtures.origin, token: "newer")
+        gates.forEach { $0.release() }
+        await #expect(throws: LibraryModel.connectionChanged) { _ = try await keeping.value }
+        #expect(model.library.blygs.map(\.origin) == [Fixtures.origin])
+        #expect(model.isConnected(Fixtures.origin))
+        #expect(looked() == LibraryModel.followsAtOnce)
+    }
+
+    /// A Studio connected while this device's own list is being added to changes nothing about that: the rest are followed
+    /// here, and it's the Studio that fetches from then on.
+    @Test func aBlogrollGoesOnWhenAStudioIsConnected() async throws {
+        let fetcher = ListedBlygs(seed: nil)
+        let model = model(FakeTransport(Self.answers(manage: true)), fetcher: fetcher)
+        try await model.add("sample.example")
+        let gates = (0..<12).map { fetcher.hang("b\($0).example") }
+        let plan = LibraryModel.BlogrollPlan(toFollow: (0..<12).map { .init(title: nil, feed: URL(string: "https://b\($0).example/feed.xml")!) })
+        let following = Task { await model.followBlogroll(plan, of: Fixtures.origin) }
+        await until { fetcher.asked.contains { $0.contains("//b0") } }
+        try await connect(model)
+        gates.forEach { $0.release() }
+        #expect(await following.value == .init(added: 12))
+        #expect(model.library.blygs.dropFirst().map { $0.origin.host() } == (0..<12).map { "b\($0).example" })
+        #expect(!fetcher.asked.contains { $0.contains("//b") && $0.contains("index.json") })
+    }
+
     @Test func aStudioWhoseListCantBeReadStaysConnected() async throws {
         let (model, _) = try await studio(manage: true, answers: [Self.subscriptionsKey: (503, #"{"code":"unavailable","message":"Try again later"}"#)])
         await #expect(throws: StudioError.self) { _ = try await model.disconnectKeepingFollows(Fixtures.origin) }

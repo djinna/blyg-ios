@@ -48,7 +48,7 @@ struct ResolverTests {
         await #expect {
             try await Resolver(fetcher: fetcher).resolve("https://nothing.example/a/b")
         } throws: { error in
-            guard case Resolver.Failure.notFound(let tried, _) = error else { return false }
+            guard case Resolver.Failure.notFound(let tried, _, _) = error else { return false }
             return tried.map(\.absoluteString) == [
                 "https://nothing.example/a/b/blyg.json",
                 "https://nothing.example/a/b",
@@ -93,7 +93,7 @@ struct ResolverTests {
         let resolver = Resolver(fetcher: fetcher)
         var failure: Error?
         do { _ = try await resolver.resolve("blyg.example.com") } catch { failure = error }
-        guard case Resolver.Failure.notFound(_, answered: true)? = failure as? Resolver.Failure else {
+        guard case Resolver.Failure.notFound(_, answered: true, _)? = failure as? Resolver.Failure else {
             Issue.record("expected notFound with an answer, got \(String(describing: failure))")
             return
         }

@@ -148,8 +148,8 @@ import WebKit
     let web: WKWebView
     private let host: UIHostingController<PostWebView>
 
-    init(_ html: String, style: UIUserInterfaceStyle = .light, open: @escaping (URL) -> Void = { _ in }) {
-        host = UIHostingController(rootView: PostWebView(html: html, baseURL: Self.origin, open: open))
+    init(_ html: String, from origin: URL = OpenPost.origin, style: UIUserInterfaceStyle = .light, open: @escaping (URL) -> Void = { _ in }) {
+        host = UIHostingController(rootView: PostWebView(html: html, baseURL: origin, open: open))
         window = UIWindow(windowScene: UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first!)
         window.overrideUserInterfaceStyle = style
         window.rootViewController = host
