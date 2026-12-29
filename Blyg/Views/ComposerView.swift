@@ -21,6 +21,8 @@ struct ComposerView: View {
     @State private var pickedVideos: [PhotosPickerItem] = []
     /// True while picked photos are being read; Add and Post wait for it, so no photo is missed or reordered.
     @State private var importing = false
+    /// Reading and preparing the picked photos, so closing the composer can stop it.
+    @State private var importTask: Task<Void, Never>?
     /// Photos and clips, in the order added.
     @State private var attachments: [Attachment] = []
     private var photos: [PickedPhoto] { attachments.photos }
@@ -35,6 +37,8 @@ struct ComposerView: View {
     /// Whether each blyg's token can post, as its Studio said. Only a confirmed no shows the warning.
     @State private var access: [URL: PostingAccess] = [:]
     @State private var step: PostStep?
+    /// How far a try that failed got, so Post carries on from there.
+    @State private var unfinished = UnfinishedPost()
     @State private var error: String?
     /// The post is out but a stamped copy isn't in Photos: said before the composer closes.
     @State private var copyNote: String?
@@ -220,6 +224,7 @@ struct ComposerView: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Cancel") {
+                        importTask?.cancel()
                         for index in attachments.indices { attachments[index].cancel() }
                         dismiss()
                     }
@@ -248,7 +253,10 @@ struct ComposerView: View {
             } message: {
                 Text(copyNote ?? "")
             }
-            .onDisappear { for attachment in attachments { updateStamp(attachment.id) { $0.withdrawLookup() } } }
+            .onDisappear {
+                importTask?.cancel() // swiped away, too
+                for attachment in attachments { updateStamp(attachment.id) { $0.withdrawLookup() } }
+            }
             .onAppear {
                 if target == nil {
                     target = PostTarget.choose(replyingTo: replyTo?.origin, connected: blygs.map(\.origin),
@@ -614,7 +622,7 @@ struct ComposerView: View {
             try await SeededClip.make(seconds: seconds, width: 1280, height: 720, dated: !LaunchFlags.has(LaunchFlags.undatedClip))
         }
         guard LaunchFlags.has(LaunchFlags.holdClip) else { return PickedClip(load: load, stamp: .remembered) }
-        return PickedClip(load: load, stamp: .remembered, convert: { _, _, _, _, _ in
+        return PickedClip(load: load, stamp: .remembered, convert: { _, _, _, _ in
             try await Task.sleep(for: .seconds(3600))
             throw CancellationError()
         })
@@ -774,22 +782,30 @@ struct ComposerView: View {
         guard !items.isEmpty, !importing else { return }
         error = nil
         importing = true
-        Task {
+        importTask = Task {
             defer { importing = false }
-            var failed = false
-            var added: [PickedPhoto] = []
-            for item in items {
-                do {
-                    guard let data = try await item.loadTransferable(type: Data.self) else { throw PhotoPrep.Failure.unreadable }
-                    added.append(try PickedPhoto(data: data, stamp: .remembered))
-                } catch {
-                    failed = true
-                }
-            }
+            let (added, failed) = await Self.prepare(items) { try await $0.loadTransferable(type: Data.self) }
+            guard !Task.isCancelled else { return }
             attachments += added.prefix(max(0, room)).map(Attachment.photo)
             pickedItems = []
             if failed { error = "Couldn't use some of those photos." }
         }
+    }
+
+    /// One photo after another, never side by side, so only one full-size picture is unpacked at a time.
+    /// Cancelled, it stops before the next.
+    static func prepare<Item>(_ items: [Item], load: (Item) async throws -> Data?) async -> (photos: [PickedPhoto], failed: Bool) {
+        var photos: [PickedPhoto] = []
+        var failed = false
+        for item in items where !Task.isCancelled {
+            do {
+                guard let data = try await load(item) else { throw PhotoPrep.Failure.unreadable }
+                photos.append(try await PickedPhoto.made(from: data, stamp: .remembered))
+            } catch {
+                failed = true
+            }
+        }
+        return (photos, failed)
     }
 
     private func addVideos(_ items: [PhotosPickerItem]) {
@@ -819,7 +835,7 @@ struct ComposerView: View {
 
     private func post() {
         // A tap already queued can arrive after the button was disabled.
-        guard !attachments.contains(where: \.blocksPosting) else { return }
+        guard !importing, !attachments.contains(where: \.blocksPosting) else { return }
         guard let target, let poster = model.poster(for: target) else {
             error = "This phone isn't connected to that blyg any more. Connect it again in Your blygs."
             return
@@ -828,11 +844,12 @@ struct ComposerView: View {
         let draft = draft
         let sent = photos
         let quote = passage.flatMap { words in quoteSubscription.map { ReplyQuote(subscriptionId: $0, passage: words, wordsAbove: wordsAbove) } }
+        guard step == nil else { return } // one of those taps, with the first still sending
         error = nil
         step = .creating
         Task {
             do throws(PostFailure) {
-                _ = try await poster.post(draft, replyTo: replyTo, quote: quote) { newStep in
+                _ = try await poster.post(draft, replyTo: replyTo, quote: quote, unfinished: unfinished) { newStep in
                     await MainActor.run { step = newStep }
                 }
                 let note = await Self.saveStampedCopies(sent)

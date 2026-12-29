@@ -14,6 +14,15 @@ nonisolated struct ClipSource: Sendable {
     let metadata: PhotoMetadata
     /// A frame from a little way in, without a stamp.
     let still: UIImage?
+    /// Read in place of the picture when it's the size wanted, once there is one.
+    var small: SmallCopy?
+}
+
+/// The picture of a large clip at the size it posts at, in high quality and without its sound. Reading 4K is most of the
+/// work of a conversion, so another stamp starts from this.
+nonisolated struct SmallCopy: Sendable {
+    let file: TemporaryFile
+    let size: ClipPrep.Size
 }
 
 /// A clip ready to upload.
@@ -35,7 +44,8 @@ nonisolated struct PreparedClip: Sendable, Equatable {
 /// Turns a picked clip into one Studio takes: an H.264 MP4 within the blyg's limit, without its location.
 ///
 /// Apple's exporter lowers the quality to meet `fileLengthLimit`, but treats it as a target and doesn't count the sound.
-/// So the sound is allowed for, the finished file is measured, and one that's over goes down a size. Measured on an
+/// So the sound is allowed for, the finished file is measured, and one that's over is made again a little smaller, then goes
+/// down a size. A picture already at the size asked for it hands on as it is, whatever the target. Measured on an
 /// iPhone 18 Pro Max (iOS 27.2.1, 2026-12-27): clips of 8 to 60 s all fitted 7 MB on the first try, in under 5 s each.
 nonisolated enum ClipPrep {
     enum Failure: Error, Equatable {
@@ -61,6 +71,13 @@ nonisolated enum ClipPrep {
     static let lastResort = Size(preset: AVAssetExportPresetMediumQuality, floor: 0, long: 640, short: 480)
     static let smallestRate = 690_000.0
     static let soundRate = 200_000.0
+    /// Slow motion is filmed at 120 or 240 frames a second. Shared as it is, it plays at full speed, where more than this can't
+    /// be seen and leaves each frame less of the limit.
+    static let mostFrames: CMTimeScale = 60
+    /// With a little room, since a camera's 60 can be a hair over.
+    static let tooFast = Float(mostFrames) + 1
+    /// A picture no longer than this (1080p) is quick to read as it is, so it gets no small copy.
+    static let quickToRead = 1920.0
     /// The share of the limit aimed for: finished files land within about 1% of what's asked.
     static let margin = 0.95
     /// Studio's own limit for a poster (`POSTER_MAX_BYTES`, 0.82.0 and later).
@@ -102,75 +119,97 @@ nonisolated enum ClipPrep {
         return nil
     }
 
-    /// Cancelling the task that runs this stops the export. `sounding` is this clip already made with its sound, for the same
-    /// limit and with the same stamp: without the sound its picture is copied, which takes a moment.
-    @concurrent static func convert(_ source: ClipSource, maxBytes: Int, removingSound: Bool, stamp: StampDrawing? = nil,
-                                    sounding: PreparedClip? = nil) async throws -> PreparedClip {
+    /// Cancelling the task that runs this stops the export.
+    @concurrent static func convert(_ source: ClipSource, maxBytes: Int, removingSound: Bool, stamp: StampDrawing? = nil) async throws -> PreparedClip {
         let hasSound = source.hasSound && !removingSound
         guard let first = size(seconds: source.seconds, maxBytes: maxBytes, hasSound: hasSound) else {
             throw Failure.tooLong(fits: longest(maxBytes: maxBytes, hasSound: hasSound))
         }
-        // The room the sound leaves can be enough for a larger size, and then the clip is made again for it.
-        if !hasSound, let sounding, sounding.size == first, let copy = try? await withoutSound(sounding, maxBytes: maxBytes) { return copy }
-        try Task.checkCancellation()
         let original = AVURLAsset(url: source.file.url)
-        let asset = try await pictureAndSound(of: original, sound: hasSound)
+        let small = source.small.flatMap { $0.size == first ? AVURLAsset(url: $0.file.url) : nil }
+        let asset = try await pictureAndSound(of: original, picture: small, sound: hasSound)
         // A composition doesn't keep the asset it reads from, and in the app its export fails (-12780) once that's gone.
-        defer { withExtendedLifetime(original) {} }
+        defer { withExtendedLifetime((original, small)) {} }
+        let isFast = try await asset.tracks(withMediaType: .video).first?.load(.nominalFrameRate) ?? 0 > tooFast
         let target = Double(maxBytes) * margin - (hasSound ? soundRate * source.seconds / 8 : 0)
         for size in sizes.drop(while: { $0 != first }) + [lastResort] {
-            let stamped = if let stamp { try await stamping(stamp, on: asset, size: size) } else { nil as Stamped? }
-            defer { withExtendedLifetime(stamped) {} }
-            guard let session = AVAssetExportSession(asset: stamped?.asset ?? asset, presetName: size.preset) else { throw Failure.unreadable }
-            session.videoComposition = stamped?.layout
-            session.fileLengthLimit = Int64(target)
-            if let made = try await export(session, seconds: source.seconds, size: size, maxBytes: maxBytes) { return made }
+            var asked = target, encodes = 0, laysOut = stamp != nil || isFast
+            while encodes < 2 {
+                let laid = laysOut ? try await laidOut(asset, stamp: stamp, size: size) : nil
+                defer { withExtendedLifetime(laid) {} }
+                guard let session = AVAssetExportSession(asset: laid?.asset ?? asset, presetName: size.preset) else { throw Failure.unreadable }
+                session.videoComposition = laid?.layout
+                session.shouldOptimizeForNetworkUse = true // the index goes first, so it plays before it's all downloaded
+                session.metadataItemFilter = .forSharing() // drops the location; clearing `metadata` alone keeps it
+                session.fileLengthLimit = Int64(asked)
+                let made = TemporaryFile(extension: "mp4")
+                try await session.export(to: made.url, as: .mp4)
+                try Task.checkCancellation()
+                let result = AVURLAsset(url: made.url)
+                guard let track = try await result.loadTracks(withMediaType: .video).first else { throw Failure.unreadable }
+                let (picture, bytes) = try await track.load(.naturalSize, .totalSampleDataLength)
+                if made.byteCount <= maxBytes {
+                    guard try await !saysWhere(result) else { throw Failure.keptLocation }
+                    return PreparedClip(file: made, seconds: source.seconds, lines: Int(min(picture.width, picture.height)), size: size)
+                }
+                if !laysOut {
+                    laysOut = true // it may have been handed on; a layout makes the exporter encode it
+                } else {
+                    encodes += 1
+                    asked *= target / Double(bytes) * 0.98
+                }
+            }
         }
         throw Failure.tooLong(fits: longest(maxBytes: maxBytes, hasSound: hasSound) * 0.8)
     }
 
-    /// Every clip that can be posted comes from here, checked; nil when it came out over the limit.
-    private static func export(_ session: AVAssetExportSession, seconds: Double, size: Size?, maxBytes: Int) async throws -> PreparedClip? {
-        session.shouldOptimizeForNetworkUse = true // the index goes first, so it plays before it's all downloaded
-        session.metadataItemFilter = .forSharing() // drops the location; clearing `metadata` alone keeps it
-        let made = TemporaryFile(extension: "mp4")
-        try await session.export(to: made.url, as: .mp4)
-        try Task.checkCancellation()
-        guard made.byteCount <= maxBytes else { return nil }
-        let result = AVURLAsset(url: made.url)
-        guard try await !saysWhere(result) else { throw Failure.keptLocation }
-        guard let track = try await result.loadTracks(withMediaType: .video).first else { throw Failure.unreadable }
-        let picture = try await track.load(.naturalSize)
-        return PreparedClip(file: made, seconds: seconds, lines: Int(min(picture.width, picture.height)), size: size)
-    }
-
     /// A finished clip's picture as it is, without the sound; nil unless the copy is that picture, whole and alone. A new
     /// conversion would spend the sound's share on the picture: measured at 7 MB, that gains 0.2 dB (PSNR) at 10 s and 1 dB at 60 s.
-    private static func withoutSound(_ finished: PreparedClip, maxBytes: Int) async throws -> PreparedClip? {
+    @concurrent static func withoutSound(_ finished: PreparedClip, maxBytes: Int) async throws -> PreparedClip? {
         let original = AVURLAsset(url: finished.file.url)
         let asset = try await pictureAndSound(of: original, sound: false)
         defer { withExtendedLifetime(original) {} } // as in `convert`
-        guard let session = AVAssetExportSession(asset: asset, presetName: AVAssetExportPresetPassthrough),
-              let copy = try await export(session, seconds: finished.seconds, size: finished.size, maxBytes: maxBytes) else { return nil }
-        let tracks = try await AVURLAsset(url: copy.file.url).load(.tracks)
-        guard tracks.count == 1, let picture = try await original.loadTracks(withMediaType: .video).first else { return nil }
+        guard let session = AVAssetExportSession(asset: asset, presetName: AVAssetExportPresetPassthrough) else { return nil }
+        session.shouldOptimizeForNetworkUse = true
+        session.metadataItemFilter = .forSharing()
+        let made = TemporaryFile(extension: "mp4")
+        try await session.export(to: made.url, as: .mp4)
+        try Task.checkCancellation()
+        let result = AVURLAsset(url: made.url), tracks = try await result.load(.tracks)
+        guard made.byteCount <= maxBytes, tracks.count == 1, try await !saysWhere(result),
+              let picture = try await original.loadTracks(withMediaType: .video).first else { return nil }
         let was = try await picture.load(.totalSampleDataLength, .timeRange, .naturalSize, .preferredTransform)
         let now = try await tracks[0].load(.totalSampleDataLength, .timeRange, .naturalSize, .preferredTransform)
-        return was == now ? copy : nil
+        return was == now ? PreparedClip(file: made, seconds: finished.seconds, lines: finished.lines, size: finished.size) : nil
     }
 
-    /// A clip with its stamp as a second, see-through picture above it, and how the two are laid out.
-    private struct Stamped {
+    /// The small copy for a clip that will post at this size, or nil when it wouldn't save anything.
+    @concurrent static func small(of source: ClipSource, size: Size) async throws -> SmallCopy? {
+        let original = AVURLAsset(url: source.file.url)
+        defer { withExtendedLifetime(original) {} }
+        let asset = try await pictureAndSound(of: original, sound: false)
+        guard let picture = asset.tracks(withMediaType: .video).first, max(picture.naturalSize.width, picture.naturalSize.height) > quickToRead else { return nil }
+        guard let session = AVAssetExportSession(asset: asset, presetName: AVAssetExportPresetHighestQuality) else { throw Failure.unreadable }
+        session.videoComposition = try await laidOut(asset, stamp: nil, size: size).layout
+        session.metadataItemFilter = .forSharing()
+        let made = TemporaryFile(extension: "mp4")
+        try await session.export(to: made.url, as: .mp4)
+        try Task.checkCancellation()
+        return SmallCopy(file: made, size: size)
+    }
+
+    /// A clip at its finished size, with its stamp as a second, see-through picture above it.
+    private struct LaidOut {
         let asset: AVAsset
         let layout: AVVideoComposition
         /// The composition reads the words from here until the export is done.
-        let words: AVURLAsset, file: TemporaryFile
+        var words: AVURLAsset?, file: TemporaryFile?
     }
 
     /// Lays the stamp over every frame. Apple's exporter puts the two pictures together itself, so no frame passes through
     /// this app: a 4K one is about 25 MB, and the share sheet has little memory. An HDR clip comes out in ordinary color,
     /// as it does without a stamp. (Core Animation's way of adding a layer to an export crashes on the simulator.)
-    private static func stamping(_ stamp: StampDrawing, on asset: AVMutableComposition, size: Size) async throws -> Stamped {
+    private static func laidOut(_ asset: AVMutableComposition, stamp: StampDrawing?, size: Size) async throws -> LaidOut {
         // A copy each time: a clip that goes down a size gets its words drawn again, not twice.
         guard let both = asset.mutableCopy() as? AVMutableComposition,
               let picture = both.tracks(withMediaType: .video).first else { throw Failure.unreadable }
@@ -181,24 +220,31 @@ nonisolated enum ClipPrep {
         let frame = CGSize(width: (shown.width * scale / 2).rounded() * 2, height: (shown.height * scale / 2).rounded() * 2)
         nonisolated(unsafe) let unchanging = asset // nothing edits it once `pictureAndSound` has made it
         let layout = try await AVMutableVideoComposition.videoComposition(withPropertiesOf: unchanging)
-        let file = try await seeThrough(stamp.words(size: frame), size: frame, lasting: both.duration)
-        let words = AVURLAsset(url: file.url)
-        guard let drawn = try await words.loadTracks(withMediaType: .video).first,
-              let above = both.addMutableTrack(withMediaType: .video, preferredTrackID: kCMPersistentTrackID_Invalid) else { throw Failure.unreadable }
-        try above.insertTimeRange(CMTimeRange(start: .zero, duration: both.duration), of: drawn, at: .zero)
-
         let fitted = AVMutableVideoCompositionLayerInstruction(assetTrack: picture)
         fitted.setTransform(turn.concatenating(CGAffineTransform(translationX: -shown.minX, y: -shown.minY))
             .concatenating(CGAffineTransform(scaleX: frame.width / shown.width, y: frame.height / shown.height)), at: .zero)
         let instruction = AVMutableVideoCompositionInstruction()
         instruction.timeRange = CMTimeRange(start: .zero, duration: both.duration)
-        instruction.layerInstructions = [AVMutableVideoCompositionLayerInstruction(assetTrack: above), fitted] // the first is on top
+        instruction.layerInstructions = [fitted]
+        var file: TemporaryFile?, words: AVURLAsset?
+        if let stamp {
+            let made = try await seeThrough(stamp.words(size: frame), size: frame, lasting: both.duration), read = AVURLAsset(url: made.url)
+            guard let drawn = try await read.loadTracks(withMediaType: .video).first,
+                  let above = both.addMutableTrack(withMediaType: .video, preferredTrackID: kCMPersistentTrackID_Invalid) else { throw Failure.unreadable }
+            try above.insertTimeRange(CMTimeRange(start: .zero, duration: both.duration), of: drawn, at: .zero)
+            instruction.layerInstructions = [AVMutableVideoCompositionLayerInstruction(assetTrack: above), fitted] // the first is on top
+            (file, words) = (made, read)
+        }
         layout.instructions = [instruction]
         layout.renderSize = frame
+        if try await picture.load(.nominalFrameRate) > tooFast {
+            layout.sourceTrackIDForFrameTiming = kCMPersistentTrackID_Invalid // or it keeps the clip's own timing
+            layout.frameDuration = CMTime(value: 1, timescale: mostFrames)
+        }
         layout.colorPrimaries = AVVideoColorPrimaries_ITU_R_709_2
         layout.colorTransferFunction = AVVideoTransferFunction_ITU_R_709_2
         layout.colorYCbCrMatrix = AVVideoYCbCrMatrix_ITU_R_709_2
-        return Stamped(asset: both, layout: layout, words: words, file: file)
+        return LaidOut(asset: both, layout: layout, words: words, file: file)
     }
 
     /// A still as a video with a clear background: the same frame at the start and halfway.
@@ -244,22 +290,28 @@ nonisolated enum ClipPrep {
 
     /// Only the picture and, if it's kept, the sound reach the export. A camera's clip also has tracks of timed notes (which
     /// way up the phone was, and others); the exporter keeps those, and any of them could say where it was filmed.
-    private static func pictureAndSound(of original: AVURLAsset, sound: Bool) async throws -> AVMutableComposition {
+    /// The picture can come from a small copy; the sound is always the original's.
+    private static func pictureAndSound(of original: AVURLAsset, picture small: AVURLAsset? = nil, sound: Bool) async throws -> AVMutableComposition {
         guard let track = try await original.loadTracks(withMediaType: .video).first else { throw Failure.unreadable }
         let composition = AVMutableComposition()
         guard let copy = composition.addMutableTrack(withMediaType: .video, preferredTrackID: kCMPersistentTrackID_Invalid) else { throw Failure.unreadable }
         let (range, transform) = try await track.load(.timeRange, .preferredTransform)
-        try copy.insertTimeRange(range, of: track, at: .zero)
-        copy.preferredTransform = transform
+        if let small {
+            guard let picture = try await small.loadTracks(withMediaType: .video).first else { throw Failure.unreadable }
+            try copy.insertTimeRange(try await picture.load(.timeRange), of: picture, at: .zero) // already the right way up
+        } else {
+            try copy.insertTimeRange(range, of: track, at: .zero)
+            copy.preferredTransform = transform
+        }
         guard sound else { return composition }
         // An iPhone can record the same sound twice, in stereo and as spatial audio; the one that plays by default is enabled.
         let tracks = try await original.loadTracks(withMediaType: .audio)
         var heard = tracks.first
         for one in tracks where try await one.load(.isEnabled) { heard = one; break }
-        guard let heard, let copy = composition.addMutableTrack(withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid) else { throw Failure.unreadable }
+        guard let heard, let heardCopy = composition.addMutableTrack(withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid) else { throw Failure.unreadable }
         // As far into the picture as it was, so the two stay together.
-        let shared = try await heard.load(.timeRange).intersection(range)
-        if !shared.isEmpty { try copy.insertTimeRange(shared, of: heard, at: shared.start - range.start) }
+        let shared = try await heard.load(.timeRange).intersection(CMTimeRange(start: range.start, duration: min(range.duration, copy.timeRange.duration)))
+        if !shared.isEmpty { try heardCopy.insertTimeRange(shared, of: heard, at: shared.start - range.start) }
         return composition
     }
 

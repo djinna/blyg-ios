@@ -27,7 +27,7 @@ struct BlygApp: App {
         var store: LibraryStore? = LibraryStore.appSupport()
         var tokens: any TokenStore = KeychainTokenStore()
         var follows: any FollowStore = KeychainFollowStore()
-        var buildTimeline: @Sendable (Library) -> [TimelineEntry] = { $0.timeline() }
+        var buildTimeline: @Sendable (Library, [TimelineEntry]) -> [TimelineEntry] = { $0.timeline(reusing: $1) }
         var readingCache = ReadingCache(directory: store?.directory)
         #if DEBUG
         if LaunchFlags.has(LaunchFlags.inMemory) {
@@ -40,7 +40,7 @@ struct BlygApp: App {
             // The fixture blyg's posts are dated November 2026. The feed's window is measured from then (or from
             // `-feedNow`), so the UI tests and screenshots don't change as the calendar moves on.
             let now = LaunchFlags.value(after: LaunchFlags.feedNow).flatMap(BlygDate.parse) ?? Fixtures.now
-            buildTimeline = { $0.timeline(now: now) }
+            buildTimeline = { $0.timeline(now: now, reusing: $1) }
         }
         #endif
         return LibraryModel(store: store, fetcher: fetcher(), tokens: tokens, follows: follows, transport: apiTransport(),

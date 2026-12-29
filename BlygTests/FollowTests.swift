@@ -203,7 +203,7 @@ struct FollowSiteTests {
     }
 
     private func model(_ fetcher: FakeFetcher, _ follows: MemoryFollowStore, _ store: CountingStore) -> LibraryModel {
-        LibraryModel(store: store, fetcher: fetcher, follows: follows, buildTimeline: { $0.timeline(now: feedNow) })
+        LibraryModel(store: store, fetcher: fetcher, follows: follows, buildTimeline: { $0.timeline(now: feedNow, reusing: $1) })
     }
 
     @Test func aRequestIsFollowedClearedAndListed() async throws {

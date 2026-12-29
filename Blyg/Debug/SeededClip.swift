@@ -8,7 +8,7 @@ nonisolated enum SeededClip {
 
     /// Without `dated`, only its track of timed notes says where it was filmed, and nothing says when. `noisy` fills every frame with noise, which hardly compresses, so a small limit is hard to meet.
     @concurrent static func make(seconds: Double, width: Int = 640, height: Int = 360, sound: Bool = true, noisy: Bool = false,
-                     upright: Bool = false, dated: Bool = true) async throws -> TemporaryFile {
+                     upright: Bool = false, dated: Bool = true, fps: Int = 30) async throws -> TemporaryFile {
         let file = TemporaryFile(extension: "mov")
         let writer = try AVAssetWriter(outputURL: file.url, fileType: .mov)
         writer.metadata = [item(.quickTimeMetadataMake, "Apple")]
@@ -46,7 +46,7 @@ nonisolated enum SeededClip {
             track.input.markAsFinished()
         }
 
-        let frames = Int(seconds * 30)
+        let frames = Int(seconds * Double(fps))
         var next = 0, second = 0
         while next < frames {
             // Sound and picture go in side by side: the writer holds one back until the other catches up.
@@ -60,7 +60,7 @@ nonisolated enum SeededClip {
             CVPixelBufferPoolCreatePixelBuffer(nil, pool, &made)
             guard let frame = made else { throw Failure.writing }
             draw(next, of: frames, noisy: noisy, in: frame)
-            guard pixels.append(frame, withPresentationTime: CMTime(value: Int64(next), timescale: 30)) else { throw writer.error ?? Failure.writing }
+            guard pixels.append(frame, withPresentationTime: CMTime(value: Int64(next), timescale: Int32(fps))) else { throw writer.error ?? Failure.writing }
             next += 1
         }
         video.markAsFinished()

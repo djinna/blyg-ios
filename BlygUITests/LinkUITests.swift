@@ -17,17 +17,17 @@ final class LinkUITests: XCTestCase {
         let safari = XCUIApplication(bundleIdentifier: "com.apple.mobilesafari")
 
         let more = app.buttons["postMoreMenu"]
-        XCTAssertTrue(more.waitForExistence(timeout: 15), "the post should open")
+        XCTAssertTrue(more.appears(within: 15), "the post should open")
         more.tap()
         let open = app.buttons["Open in Safari"]
-        XCTAssertTrue(open.waitForExistence(timeout: 5))
+        XCTAssertTrue(open.appears(within: 5))
         open.tap()
         XCTAssertTrue(safari.wait(for: .runningForeground, timeout: 15), "Open in Safari should open Safari")
 
         app.activate()
         XCTAssertTrue(app.wait(for: .runningForeground, timeout: 10))
         let address = app.webViews.links.matching(NSPredicate(format: "label CONTAINS %@", "sample.example/t/")).firstMatch
-        XCTAssertTrue(address.waitForExistence(timeout: 20), "the post's address is under it:\n\(app.debugDescription)")
+        XCTAssertTrue(address.appears(within: 20), "the post's address is under it:\n\(app.debugDescription)")
         for _ in 1...5 where !address.isHittable { app.webViews.firstMatch.swipeUp() }
         address.tap()
         XCTAssertTrue(safari.wait(for: .runningForeground, timeout: 15), "the post's own address should open Safari")
@@ -44,11 +44,11 @@ final class LinkUITests: XCTestCase {
         app.launch()
 
         let target = app.webViews.links["Elsewhere Journal"]
-        XCTAssertTrue(target.waitForExistence(timeout: 30), "the reply says what it answers:\n\(app.debugDescription)")
+        XCTAssertTrue(target.appears(within: 30), "the reply says what it answers:\n\(app.debugDescription)")
         target.tap()
-        XCTAssertTrue(app.navigationBars["Elsewhere Journal"].waitForExistence(timeout: 10),
+        XCTAssertTrue(app.navigationBars["Elsewhere Journal"].appears(within: 10),
                       "the answered post opens here:\n\(app.debugDescription)")
         let text = app.webViews.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "a feed you can trust")).firstMatch
-        XCTAssertTrue(text.waitForExistence(timeout: 20), "with its own words:\n\(app.debugDescription)")
+        XCTAssertTrue(text.appears(within: 20), "with its own words:\n\(app.debugDescription)")
     }
 }

@@ -80,6 +80,9 @@ nonisolated enum LaunchFlags {
     /// `-readOnlyToken <origin>` (DEBUG, with `-useFixtures`): the fixture Studio at this origin answers as for a token
     /// with only the read permission. Its capabilities list no drafting or publishing, and every write answers 403.
     static let readOnlyToken = "-readOnlyToken"
+    /// `-failOnePublish` (DEBUG, with `-useFixtures`): the fixture Studio at sample.example answers the first publish with an
+    /// error, and refuses a second draft, so only a post that carries on with its first draft goes out.
+    static let failOnePublish = "-failOnePublish"
     /// Open the composer at launch.
     static let openComposer = "-openComposer"
     /// Open the seeded blyg's list of all its posts at launch.

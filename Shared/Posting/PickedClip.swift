@@ -1,4 +1,3 @@
-import AVFoundation
 import CoreTransferable
 import SwiftUI
 import UniformTypeIdentifiers
@@ -36,10 +35,11 @@ final class PickedClip: Identifiable {
     @ObservationIgnored private var converting: Task<Void, Never>?
     /// The last few conversions, so going back to an earlier corner, or to no stamp, is ready at once.
     @ObservationIgnored private var finished: [(wanted: Wanted, made: PreparedClip)] = []
-    @ObservationIgnored private let convert: Convert
-
-    /// The video, the most bytes, whether to remove the sound, the stamp, and the same version already made with its sound.
-    typealias Convert = (ClipSource, Int, Bool, StampDrawing?, PreparedClip?) async throws -> PreparedClip
+    /// Made once a clip that can be stamped is ready, for the next stamp to start from.
+    @ObservationIgnored private var shrinking: (size: ClipPrep.Size, copy: Task<SmallCopy?, Never>)?
+    @ObservationIgnored private let shrink: (ClipSource, ClipPrep.Size) async throws -> SmallCopy?
+    @ObservationIgnored private let convert: (ClipSource, Int, Bool, StampDrawing?) async throws -> PreparedClip
+    @ObservationIgnored private let mute: (PreparedClip, Int) async throws -> PreparedClip?
 
     /// What a conversion was asked for. The same again gives the same file.
     private struct Wanted: Equatable {
@@ -50,13 +50,18 @@ final class PickedClip: Identifiable {
 
     /// `load` hands over the video as its own file, and tells how it's getting on if it can.
     init(load: @escaping (_ started: @escaping @Sendable (Progress) -> Void) async throws -> TemporaryFile, stamp: PhotoStamp = PhotoStamp(),
-         convert: @escaping Convert = {
-             try await ClipPrep.convert($0, maxBytes: $1, removingSound: $2, stamp: $3, sounding: $4)
-         }) {
+         convert: @escaping (ClipSource, Int, Bool, StampDrawing?) async throws -> PreparedClip = {
+             try await ClipPrep.convert($0, maxBytes: $1, removingSound: $2, stamp: $3)
+         }, shrink: @escaping (ClipSource, ClipPrep.Size) async throws -> SmallCopy? = { try await ClipPrep.small(of: $0, size: $1) },
+         mute: @escaping (PreparedClip, Int) async throws -> PreparedClip? = { try await ClipPrep.withoutSound($0, maxBytes: $1) }) {
+        self.mute = mute
+        self.shrink = shrink
         self.convert = convert
         reading = Task {
+            var arrived = false
             do {
                 let file = try await load { progress in Task { @MainActor in self.follow(progress) } }
+                arrived = true
                 let source = try await ClipPrep.inspect(file)
                 guard !Task.isCancelled else { return }
                 self.source = source
@@ -65,7 +70,7 @@ final class PickedClip: Identifiable {
                 refit()
             } catch {
                 guard !Task.isCancelled else { return }
-                status = .failed("Couldn't read that video.")
+                status = .failed(arrived ? "Couldn't read that video." : Self.neverCame)
             }
         }
     }
@@ -122,12 +127,12 @@ final class PickedClip: Identifiable {
         still = ClipPrep.poster(stamped)
     }
 
-    /// Stops whatever is under way and lets go of the kept files: the clip was removed, or its draft closed.
+    /// Stops whatever is under way: the clip was removed, or its draft closed.
     func cancel() {
-        finished = []
         stamp.withdrawLookup()
         reading?.cancel()
         converting?.cancel()
+        shrinking?.copy.cancel()
     }
 
     private func follow(_ progress: Progress) {
@@ -154,17 +159,28 @@ final class PickedClip: Identifiable {
         guard case .bytes(let most, _) = limit else { return }
         // Studio counts the still with the clip.
         let wanted = Wanted(maxBytes: most - (poster?.count ?? 0), removesSound: removesSound, stamp: stamp.drawing)
-        if let made = kept(wanted) {
+        if let made = finished.first(where: { $0.wanted == wanted })?.made {
             status = .ready(made)
             return
         }
+        let size = ClipPrep.size(seconds: source.seconds, maxBytes: wanted.maxBytes, hasSound: source.hasSound && !wanted.removesSound)
+        let small = shrinking
+        if let small, small.size != size {
+            small.copy.cancel()
+            shrinking = nil
+        }
         converting = Task {
-            // A cancelled conversion takes a moment to stop, and the share sheet hasn't the memory for two.
+            // A cancelled conversion takes a moment to stop, and the share sheet hasn't the memory for two. A small copy of
+            // the right size is worth the wait for its end; one of another size has been cancelled.
             await previous?.value
+            let muted = await withoutSound(wanted, size: size)
+            let copy = muted == nil ? await small?.copy.value : nil
             guard !Task.isCancelled else { return }
+            var source = source
+            source.small = copy.flatMap { $0.size == size ? $0 : nil }
             let next: Status
             do {
-                let made = try await make(source, wanted)
+                let made = if let muted { muted } else { try await convert(source, wanted.maxBytes, wanted.removesSound, wanted.stamp) }
                 finished = finished.suffix(3) + [(wanted, made)]
                 next = .ready(made)
             } catch ClipPrep.Failure.tooLong(let fits) {
@@ -176,26 +192,26 @@ final class PickedClip: Identifiable {
             }
             guard !Task.isCancelled else { return }
             status = next
+            if case .ready = next, stamp.isPossible, shrinking == nil, let size { shrinkForLater(size) }
         }
     }
 
-    /// A version made before, if its file is still there: the phone may clear temporary ones.
-    private func kept(_ wanted: Wanted) -> PreparedClip? {
-        finished.first { $0.wanted == wanted && $0.made.file.byteCount > 0 }?.made
+    /// The same clip already made with its sound has the picture wanted, so that's copied. It's so little work that it needn't
+    /// wait for the small copy. Nil when there's none, or it can't be copied, or there's room for a larger size without the sound.
+    private func withoutSound(_ wanted: Wanted, size: ClipPrep.Size?) async -> PreparedClip? {
+        let withSound = Wanted(maxBytes: wanted.maxBytes, removesSound: false, stamp: wanted.stamp)
+        guard wanted.removesSound, !Task.isCancelled, let made = finished.first(where: { $0.wanted == withSound })?.made, made.size == size else { return nil }
+        return try? await mute(made, wanted.maxBytes)
     }
 
-    /// When the phone has no room for the new version, the kept ones go and it's tried once more.
-    private func make(_ source: ClipSource, _ wanted: Wanted) async throws -> PreparedClip {
-        var sounding = wanted.removesSound ? kept(Wanted(maxBytes: wanted.maxBytes, removesSound: false, stamp: wanted.stamp)) : nil
-        do {
-            return try await convert(source, wanted.maxBytes, wanted.removesSound, wanted.stamp, sounding)
-        } catch let error as AVError where error.code == .diskFull && !finished.isEmpty {
-            try Task.checkCancellation() // another version is wanted by now, or none
-            finished = []
-            sounding = nil
-            return try await convert(source, wanted.maxBytes, wanted.removesSound, wanted.stamp, nil)
-        }
+    private func shrinkForLater(_ size: ClipPrep.Size) {
+        guard let source else { return }
+        // Without one, the next stamp starts from the original.
+        shrinking = (size, Task { [shrink] in try? await shrink(source, size) })
     }
+
+    /// Photos doesn't say why it handed nothing over; a video kept in iCloud, with no connection, is the likely reason.
+    nonisolated static let neverCame = "Couldn't get that video. If it's in iCloud, check your connection, then remove it here and add it again."
 
     /// Rounded down, so what it says does fit.
     nonisolated static func roughly(_ seconds: Double) -> String {

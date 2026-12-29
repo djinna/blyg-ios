@@ -30,6 +30,10 @@ final class StudioReader {
     /// Studio's answer to "look for new posts now" comes before it has looked, so the feed is read again this long after.
     @ObservationIgnored var looksAgainAfter: [Duration] = [.seconds(4), .seconds(12)]
 
+    /// The clock and the pause that `StudioFeed.pauseWhileStudioLooks` goes by.
+    @ObservationIgnored var now: () -> ContinuousClock.Instant = { .now }
+    @ObservationIgnored var wait: (Duration) async -> Void = { try? await Task.sleep(for: $0) }
+
     /// The connected Studio being read, as the library holds it: no Keychain, so views may ask on every redraw.
     @ObservationIgnored var studio: () -> SavedBlyg? = { nil }
     @ObservationIgnored var connection: () -> Connection? = { nil }
@@ -367,6 +371,8 @@ final class StudioFeed {
     @ObservationIgnored private var etag: String?
     /// Counts the reads from the top, so a page on its way for an earlier one isn't added to a later one.
     @ObservationIgnored private var sequence = 0
+    /// When scrolling began to find the cursor expired time after time, and when the feed was last read again for it.
+    @ObservationIgnored private var expiring: (since: ContinuousClock.Instant, last: ContinuousClock.Instant)?
     @ObservationIgnored private weak var reader: StudioReader?
 
     init(lens: ReadingLens, connection: StudioReader.Connection, reader: StudioReader) {
@@ -427,6 +433,14 @@ final class StudioFeed {
             failure = nil
             await rebuild()
             try await fill(from: source, reader, sequence: mine)
+        } catch let error as StudioError where error.code == "cursor-expired" && !shown.isEmpty && hasMore {
+            // Changed again while it was read, or twice while Studio put the first page together: it's looking for new posts,
+            // and each blyg it finishes counts as a change. Nothing is wrong. What was read shows above what was showing, and
+            // scrolling to the end reads on. With no cursor to read on from, as when a saved feed's first page never came, the
+            // posts would stay old and nothing would say so: that's a failure like any other.
+            guard mine == sequence, reader.isCurrent(source) else { return false }
+            failure = nil
+            await rebuild()
         } catch {
             guard mine == sequence, reader.isCurrent(source) else { return false }
             failure = StudioReader.describe(error)
@@ -512,11 +526,26 @@ final class StudioFeed {
             }
             await rebuild()
         } catch let error as StudioError where error.status == 409 {
-            if mine == sequence, reader.isCurrent(source) { await read() }
+            await pauseWhileStudioLooks()
+            guard mine == sequence, reader.isCurrent(source) else { return }
+            await read()
+            expiring?.last = reader.now()
         } catch {
             guard mine == sequence, reader.isCurrent(source) else { return }
             moreFailure = StudioReader.describe(error)
         }
+    }
+
+    /// While Studio looks for new posts, each blyg it finishes expires the cursor, and with many blygs every read is cut off
+    /// until it's done. The feed is read again at once for the first three seconds of that. From then on each time waits a
+    /// tenth of how long it has gone on, a second at most: less asked of Studio, which answers 600 requests a minute, for
+    /// little added to the wait.
+    private func pauseWhileStudioLooks() async {
+        guard let reader else { return }
+        let now = reader.now()
+        guard let run = expiring, now - run.last < .seconds(5) else { return expiring = (now, now) }
+        let soFar = now - run.since
+        if soFar > .seconds(3) { await reader.wait(min(soFar / 10, .seconds(1))) }
     }
 
     /// Takes the Studio's new list: its names, and without the posts of what it has let go.
@@ -588,9 +617,24 @@ nonisolated enum StudioRows {
                 blygs[id] = Blyg(address: address, title: StudioReader.name(of: subscription))
             }
         }
+
+        /// All that one entry's row is made from: a row needs making again only when these change. `row` sees nothing else of
+        /// the list, so a name it comes to need has to be added here, and is then compared too.
+        struct Used: Equatable {
+            var own: Blyg
+            var from: Blyg?
+            /// The name of the blyg it answers.
+            var answered: String?
+        }
+
+        func used(by entry: ReadingEntry) -> Used {
+            Used(own: own, from: entry.imported.flatMap { blygs[$0.subscriptionId] },
+                 answered: entry.inResponseTo?.sub.flatMap { $0 == ReplyQuote.ownSubscription ? own.title : blygs[$0]?.title })
+        }
     }
 
-    /// The rows with what they were made from, so reading the feed again makes only those whose entry changed.
+    /// The rows with what they were made from, so reading the feed again, or following one more blyg, makes only those whose
+    /// entry or names changed.
     struct Built: Sendable {
         var names: Names?
         var rows: [String: (entry: ReadingEntry, row: TimelineEntry?)] = [:]
@@ -599,7 +643,8 @@ nonisolated enum StudioRows {
     /// `rows` is nil when they are the ones `showing`.
     @concurrent static func make(_ entries: [ReadingEntry], names: Names, tints: [URL: BlygTint], reusing: Built,
                                  showing: [TimelineEntry]) async -> (rows: [TimelineEntry]?, built: Built) {
-        let made = reusing.names == names ? reusing.rows : [:]
+        let made = reusing.names == names ? reusing.rows
+            : reusing.rows.filter { reusing.names?.used(by: $0.value.entry) == names.used(by: $0.value.entry) }
         var built = Built(names: names)
         var rows: [TimelineEntry] = []
         for entry in entries where built.rows[entry.key] == nil {
@@ -613,10 +658,11 @@ nonisolated enum StudioRows {
     }
 
     static func row(_ entry: ReadingEntry, names: Names) -> TimelineEntry? {
+        let names = names.used(by: entry)
         guard !entry.withdrawn, let date = FeedDate.parse(entry.displayAt) else { return nil }
         let from: Names.Blyg, id: String, item: TimelineEntry.StudioItem, version: Int
         if let imported = entry.imported {
-            let known = names.blygs[imported.subscriptionId]
+            let known = names.from
             let title = imported.subscriptionTitle.trimmingCharacters(in: .whitespacesAndNewlines)
             // A post of a blyg the list doesn't name, as when it was let go a moment ago: its page still says where it's from.
             let page = imported.sourceUrl.flatMap { text in
@@ -635,9 +681,7 @@ nonisolated enum StudioRows {
         } else {
             return nil
         }
-        let answered = entry.inResponseTo.flatMap { reply in
-            reply.stub(source: reply.sub == ReplyQuote.ownSubscription ? names.own.title : reply.sub.flatMap { names.blygs[$0]?.title })
-        }
+        let answered = entry.inResponseTo.flatMap { $0.stub(source: names.answered) }
         let document = ItemDocument(id: id, kind: entry.kind, version: version, created: entry.displayAt, updated: entry.displayAt,
                                     origin: from.address.absoluteString, page: entry.imported?.sourceUrl, contentHTML: entry.contentHtml,
                                     stubOf: answered)

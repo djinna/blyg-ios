@@ -28,7 +28,7 @@ final class TintUITests: XCTestCase {
                                "-appearance", "system", "-colorTheme", "pencilBlue"] + (savedSetting ? ["-resetTintSetting"] : ["-tintPosts", "YES"]) + extra
         app.launch()
         // The newest post is Reply Notes'; at the largest text size it's the one row in view.
-        XCTAssertTrue(row(app, "Reply Notes").waitForExistence(timeout: 30), app.debugDescription)
+        XCTAssertTrue(row(app, "Reply Notes").appears(within: 30), app.debugDescription)
         if allRows {
             XCTAssertTrue(row(app, "Elsewhere Journal").exists, app.debugDescription)
             XCTAssertTrue(row(app, "Reply Notes").exists, app.debugDescription)
@@ -116,7 +116,7 @@ final class TintUITests: XCTestCase {
         try settle(app, "Elsewhere Journal", (250, 236, 245), "starts on")
         app.buttons["settingsButton"].tap()
         let toggle = app.switches["tintPostsToggle"]
-        XCTAssertTrue(toggle.waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertTrue(toggle.appears(within: 10), app.debugDescription)
         XCTAssertEqual(toggle.value as? String, "1", "on by default")
         XCTAssertEqual(toggle.label, "Tint posts with each blyg's color")
         keep(app, as: "tint-setting-on")
