@@ -8,6 +8,11 @@
 
 ## Versions
 
+### Unreleased: a watch post is never published twice (2026-12-28)
+- **Try again on the Apple Watch could post twice,** when the iPhone published the post but the answer was lost, or when iOS closed Blyglet in between. The iPhone now carries on with the same draft, as the composer does since #43, and asks Studio first whether it's already public.
+- The privacy page says what the iPhone keeps for this.
+- Not tried on a real watch.
+
 ### Unreleased: the speed round (2026-12-28)
 - **17 PRs merged,** 15 for speed and two for the tests' own running time. Nearly every number is from a Mac or a simulator; none is from an iPhone. What a person can notice:
   - Feed pictures are downloaded once and kept small, so scrolling back doesn't load them again (#35).
@@ -292,6 +297,7 @@
   - Route A: the watch holds no token. It sends `{draft id, origin, text}` to the iPhone over WatchConnectivity and the iPhone posts with its Keychain token, so the privacy page's "tied to this phone" still holds. The iPhone sends the watch origins and titles as application context. Cost: the phone must be nearby.
   - Targets: `BlygWatch` (`net.jdbb.blyg.watchkitapp`, watchOS 11, embedded at `Blyg.app/Watch`) and `BlygWatchWidget` (complication). Every target keeps the same `CURRENT_PROJECT_VERSION` and `MARKETING_VERSION`.
   - Check, then Post (a mistaken dictation is public once sent); text only; the blyg is always named; nothing is queued, a failed draft stays with Try again; one post per draft id.
+  - **One post per draft id holds across restarts (2026-12-28).** `WatchPostLog` keeps the last 20 watch posts' ids and progress in `watch-posts.json`, beside the library, written before publishing starts. No words and no token are in it. *Beat:* memory only, as the composer has: iOS can close an app the watch woke at any time, and the watch's Try again outlives it.
   - "Post to Blyglet" (Siri, Shortcuts, Action button) is an App Intent in the watch app. Whether a spoken post reaches a phone with Blyglet swiped away is proved only on a real watch; if not, Siri fills in the check screen.
   - `Shared/` compiles for watchOS minus `PhotoPrep.swift` and `PickedPhoto.swift` (both iOS-only image code). Project-file keys found by `xcodebuild -convert-project`: the embed phase uses `relative-path`, and a wrong key is ignored silently.
 

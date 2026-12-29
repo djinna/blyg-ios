@@ -5,10 +5,14 @@ import WatchConnectivity
 actor WatchPostHandler {
     private let tokens: any TokenStore
     private let transport: any HTTPTransport
-    private var finished: Set<String> = []
+    private let log: WatchPostLog
+    /// One per draft id, not one for all: the same words in a new draft are a new post.
+    private var unfinished: [String: UnfinishedPost] = [:]
     private var running: [String: Task<WatchReply, Never>] = [:]
 
-    init(tokens: any TokenStore, transport: any HTTPTransport) {
+    /// `directory` keeps how far each post got (`WatchPostLog`); without one it's forgotten when the app closes.
+    init(tokens: any TokenStore, transport: any HTTPTransport, directory: URL? = nil) {
+        log = WatchPostLog(directory: directory)
         self.tokens = tokens
         self.transport = transport
     }
@@ -19,15 +23,19 @@ actor WatchPostHandler {
     }
 
     /// A draft id that already posted answers "posted" without posting again (a retry after a lost answer);
-    /// a draft id still posting shares that one post. A failed draft may be tried again.
+    /// a draft id still posting shares that one post. A failed draft tried again carries on from where it stopped, and one that
+    /// may have been published is looked up in its Studio first, also after the app was closed in between.
     func handle(_ post: WatchPost) async -> WatchReply {
-        if finished.contains(post.id) { return .posted }
+        if log.isPosted(post) { return .posted }
         if let task = running[post.id] { return await task.value }
         let task = Task { await publish(post) }
         running[post.id] = task
         let reply = await task.value
         running[post.id] = nil
-        if reply == .posted { finished.insert(post.id) }
+        if reply == .posted {
+            log.notePosted(post)
+            unfinished[post.id] = nil
+        }
         return reply
     }
 
@@ -40,11 +48,19 @@ actor WatchPostHandler {
         if draft.isEmpty { return .failed("There was nothing to post.") }
         let poster = Poster(client: StudioClient(api: connection.api, token: token, transport: transport), origin: post.origin)
         do throws(PostFailure) {
-            _ = try await poster.post(draft)
+            _ = try await poster.post(draft, unfinished: await unfinished(for: post, as: .init(api: connection.api, origin: post.origin, draft: draft)))
             return .posted
         } catch {
             return .failed(Poster.describe(error, blygTitle: connection.title))
         }
+    }
+
+    private func unfinished(for post: WatchPost, as draft: UnfinishedPost.Post) async -> UnfinishedPost {
+        if let known = unfinished[post.id] { return known }
+        let made = UnfinishedPost { [log] in log.keep($0, for: post) }
+        unfinished[post.id] = made
+        if let earlier = log.sent(for: post) { await made.keep(earlier, for: draft) }
+        return made
     }
 }
 
