@@ -10,6 +10,7 @@
 
 ### Unreleased: a watch post is never published twice (2026-12-28)
 - **Try again on the Apple Watch could post twice,** when the iPhone published the post but the answer was lost, or when iOS closed Blyglet in between. The iPhone now carries on with the same draft, as the composer does since #43, and asks Studio first whether it's already public.
+- The privacy page says what the iPhone keeps for this.
 - Not tried on a real watch.
 
 ### Unreleased: the speed round (2026-12-28)
