@@ -78,7 +78,7 @@ import Testing
         defer { store.removeFiles() }
         let fetcher = ListedBlygs(seed: nil)
         let slow = fetcher.hang("b0.example")
-        let model = LibraryModel(store: store, fetcher: fetcher, buildTimeline: { $0.timeline(now: feedNow) })
+        let model = LibraryModel(store: store, fetcher: fetcher, buildTimeline: { $0.timeline(now: feedNow, reusing: $1) })
         let list = (0..<20).map { Self.entry("https://b\($0).example/feed.xml") }
         var steps: [Int] = []
         let run = Task { await model.followBlogroll(.init(toFollow: list), of: Fixtures.origin) { done, _ in steps.append(done) } }
