@@ -35,6 +35,9 @@ nonisolated struct SavedBlyg: Codable, Sendable, Equatable, Identifiable {
     /// The color this blyg's own Studio gives its public pages, read from its `style.css` (see `PublicTheme`). Nil for
     /// a blyg that isn't a Studio, and for a file saved before this existed.
     var publicTheme: PublicTheme?
+    /// For asking whether the blyg's index has changed since it was last read (see `Syncer`). Nil for a plain feed, when a
+    /// post the index lists isn't held, and for a file saved before this existed.
+    var indexValidator: IndexValidator?
 
     var id: URL { origin }
 
@@ -53,6 +56,26 @@ nonisolated struct FeedSource: Codable, Sendable, Equatable {
     /// For asking the feed whether it has changed: a 304 costs nothing to send (Studio asks the same way).
     var etag: String?
     var lastModified: String?
+}
+
+/// What a blyg's index is asked with whether it has changed, when every post it listed is held (spec §12.3).
+nonisolated struct IndexValidator: Codable, Sendable, Equatable {
+    /// The longest an index goes without being read whole.
+    static let longest: TimeInterval = 7 * 86_400
+
+    var etag: String
+    /// The saved posts it goes with (`SavedBlyg.heldMark`): with any others, "unchanged" would say nothing.
+    var held: UInt64
+    /// When it's read whole all the same. Three to seven days on, so blygs read together aren't all due together again.
+    var readAgain: Date
+
+    /// Nil without an ETag as HTTP writes them, in quotes: a bare `*`, say, would match whatever the file had become.
+    init?(of result: FetchResult, held: UInt64, now: Date) {
+        guard let etag = result.etag, etag.wholeMatch(of: /(W\/)?"[^"]*"/) != nil else { return nil }
+        self.etag = etag
+        self.held = held
+        readAgain = now.addingTimeInterval(.random(in: Self.longest * 3 / 7...Self.longest))
+    }
 }
 
 nonisolated struct SavedItem: Codable, Sendable, Equatable {
@@ -82,7 +105,8 @@ nonisolated struct TimelineEntry: Sendable, Identifiable, Hashable {
     /// `excerpt` with its links, inline styles and quoted passages marked, when it has any (only in the main feed,
     /// and not for a plain feed's entries). Kept apart from `excerpt`, which replies quote. Worked out here, with the
     /// row, and not as a row is drawn: a large post takes long enough to read to be felt while scrolling.
-    var styledExcerpt: AttributedString?
+    /// Set only as the row is made, from `document`: `==` counts on that.
+    private(set) var styledExcerpt: AttributedString?
     var imageURL: URL?
     /// How many other posts a thread quotes (baked transclusions, §10). They're kept out of `excerpt`.
     var quoteCount = 0
@@ -116,6 +140,27 @@ nonisolated struct TimelineEntry: Sendable, Identifiable, Hashable {
     var id: String { origin.absoluteString + "#" + document.id }
 }
 
+/// Written by hand to leave out the words of `styledExcerpt`. SwiftUI compares every row of the feed several times
+/// each time posts arrive, on the main actor, and comparing styled text was nearly all of what that cost. It can't differ
+/// on its own: it's made from the document's HTML alone, and only for a styled row that isn't a feed's, so two rows
+/// with the same document that both have one have the same one. Whether there is one is compared, as a blyg's own page
+/// has the same posts unstyled. A property added to `TimelineEntry` must be compared here too (`RowEqualityTests`).
+nonisolated extension TimelineEntry {
+    static func == (a: TimelineEntry, b: TimelineEntry) -> Bool {
+        a.origin == b.origin && a.blygTitle == b.blygTitle && a.document == b.document && a.sortDate == b.sortDate
+            && a.excerpt == b.excerpt && (a.styledExcerpt == nil) == (b.styledExcerpt == nil) && a.imageURL == b.imageURL
+            && a.quoteCount == b.quoteCount && a.hasClip == b.hasClip && a.isFeed == b.isFeed && a.tint == b.tint
+            && a.partLabels == b.partLabels && a.studioItem == b.studioItem && a.notPublic == b.notPublic
+    }
+
+    /// Which post it is, and its version: enough to tell rows apart, and equal rows always agree on it.
+    func hash(into hasher: inout Hasher) {
+        hasher.combine(origin)
+        hasher.combine(document.id)
+        hasher.combine(document.version)
+    }
+}
+
 nonisolated extension TimelineEntry {
     /// The row for one post. This is the costly part of building a timeline: the post's HTML is read through
     /// for its text and first picture. So it's done only for posts that will be shown.
@@ -145,6 +190,23 @@ nonisolated extension TimelineEntry {
                   imageURL: HTMLText.firstImageURL(in: own.html, origin: origin),
                   quoteCount: own.quotes, hasClip: row.hasClip, isFeed: isFeed, tint: tint)
     }
+
+    /// This main feed row as `init(blyg:document:sortDate:styled:)` would make it now, or nil when the post has to be
+    /// read again. What's read from a post comes only from its HTML, its blyg's address and whether that is a plain
+    /// feed: with those the same it's kept, and the rest (version, date, name, color) is taken anew.
+    func updated(blyg: SavedBlyg, document: ItemDocument, sortDate: Date) -> TimelineEntry? {
+        guard origin == blyg.origin, isFeed == blyg.isFeed, Self.sameBytes(self.document.contentHTML, document.contentHTML) else { return nil }
+        var row = self
+        row.blygTitle = blyg.title
+        row.document = document
+        row.sortDate = sortDate
+        row.tint = blyg.publicTheme?.tint
+        return row
+    }
+
+    /// Stricter than `==`, which takes the two ways to spell an accented letter as equal: in a picture's address they
+    /// are two addresses.
+    private static func sameBytes(_ a: String, _ b: String) -> Bool { a.utf8.elementsEqual(b.utf8) }
 }
 
 /// How much of what's saved the main feed shows: a recent window, so the feed has an end and building it
@@ -185,14 +247,21 @@ nonisolated extension SavedBlyg {
     /// How many posts of this blyg are saved: all of them, not only those recent enough for the main feed.
     var postCount: Int { items.values.count(where: \.isShowable) }
 
-    /// Every saved post of this blyg, newest first, for its own page. Unlike the main feed this has no window,
-    /// so it builds a row for every post: call it off the main actor.
-    func posts() -> [TimelineEntry] {
-        items.values.compactMap { item -> TimelineEntry? in
+    /// Every saved post of this blyg, newest first, for its own page, or only the newest `limit` of them. Unlike the
+    /// main feed this has no window, so it builds a row for every post: call it off the main actor. The posts are
+    /// sorted before any row is made, so the first screenful costs little however many there are.
+    /// `row`: as in `Library.timeline`, tests pass their own to count the rows built.
+    func posts(first limit: Int = .max,
+               row: (SavedBlyg, ItemDocument, Date) -> TimelineEntry = { TimelineEntry(blyg: $0, document: $1, sortDate: $2) }) -> [TimelineEntry] {
+        // The same order as the rows' own ids give; the strings are only made for a tie.
+        func id(_ document: ItemDocument) -> String { origin.absoluteString + "#" + document.id }
+        return items.values.compactMap { item -> (document: ItemDocument, sortDate: Date)? in
             guard item.isShowable, let document = item.document else { return nil }
-            return TimelineEntry(blyg: self, document: document, sortDate: item.sortDate(of: document))
+            return (document, item.sortDate(of: document))
         }
-        .sorted { $0.sortDate != $1.sortDate ? $0.sortDate > $1.sortDate : $0.id < $1.id }
+        .sorted { $0.sortDate != $1.sortDate ? $0.sortDate > $1.sortDate : id($0.document) < id($1.document) }
+        .prefix(limit)
+        .map { row(self, $0.document, $0.sortDate) }
     }
 }
 
@@ -205,8 +274,11 @@ nonisolated extension Library {
     /// Rows are built only for the posts that make it in. Every saved post is still looked at, but cheaply: one
     /// first seen before the cut-off is passed over without even parsing its date (its sort date can't be later
     /// than when it was seen), and the rest are sorted by date alone before any row is made.
+    /// `shown`: the rows this feed was last built with, if any. While blygs arrive one by one the feed is built many
+    /// times and almost no post changes, so a post whose HTML is the same isn't read again (`TimelineEntry.updated`).
+    /// The rows showing are all that's needed for that: nothing else is kept between builds.
     /// `row` is `TimelineEntry.init(blyg:document:sortDate:styled:)`, styled, in the app; tests pass their own to count the rows built.
-    func timeline(now: Date = .now,
+    func timeline(now: Date = .now, reusing shown: [TimelineEntry] = [],
                   row: (SavedBlyg, ItemDocument, Date) -> TimelineEntry = { TimelineEntry(blyg: $0, document: $1, sortDate: $2, styled: true) }) -> [TimelineEntry] {
         struct Candidate {
             var blyg: Int
@@ -225,6 +297,10 @@ nonisolated extension Library {
         // The same order as the rows' own ids give (origin, then item id); the strings are only made for a tie.
         func id(_ candidate: Candidate) -> String { blygs[candidate.blyg].origin.absoluteString + "#" + candidate.document.id }
         candidates.sort { $0.sortDate != $1.sortDate ? $0.sortDate > $1.sortDate : id($0) < id($1) }
-        return candidates.prefix(FeedWindow.maxPosts).map { row(blygs[$0.blyg], $0.document, $0.sortDate) }
+        let known = Dictionary(shown.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        return candidates.prefix(FeedWindow.maxPosts).map {
+            let blyg = blygs[$0.blyg]
+            return known[id($0)]?.updated(blyg: blyg, document: $0.document, sortDate: $0.sortDate) ?? row(blyg, $0.document, $0.sortDate)
+        }
     }
 }

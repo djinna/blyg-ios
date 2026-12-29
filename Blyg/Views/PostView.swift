@@ -245,6 +245,7 @@ struct PostWebView: UIViewRepresentable {
         config.setURLSchemeHandler(BundledFontSchemeHandler(), forURLScheme: BundledFonts.scheme)
         let view = WKWebView(frame: .zero, configuration: config)
         view.navigationDelegate = context.coordinator
+        context.coordinator.watch(view)
         view.isOpaque = false
         view.backgroundColor = .clear
         view.allowsLinkPreview = true
@@ -255,22 +256,71 @@ struct PostWebView: UIViewRepresentable {
         context.coordinator.open = open
         guard context.coordinator.loadedHTML != html else { return }
         // A reload (cards arriving, a refresh) keeps the reader where they were rather than jumping to the top.
-        if context.coordinator.loadedHTML != nil { context.coordinator.restoreOffset = view.scrollView.contentOffset }
         context.coordinator.loadedHTML = html
         view.loadHTMLString(html, baseURL: baseURL)
     }
 
-    final class Coordinator: NSObject, WKNavigationDelegate {
+    final class Coordinator: NSObject, WKNavigationDelegate, UIScrollViewDelegate {
         var open: (URL) -> Void
         var loadedHTML: String?
-        var restoreOffset: CGPoint?
+        /// Where the reader was when the page was replaced, until the new one has finished loading or the reader scrolls it.
+        /// Another reload in between keeps it, as the page that one replaces may still be at its top.
+        private(set) var place: CGPoint?
+        /// WebKit has put the new page at its top, which it does a moment after the page arrives.
+        private var isAtTop = false
+        private var isFinished = false
+        private var height: NSKeyValueObservation?
 
         init(open: @escaping (URL) -> Void) { self.open = open }
 
+        func watch(_ view: WKWebView) {
+            view.scrollView.delegate = self
+            // The new page may reach the reader's place long before its last picture arrives.
+            height = view.scrollView.observe(\.contentSize) { [weak self] scrollView, _ in
+                MainActor.assumeIsolated { self?.putBack(scrollView) }
+            }
+        }
+
+        private static func top(of scrollView: UIScrollView) -> CGFloat { -scrollView.adjustedContentInset.top }
+
+        /// Returns the reader to their place once the page is long enough to have it, or has finished without growing that long.
+        private func putBack(_ scrollView: UIScrollView) {
+            guard let place, isAtTop else { return }
+            let last = scrollView.contentSize.height + scrollView.adjustedContentInset.bottom - scrollView.bounds.height
+            guard isFinished || place.y <= last else { return }
+            if isFinished { self.place = nil }
+            scrollView.setContentOffset(place, animated: false)
+        }
+
+        func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+            // The old page's place, still: WebKit moves to the top with the new page's first layout.
+            let scrollView = webView.scrollView
+            isFinished = false
+            isAtTop = scrollView.contentOffset.y <= Self.top(of: scrollView)
+            if place == nil, !isAtTop { place = scrollView.contentOffset }
+        }
+
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-            guard let offset = restoreOffset else { return }
-            restoreOffset = nil
-            webView.scrollView.setContentOffset(offset, animated: false)
+            // A short page can finish before WebKit has moved to its top, which would undo this: then it waits for that.
+            isFinished = true
+            putBack(webView.scrollView)
+        }
+
+        func scrollViewDidScroll(_ scrollView: UIScrollView) {
+            guard let place else { return }
+            if scrollView.contentOffset.y <= Self.top(of: scrollView) {
+                isAtTop = true
+                putBack(scrollView)
+            } else if isAtTop, abs(scrollView.contentOffset.y - place.y) >= 1 {
+                self.place = nil // the reader, by VoiceOver or a keyboard, or with a finger already down
+            }
+        }
+
+        func scrollViewWillBeginDragging(_ scrollView: UIScrollView) { place = nil }
+
+        func scrollViewShouldScrollToTop(_ scrollView: UIScrollView) -> Bool {
+            place = nil
+            return true
         }
 
         func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction) async -> WKNavigationActionPolicy {

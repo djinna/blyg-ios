@@ -9,7 +9,11 @@ struct BlygApp: App {
         BundledFonts.register()
         // The model and the bridge share one Keychain: the watch posts with the token this phone already holds.
         let model = BlygApp.makeModel()
-        let bridge = WatchBridge(handler: WatchPostHandler(tokens: model.tokenStore, transport: BlygApp.apiTransport()))
+        var directory: URL? = LibraryStore.appSupport().directory
+        #if DEBUG
+        if LaunchFlags.has(LaunchFlags.inMemory) { directory = nil }
+        #endif
+        let bridge = WatchBridge(handler: WatchPostHandler(tokens: model.tokenStore, transport: BlygApp.apiTransport(), directory: directory))
         model.onConnectionsChanged = { bridge.publish() }
         bridge.start()
         _model = State(initialValue: model)
@@ -27,7 +31,7 @@ struct BlygApp: App {
         var store: LibraryStore? = LibraryStore.appSupport()
         var tokens: any TokenStore = KeychainTokenStore()
         var follows: any FollowStore = KeychainFollowStore()
-        var buildTimeline: @Sendable (Library) -> [TimelineEntry] = { $0.timeline() }
+        var buildTimeline: @Sendable (Library, [TimelineEntry]) -> [TimelineEntry] = { $0.timeline(reusing: $1) }
         var readingCache = ReadingCache(directory: store?.directory)
         #if DEBUG
         if LaunchFlags.has(LaunchFlags.inMemory) {
@@ -35,12 +39,13 @@ struct BlygApp: App {
             readingCache = ReadingCache()
             tokens = MemoryTokenStore()
             follows = MemoryFollowStore()
+            if LaunchFlags.has(LaunchFlags.unreadableLibrary) { store = .damaged() }
         }
         if LaunchFlags.has(LaunchFlags.useFixtures) {
             // The fixture blyg's posts are dated November 2026. The feed's window is measured from then (or from
             // `-feedNow`), so the UI tests and screenshots don't change as the calendar moves on.
             let now = LaunchFlags.value(after: LaunchFlags.feedNow).flatMap(BlygDate.parse) ?? Fixtures.now
-            buildTimeline = { $0.timeline(now: now) }
+            buildTimeline = { $0.timeline(now: now, reusing: $1) }
         }
         #endif
         return LibraryModel(store: store, fetcher: fetcher(), tokens: tokens, follows: follows, transport: apiTransport(),

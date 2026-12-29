@@ -12,15 +12,14 @@ nonisolated enum QuoteSources {
 
     /// `describe` names a quoted item, given its origin (already scoped: the document's own when absent, §10.3) and id.
     static func annotate(_ html: String, ownOrigin: URL, describe: (URL, String) -> Source) -> String {
-        guard html.range(of: "blyg-transclusion") != nil,
-              let regex = try? NSRegularExpression(pattern: "<blockquote\\b[^>]*>|</blockquote\\s*>", options: [.caseInsensitive])
-        else { return html }
-        struct Layer { var quote: Bool; var id: String?; var origin: URL; var partial: Bool }
+        guard HTMLText.mayHaveQuotes(html), let blockquoteTags = HTMLText.blockquoteTags else { return html }
+        // `scope`: the origin of the innermost quote it's in, itself included.
+        struct Layer { var quote: Bool; var id: String?; var origin: URL; var scope: URL; var partial: Bool }
         let text = html as NSString
         var out = ""
         var copied = 0
         var stack: [Layer] = []
-        for match in regex.matches(in: html, range: NSRange(location: 0, length: text.length)) {
+        for match in blockquoteTags.matches(in: html, range: HTMLText.tagRange(of: text)) {
             let tag = text.substring(with: match.range)
             if tag.hasPrefix("</") {
                 guard let layer = stack.popLast() else { continue }
@@ -32,12 +31,13 @@ nonisolated enum QuoteSources {
             } else {
                 let attributes = Substring(tag.dropFirst("<blockquote".count))
                 let classes = HTMLText.attribute("class", in: attributes)?.split(separator: " ") ?? []
-                let enclosing = stack.last(where: \.quote)?.origin ?? ownOrigin
+                let quote = classes.contains("blyg-transclusion")
+                let enclosing = stack.last?.scope ?? ownOrigin
                 let origin = HTMLText.attribute("data-blyg-origin", in: attributes)
                     .flatMap { BlygURL.resolve(HTMLText.decodeEntities($0), against: ownOrigin) } ?? enclosing
-                stack.append(Layer(quote: classes.contains("blyg-transclusion"),
+                stack.append(Layer(quote: quote,
                                    id: HTMLText.attribute("data-blyg-id", in: attributes).map(HTMLText.decodeEntities),
-                                   origin: origin, partial: classes.contains("blyg-partial")))
+                                   origin: origin, scope: quote ? origin : enclosing, partial: classes.contains("blyg-partial")))
             }
         }
         out += text.substring(from: copied)

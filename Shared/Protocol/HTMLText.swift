@@ -12,7 +12,63 @@ nonisolated enum HTMLText {
     private static let literalTextTags: Set<String> = ["textarea", "title", "xmp", "iframe", "noembed", "noframes"]
 
     static func plainText(from html: String) -> String {
-        normalize(decodeEntities(scan(html, tracker: nil)))
+        var ahead = Ahead()
+        return normalize(decodeEntities(scan(html, tracker: nil, ahead: &ahead)))
+    }
+
+    /// Looks ahead in one post for the scans that walk it from start to end. A search that finds nothing has read to the
+    /// post's end, and what isn't ahead of one place isn't ahead of a later one, so it's never made again: a post that
+    /// leaves thousands of tags open costs its length, not its length for each of them.
+    private struct Ahead {
+        private var noTagEnd = false // no ">" is left
+        private var unclosed: Set<String> = [] // elements with no closing tag left
+        private(set) var misses = 0 // searches that read to the post's end, for the tests that guard the cost
+
+        /// The first ">" from `index` on. Ask in order: a place no earlier than the last one asked about.
+        mutating func tagEnd(in html: String, from index: String.Index) -> String.Index? {
+            if noTagEnd { return nil }
+            let end = html[index...].firstIndex(of: ">")
+            if end == nil { noTagEnd = true; misses += 1 }
+            return end
+        }
+
+        /// Just past the first closing tag of a `name` element from `index` on. Asked in order too. Its ">" may be missing
+        /// although tags before it have theirs, so that says nothing about `tagEnd`.
+        mutating func pastClose(of name: String, in html: String, from index: String.Index) -> String.Index? {
+            if unclosed.contains(name) { return nil }
+            if let end = html.range(of: "</\(name)", options: .caseInsensitive, range: index..<html.endIndex),
+               let gt = html[end.upperBound...].firstIndex(of: ">") {
+                return html.index(after: gt)
+            }
+            unclosed.insert(name)
+            misses += 1
+            return nil
+        }
+
+        /// Where a literal-text element's contents end: after the first closing tag with exactly that name, or the post's end.
+        mutating func literalTextEnd(of name: String, in html: String, from: String.Index) -> String.Index {
+            var search = from
+            while let close = html.range(of: "</\(name)", options: .caseInsensitive, range: search..<html.endIndex) {
+                search = close.upperBound
+                guard let next = html[search...].first, next.isWhitespace || next == ">" || next == "/" else { continue }
+                if let gt = html[search...].firstIndex(of: ">") { return html.index(after: gt) }
+                break // no later closing tag has its ">" either
+            }
+            misses += 1
+            return html.endIndex
+        }
+    }
+
+    /// How much needless reading the scans here do, for tests that guard their cost: searches that read to the end of
+    /// `html` and found nothing (a few for any post, however many of its tags are left open), and the length of the
+    /// list items' leads read (no more than the post's).
+    static func scanWork(in html: String) -> (fruitless: Int, leads: Int) {
+        var plain = Ahead(), tracked = Ahead(), content = Ahead()
+        _ = scan(html, tracker: nil, ahead: &plain)
+        _ = scan(html, tracker: LinkTracker(limit: .max), ahead: &tracked)
+        _ = textContent(from: html, ahead: &content)
+        let row = readForRow(html)
+        return (plain.misses + tracked.misses + content.misses + row.fruitless, row.leads)
     }
 
     /// One `<a href>` in the text of a row; the row styles it and doesn't use where it points.
@@ -68,7 +124,7 @@ nonisolated enum HTMLText {
     /// the text goes to it instead, to be decoded and normalized as it arrives, and the loop stops once the tracker
     /// has all the excerpt it needs; the tracker is told where each `<a href>` starts, at the real end of its opening
     /// tag, and ends, and where each styled element does. Tags inside comments aren't real, so they're left out.
-    private static func scan(_ html: String, tracker: LinkTracker?) -> String {
+    private static func scan(_ html: String, tracker: LinkTracker?, ahead: inout Ahead) -> String {
         var out = ""
         var openAt: String.Index? // an opening tag whose real end the text hasn't reached yet
         var open = false
@@ -93,7 +149,7 @@ nonisolated enum HTMLText {
             }
             if let end = commentEnd, index >= end { commentEnd = nil }
             let char = html[index]
-            guard char == "<", let close = html[index...].firstIndex(of: ">") else {
+            guard char == "<", let close = ahead.tagEnd(in: html, from: index) else {
                 append(char)
                 index = html.index(after: index)
                 continue
@@ -104,10 +160,7 @@ nonisolated enum HTMLText {
             index = html.index(after: close)
             if skippedTags.contains(name), !tag.hasPrefix("/") {
                 // Skip to the matching close tag.
-                if let end = html.range(of: "</\(name)", options: .caseInsensitive, range: index..<html.endIndex),
-                   let gt = html[end.upperBound...].firstIndex(of: ">") {
-                    index = html.index(after: gt)
-                }
+                if let past = ahead.pastClose(of: name, in: html, from: index) { index = past }
                 continue
             }
             if tracker != nil, commentEnd == nil, tagStart >= realTagEnd {
@@ -120,7 +173,7 @@ nonisolated enum HTMLText {
                     let (end, closed) = quoteAwareEnd(in: html, tagStart: tagStart)
                     realTagEnd = end
                     if closed, !tag.hasPrefix("/"), literalTextTags.contains(exactTagName(tag)) {
-                        commentEnd = literalTextEnd(of: exactTagName(tag), in: html, from: html.index(after: end))
+                        commentEnd = ahead.literalTextEnd(of: exactTagName(tag), in: html, from: html.index(after: end))
                     } else if closed, let anchor = anchorTag(in: html, tagStart: tagStart, textEnd: close, end: end) {
                         closeAnchor()
                         if anchor.hasHref { openAt = html.index(after: end) }
@@ -385,7 +438,8 @@ nonisolated enum HTMLText {
     /// at once, and the scalars examined deciding which scalars join into one character.
     static func linkScanWork(in html: String, text: String) -> (peakEdges: Int, joinWork: Int, scalars: Int) {
         let tracker = LinkTracker(limit: text.unicodeScalars.count, measuring: true)
-        _ = scan(html, tracker: tracker)
+        var ahead = Ahead()
+        _ = scan(html, tracker: tracker, ahead: &ahead)
         return (tracker.peakEdges, tracker.joinWork, tracker.count)
     }
 
@@ -402,7 +456,8 @@ nonisolated enum HTMLText {
     static func spans(in html: String, text: String) -> (links: [Link], styles: [StyleSpan]) {
         guard mayHaveSpans(html) else { return ([], []) }
         let tracker = LinkTracker(limit: text.unicodeScalars.count)
-        _ = scan(html, tracker: tracker)
+        var ahead = Ahead()
+        _ = scan(html, tracker: tracker, ahead: &ahead)
         return spans(from: tracker, in: text)
     }
 
@@ -414,7 +469,8 @@ nonisolated enum HTMLText {
     static func excerpt(from html: String, length: Int) -> (text: String, links: [Link], styles: [StyleSpan]) {
         if mayHaveSpans(html) {
             let tracker = LinkTracker(limit: length)
-            _ = scan(html, tracker: tracker)
+            var ahead = Ahead()
+            _ = scan(html, tracker: tracker, ahead: &ahead)
             // The tracker stops by scalars. A character past the excerpt says the excerpt's last one is whole;
             // characters of several scalars (emoji, accents) can stop it sooner, and then the post is read in full.
             if !tracker.done || tracker.text.count > length {
@@ -511,6 +567,11 @@ nonisolated enum HTMLText {
     /// tags stripped; entities decoded; whitespace collapsed and trimmed within each line; empty lines dropped.
     /// A passage chosen from this text is one Studio can find, unless its copy of the post is older.
     static func textContent(from html: String) -> String {
+        var ahead = Ahead()
+        return textContent(from: html, ahead: &ahead)
+    }
+
+    private static func textContent(from html: String, ahead: inout Ahead) -> String {
         var runs: [String] = []
         var run = ""
         func boundary() {
@@ -525,7 +586,7 @@ nonisolated enum HTMLText {
                 index = end?.upperBound ?? html.endIndex
                 continue
             }
-            guard html[index] == "<", let close = html[index...].firstIndex(of: ">") else {
+            guard html[index] == "<", let close = ahead.tagEnd(in: html, from: index) else {
                 run.append(html[index])
                 index = html.index(after: index)
                 continue
@@ -534,12 +595,7 @@ nonisolated enum HTMLText {
             let name = tagName(tag)
             index = html.index(after: close)
             if ["script", "style"].contains(name), !tag.hasPrefix("/") {
-                if let end = html.range(of: "</\(name)", options: .caseInsensitive, range: index..<html.endIndex),
-                   let gt = html[end.upperBound...].firstIndex(of: ">") {
-                    index = html.index(after: gt)
-                } else {
-                    index = html.endIndex
-                }
+                index = ahead.pastClose(of: name, in: html, from: index) ?? html.endIndex
                 continue
             }
             if textContentBoundaries.contains(name) { boundary() }
@@ -559,63 +615,105 @@ nonisolated enum HTMLText {
     /// transclusion that itself contains blockquotes is removed whole. Studio does the same for every
     /// one-line summary (its `authorOwnHtml`), so a thread that opens with a quote isn't shown as the quoted words.
     static func withoutTransclusions(_ html: String) -> (html: String, quotes: Int) {
-        guard html.range(of: "blyg-transclusion") != nil,
-              let regex = try? NSRegularExpression(pattern: "<blockquote\\b[^>]*>|</blockquote\\s*>", options: [.caseInsensitive])
-        else { return (html, 0) }
+        guard mayHaveQuotes(html), let blockquoteTags else { return (html, 0) }
         let text = html as NSString
         var out = ""
         var kept = 0 // where the next kept run starts
         var stack: [Bool] = [] // is each open blockquote a transclusion?
+        var openQuotes = 0 // how many of those are
         var quotes = 0
-        for match in regex.matches(in: html, range: NSRange(location: 0, length: text.length)) {
+        for match in blockquoteTags.matches(in: html, range: tagRange(of: text)) {
             let tag = text.substring(with: match.range)
-            let inside = stack.contains(true)
             if tag.hasPrefix("</") {
-                guard let wasQuote = stack.popLast() else { continue }
-                if wasQuote, !stack.contains(true) { kept = match.range.location + match.range.length }
+                guard let wasQuote = stack.popLast(), wasQuote else { continue }
+                openQuotes -= 1
+                if openQuotes == 0 { kept = match.range.location + match.range.length }
             } else {
                 let isQuote = HTMLText.attribute("class", in: Substring(tag.dropFirst("<blockquote".count)))?
                     .split(separator: " ").contains("blyg-transclusion") ?? false
-                if isQuote, !inside {
+                if isQuote, openQuotes == 0 {
                     out += text.substring(with: NSRange(location: kept, length: match.range.location - kept))
                     quotes += 1
                 }
                 stack.append(isQuote)
+                if isQuote { openQuotes += 1 }
             }
         }
         // An unclosed transclusion swallows the rest, as a browser would put the rest inside it.
-        if !stack.contains(true) { out += text.substring(from: kept) }
+        if openQuotes == 0 { out += text.substring(from: kept) }
         return (out, quotes)
+    }
+
+    /// Whether `html` may hold a baked quote, by its bytes: most posts have none, and Foundation's search is slow.
+    static func mayHaveQuotes(_ html: String) -> Bool {
+        var html = html
+        let name: StaticString = "blyg-transclusion"
+        return html.withUTF8 { memmem($0.baseAddress, $0.count, name.utf8Start, name.utf8CodeUnitCount) != nil }
+    }
+
+    /// The post up to its last ">". No tag ends after that, and a pattern looking for one from each "<" would read to the
+    /// post's end each time.
+    static func tagRange(of text: NSString) -> NSRange {
+        let last = text.range(of: ">", options: [.backwards, .literal])
+        return NSRange(location: 0, length: last.location == NSNotFound ? 0 : last.location + 1)
+    }
+
+    // Each pattern is compiled once: that takes longer than reading a short post with it.
+    static let blockquoteTags = pattern("<blockquote\\b[^>]*>|</blockquote\\s*>")
+    private static let rowTags = pattern("<!--[\\s\\S]*?(?:-->|\\z)|<(/?)(ul|ol|li|video)(?=[\\s/>])[^>]*>")
+    private static let clipEnd = pattern("</video\\s*>")
+    // From an item's start to its first words, past the blocks around them; no match when it opens with no words.
+    private static let itemLead = pattern("(?:\\s|<(?:p|div|h[1-6]|blockquote|pre)(?=[\\s/>])[^>]*>)*+(?!</|<(?:li|ul|ol|img|figure|video)(?=[\\s/>]))(?=\\S)")
+    // Those blocks alone, some at a time.
+    private static let itemBlocks = pattern("(?:\\s|<(?:p|div|h[1-6]|blockquote|pre)(?=[\\s/>])[^>]*>){1,1000}+")
+
+    private static func pattern(_ text: String) -> NSRegularExpression? {
+        try? NSRegularExpression(pattern: text, options: .caseInsensitive)
     }
 
     /// A post's HTML as a row reads it, and whether it has a video clip. A row is running text, so each list item starts
     /// with the bullet or number a browser would draw, and a clip's fallback link (its "video") isn't one of the post's words.
     /// Studio's task items carry a box of their own, so they get no bullet.
     static func forRow(_ html: String) -> (html: String, hasClip: Bool) {
-        guard mayHaveListOrClip(html),
-              let tags = try? NSRegularExpression(pattern: "<!--[\\s\\S]*?(?:-->|\\z)|<(/?)(ul|ol|li|video)(?=[\\s/>])[^>]*>", options: [.caseInsensitive]),
-              // From an item's start to its first words, past the blocks around them; no match when it opens with no words.
-              let lead = try? NSRegularExpression(pattern: "(?:\\s|<(?:p|div|h[1-6]|blockquote|pre)(?=[\\s/>])[^>]*>)*+(?!</|<(?:li|ul|ol|img|figure|video)(?=[\\s/>]))(?=\\S)",
-                                                       options: [.caseInsensitive]),
-              let clipEnd = try? NSRegularExpression(pattern: "</video\\s*>", options: [.caseInsensitive])
-        else { return (html, false) }
+        let row = readForRow(html)
+        return (row.html, row.hasClip)
+    }
+
+    /// `forRow`, and the work it did, as `scanWork` counts it.
+    private static func readForRow(_ html: String) -> (html: String, hasClip: Bool, fruitless: Int, leads: Int) {
+        guard mayHaveListOrClip(html), let rowTags, let itemLead, let itemBlocks, let clipEnd else { return (html, false, 0, 0) }
         let text = html as NSString
         var out = ""
         var kept = 0 // where the next kept run starts
         var hasClip = false
         var lists: [Int?] = [] // each open list's next number; nil for bullets
-        for match in tags.matches(in: html, range: NSRange(location: 0, length: text.length)) {
+        var clipsEnd = true // whether a clip's closing tag may still be ahead
+        var wordless = 0 // `itemLead` finds nothing for an item whose tag ends before here
+        var fruitless = 0
+        var leads = 0
+        func tagEnd(_ match: NSTextCheckingResult) -> Int { match.range.location + match.range.length }
+        func words(from place: Int) -> NSTextCheckingResult? {
+            itemLead.firstMatch(in: html, options: .anchored, range: NSRange(location: place, length: text.length - place))
+        }
+        let tags = rowTags.matches(in: html, range: tagRange(of: text))
+        for (index, match) in tags.enumerated() {
             // What's inside a clip is gone; a comment isn't markup.
             guard match.range.location >= kept, match.range(at: 2).location != NSNotFound else { continue }
             let tag = Substring(text.substring(with: match.range).dropFirst().dropLast())
-            let end = match.range.location + match.range.length
+            let end = tagEnd(match)
             let rest = NSRange(location: end, length: text.length - end)
             let closes = match.range(at: 1).length > 0
             switch text.substring(with: match.range(at: 2)).lowercased() {
             case "video" where !closes:
                 hasClip = true
                 out += text.substring(with: NSRange(location: kept, length: match.range.location - kept)) + " "
-                kept = clipEnd.firstMatch(in: html, range: rest).map { $0.range.location + $0.range.length } ?? end
+                kept = end
+                if clipsEnd, let close = clipEnd.firstMatch(in: html, range: rest) {
+                    kept = close.range.location + close.range.length
+                } else if clipsEnd {
+                    clipsEnd = false
+                    fruitless += 1
+                }
             case "ul", "ol":
                 if closes {
                     _ = lists.popLast()
@@ -631,14 +729,32 @@ nonisolated enum HTMLText {
                     lists[lists.count - 1] = number &+ 1
                 }
                 if attribute("class", in: tag)?.split(separator: " ").contains("task") == true { continue }
-                guard let words = lead.firstMatch(in: html, options: .anchored, range: rest) else { continue }
-                let place = words.range.location + words.range.length
-                out += text.substring(with: NSRange(location: kept, length: place - kept)) + marker
-                kept = place
+                guard end >= wordless else { continue }
+                if let words = words(from: end) {
+                    let place = words.range.location + words.range.length
+                    out += text.substring(with: NSRange(location: kept, length: place - kept)) + marker
+                    kept = place
+                    continue
+                }
+                // An item can start inside this one's blocks (`<li><p <li>`), and then its own blocks end where these do. So
+                // the pattern finds nothing for it either, except when it gave up here on hundreds of thousands of blocks: then
+                // it does for the items near enough to their end. The first of those is found by halving.
+                var blocksEnd = end
+                while let some = itemBlocks.firstMatch(in: html, options: .anchored, range: NSRange(location: blocksEnd, length: text.length - blocksEnd)) {
+                    blocksEnd = some.range.location + some.range.length
+                }
+                leads += blocksEnd - end
+                var first = index + 1, last = first
+                while last < tags.count, tagEnd(tags[last]) <= blocksEnd { last += 1 }
+                while first < last {
+                    let middle = (first + last) / 2
+                    if words(from: tagEnd(tags[middle])) == nil { first = middle + 1 } else { last = middle }
+                }
+                wordless = tagEnd(tags[first - 1]) + 1
             default: break
             }
         }
-        return (out + text.substring(from: kept), hasClip)
+        return (out + text.substring(from: kept), hasClip, fruitless, leads)
     }
 
     /// One look at the bytes for `<li` or `<vi`, so a post with neither costs nothing more.
@@ -655,17 +771,43 @@ nonisolated enum HTMLText {
 
     /// The post's first picture as an absolute URL, if any: an `<img src>`, or a video clip's still when that comes first.
     static func firstImageURL(in html: String, origin: URL) -> URL? {
-        if let clip = html.range(of: "<video", options: .caseInsensitive),
-           html.range(of: "<img", options: .caseInsensitive, range: html.startIndex..<clip.lowerBound) == nil,
+        var html = html
+        html.makeContiguousUTF8() // so that its indices are places in its bytes
+        let img = firstTag("<img", in: html, before: html.endIndex)
+        if let clip = firstTag("<video", in: html, before: img?.lowerBound ?? html.endIndex),
            let end = html[clip.upperBound...].firstIndex(of: ">"),
            let still = still(ofClip: html[clip.upperBound..<end]) {
             return BlygURL.resolve(decodeEntities(still), against: origin)
         }
-        guard let img = html.range(of: "<img", options: .caseInsensitive),
-              let end = html[img.upperBound...].firstIndex(of: ">") else { return nil }
+        guard let img, let end = html[img.upperBound...].firstIndex(of: ">") else { return nil }
         let tag = html[img.upperBound..<end]
         guard let src = attribute("src", in: tag) else { return nil }
         return BlygURL.resolve(decodeEntities(src), against: origin)
+    }
+
+    /// Where Foundation's case-insensitive search first finds `name` (like "<img"). That search is slow, and most posts have
+    /// no picture, so it starts at the first place the bytes allow. A letter outside ASCII is left for it to judge.
+    private static func firstTag(_ name: StaticString, in html: String, before end: String.Index) -> Range<String.Index>? {
+        let place = html.utf8.withContiguousStorageIfAvailable { bytes -> Int? in
+            let found = bytes.indices.first { start in
+                guard bytes[start] == UInt8(ascii: "<") else { return false }
+                for i in 1..<name.utf8CodeUnitCount {
+                    guard start + i < bytes.count else { return false }
+                    let byte = bytes[start + i]
+                    if byte >= 0x80 { return true }
+                    if byte | 0x20 != name.utf8Start[i] { return false }
+                }
+                return true
+            }
+            // A sign just before the "<" can join it into one character, which isn't a match, so the search sees that too.
+            guard var start = found else { return nil }
+            while start > 0, bytes[start - 1] >= 0x80 { start -= 1 }
+            return max(start - 1, 0)
+        }
+        guard let place = place ?? 0 else { return nil }
+        let start = html.utf8.index(html.startIndex, offsetBy: place)
+        guard start < end else { return nil }
+        return html.range(of: "\(name)", options: .caseInsensitive, range: start..<end)
     }
 
     /// A clip's `poster`, or the one its address promises: Studio stores a clip that has a still as `{sha256}.p.mp4`, with the
@@ -678,9 +820,17 @@ nonisolated enum HTMLText {
         return src.replacingCharacters(in: end, with: ".p.jpg")
     }
 
+    /// The attributes this app reads, each compiled once; any other name works too, more slowly.
+    private static let attributes = Dictionary(uniqueKeysWithValues: [
+        "class", "src", "poster", "start", "value", "href", "rel", "type", "data-blyg-id", "data-blyg-origin",
+    ].map { ($0, pattern(attributePattern($0))) }).compactMapValues { $0 }
+
+    private static func attributePattern(_ name: String) -> String {
+        "(?:^|\\s)" + name + "\\s*=\\s*(?:\"([^\"]*)\"|'([^']*)'|([^\\s>]+))"
+    }
+
     static func attribute(_ name: String, in tag: Substring) -> String? {
-        let pattern = "(?:^|\\s)" + name + "\\s*=\\s*(?:\"([^\"]*)\"|'([^']*)'|([^\\s>]+))"
-        guard let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) else { return nil }
+        guard let regex = attributes[name] ?? pattern(attributePattern(name)) else { return nil }
         let text = String(tag)
         let range = NSRange(text.startIndex..., in: text)
         guard let match = regex.firstMatch(in: text, range: range) else { return nil }
@@ -695,18 +845,6 @@ nonisolated enum HTMLText {
         tag.drop(while: { $0 == "/" || $0 == " " }).prefix(while: { !$0.isWhitespace && $0 != "/" }).lowercased()
     }
 
-    /// Where a literal-text element's contents end: after the first closing tag with exactly that name, or the post's end.
-    private static func literalTextEnd(of name: String, in html: String, from: String.Index) -> String.Index {
-        var search = from
-        while let close = html.range(of: "</\(name)", options: .caseInsensitive, range: search..<html.endIndex) {
-            search = close.upperBound
-            guard let next = html[search...].first, next.isWhitespace || next == ">" || next == "/",
-                  let gt = html[search...].firstIndex(of: ">") else { continue }
-            return html.index(after: gt)
-        }
-        return html.endIndex
-    }
-
     private static func tagName(_ tag: Substring) -> String {
         var body = tag.drop(while: { $0 == "/" || $0 == " " })
         if body.hasPrefix("!") { return "!" }
@@ -714,10 +852,41 @@ nonisolated enum HTMLText {
         return body.lowercased()
     }
 
-    private static let namedEntities: [String: String] = [
-        "amp": "&", "lt": "<", "gt": ">", "quot": "\"", "apos": "'", "nbsp": "\u{00A0}",
-        "mdash": "—", "ndash": "–", "hellip": "…", "rsquo": "’", "lsquo": "‘", "rdquo": "”", "ldquo": "“",
-    ]
+    /// The names HTML 4 gives characters, and `apos`. Case matters: `&Eacute;` is É and `&eacute;` é.
+    private static let namedEntities: [String: String] = {
+        var names = [
+            "amp": "&", "lt": "<", "gt": ">", "quot": "\"", "apos": "'",
+            "ensp": "\u{2002}", "emsp": "\u{2003}", "thinsp": "\u{2009}", "zwnj": "\u{200C}", "zwj": "\u{200D}", "lrm": "\u{200E}", "rlm": "\u{200F}",
+        ]
+        for (name, code) in zip(latin1Names.split(separator: " "), UInt8(0xA0)...0xFF) { names[String(name)] = String(Unicode.Scalar(code)) }
+        let others = otherNames.split(separator: " ")
+        for i in stride(from: 0, to: others.count, by: 2) { names[String(others[i])] = String(others[i + 1]) }
+        return names
+    }()
+
+    /// U+00A0 to U+00FF, in order.
+    private static let latin1Names = """
+        nbsp iexcl cent pound curren yen brvbar sect uml copy ordf laquo not shy reg macr deg plusmn sup2 sup3 acute micro \
+        para middot cedil sup1 ordm raquo frac14 frac12 frac34 iquest Agrave Aacute Acirc Atilde Auml Aring AElig Ccedil \
+        Egrave Eacute Ecirc Euml Igrave Iacute Icirc Iuml ETH Ntilde Ograve Oacute Ocirc Otilde Ouml times Oslash Ugrave \
+        Uacute Ucirc Uuml Yacute THORN szlig agrave aacute acirc atilde auml aring aelig ccedil egrave eacute ecirc euml \
+        igrave iacute icirc iuml eth ntilde ograve oacute ocirc otilde ouml divide oslash ugrave uacute ucirc uuml yacute \
+        thorn yuml
+        """
+
+    /// Each name, then its character.
+    private static let otherNames = """
+        OElig Œ oelig œ Scaron Š scaron š Yuml Ÿ fnof ƒ circ ˆ tilde ˜ Alpha Α Beta Β Gamma Γ Delta Δ Epsilon Ε Zeta Ζ Eta Η \
+        Theta Θ Iota Ι Kappa Κ Lambda Λ Mu Μ Nu Ν Xi Ξ Omicron Ο Pi Π Rho Ρ Sigma Σ Tau Τ Upsilon Υ Phi Φ Chi Χ Psi Ψ Omega Ω \
+        alpha α beta β gamma γ delta δ epsilon ε zeta ζ eta η theta θ iota ι kappa κ lambda λ mu μ nu ν xi ξ omicron ο pi π \
+        rho ρ sigmaf ς sigma σ tau τ upsilon υ phi φ chi χ psi ψ omega ω thetasym ϑ upsih ϒ piv ϖ ndash – mdash — lsquo ‘ \
+        rsquo ’ sbquo ‚ ldquo “ rdquo ” bdquo „ dagger † Dagger ‡ bull • hellip … permil ‰ prime ′ Prime ″ lsaquo ‹ rsaquo › \
+        oline ‾ frasl ⁄ euro € image ℑ weierp ℘ real ℜ trade ™ alefsym ℵ larr ← uarr ↑ rarr → darr ↓ harr ↔ crarr ↵ lArr ⇐ \
+        uArr ⇑ rArr ⇒ dArr ⇓ hArr ⇔ forall ∀ part ∂ exist ∃ empty ∅ nabla ∇ isin ∈ notin ∉ ni ∋ prod ∏ sum ∑ minus − lowast ∗ \
+        radic √ prop ∝ infin ∞ ang ∠ and ∧ or ∨ cap ∩ cup ∪ int ∫ there4 ∴ sim ∼ cong ≅ asymp ≈ ne ≠ equiv ≡ le ≤ ge ≥ sub ⊂ \
+        sup ⊃ nsub ⊄ sube ⊆ supe ⊇ oplus ⊕ otimes ⊗ perp ⊥ sdot ⋅ lceil ⌈ rceil ⌉ lfloor ⌊ rfloor ⌋ lang ⟨ rang ⟩ loz ◊ spades \
+        ♠ clubs ♣ hearts ♥ diams ♦
+        """
 
     /// What one entity name (the text between `&` and `;`) stands for, or nil when it isn't one we know.
     static func entityReplacement(_ entity: String) -> String? {

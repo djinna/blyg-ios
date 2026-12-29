@@ -43,7 +43,11 @@ nonisolated struct PickedPhoto: Identifiable, Sendable {
         taken = Taken(original: data)
     }
 
-    /// The same photo made off the main actor: decoding, resizing and drawing a full-size shot takes long enough to stall the screen.
+    /// The same photos made off the main actor: decoding, resizing and drawing a full-size shot takes long enough to stall the screen.
+    @concurrent static func made(from data: Data, stamp: PhotoStamp) async throws -> sending PickedPhoto {
+        try PickedPhoto(data: data, stamp: stamp)
+    }
+
     @concurrent static func made(fromTakenFile data: Data, stamp: PhotoStamp) async throws -> sending PickedPhoto {
         try PickedPhoto(takenFile: data, stamp: stamp)
     }

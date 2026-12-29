@@ -32,7 +32,7 @@ final class FeedStyleUITests: XCTestCase {
     @MainActor
     func testStyledRowsKeepTheirWordsAndOpenThePost() throws {
         let app = launch()
-        XCTAssertTrue(row(app, containing: "Cross-posted from the sandbox").waitForExistence(timeout: 30), app.debugDescription)
+        XCTAssertTrue(row(app, containing: "Cross-posted from the sandbox").appears(within: 30), app.debugDescription)
         XCTAssertTrue(row(app, containing: "margins essay").exists)
         XCTAssertTrue(row(app, containing: "Nothing here but").exists)
         XCTAssertTrue(row(app, containing: "insects").label.contains("Quotes a post"))
@@ -41,7 +41,7 @@ final class FeedStyleUITests: XCTestCase {
         // A row with a quoted passage is still one tap that opens the post, wherever the tap lands.
         row(app, containing: "simple open standard").tap()
         let words = app.webViews.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "On harnesses")).firstMatch
-        XCTAssertTrue(words.waitForExistence(timeout: 20), app.debugDescription)
+        XCTAssertTrue(words.appears(within: 20), app.debugDescription)
     }
 
     private static let largestText = ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"]
@@ -60,7 +60,7 @@ final class FeedStyleUITests: XCTestCase {
     func testAPhotoDoesNotCutTheWordsAboveIt() throws {
         for (name, extra) in [("photo-row", []), ("photo-row-largest", Self.largestText)] {
             let app = launch(extra)
-            XCTAssertTrue(app.buttons.firstMatch.waitForExistence(timeout: 30), app.debugDescription)
+            XCTAssertTrue(app.buttons.firstMatch.appears(within: 30), app.debugDescription)
             let withPhoto = height(app, ofRow: "With a photo.")
             keep(app, as: name)
             let wordsOnly = height(app, ofRow: "Only words, no.")
@@ -83,7 +83,7 @@ final class FeedStyleUITests: XCTestCase {
     @MainActor
     private func checkTheLineLimit(_ extra: [String], keepingAs name: String) {
         let app = launch(extra)
-        XCTAssertTrue(row(app, containing: "Cross-posted").waitForExistence(timeout: 30), app.debugDescription)
+        XCTAssertTrue(row(app, containing: "Cross-posted").appears(within: 30), app.debugDescription)
         let quoted = height(app, ofRow: "A long quoted one")
         keep(app, as: "\(name)-quoted")
         keepEnd(app, ofRow: "A long quoted one", as: "\(name)-quoted-end")
@@ -101,7 +101,7 @@ final class FeedStyleUITests: XCTestCase {
     func testListsKeepTheirMarkersAndAClipIsNamed() throws {
         for (name, extra) in [("light", []), ("largest", Self.largestText)] {
             let app = launch(extra)
-            XCTAssertTrue(row(app, containing: "Cross-posted").waitForExistence(timeout: 30), app.debugDescription)
+            XCTAssertTrue(row(app, containing: "Cross-posted").appears(within: 30), app.debugDescription)
             keepEnd(app, ofRow: "For the walk", as: "lists-\(name)")
             let list = row(app, containing: "For the walk").label
             for line in ["• Ferns, pressed", "• A lens", "◦ and its cloth", "6. Up the lane", "7. Past the lock"] {
@@ -129,7 +129,7 @@ final class FeedStyleUITests: XCTestCase {
     func testStyledRowsInOtherLooks() throws {
         for (look, palette) in [("studio", "moss"), ("plexSans", "pigletPink"), ("geist", "ink")] {
             let app = launch(["-appearance", look, "-colorTheme", palette])
-            XCTAssertTrue(row(app, containing: "simple open standard").waitForExistence(timeout: 30), app.debugDescription)
+            XCTAssertTrue(row(app, containing: "simple open standard").appears(within: 30), app.debugDescription)
             keep(app, as: "styled-feed-\(look)-\(palette)")
             keepEnd(app, ofRow: "A long quoted one", as: "long-end-\(look)-\(palette)")
             keepEnd(app, ofRow: "Many short ones", as: "short-blocks-end-\(look)-\(palette)")
@@ -140,7 +140,7 @@ final class FeedStyleUITests: XCTestCase {
     @MainActor
     func testStyledRowsAtTheLargestTextSize() throws {
         let app = launch(Self.largestText)
-        XCTAssertTrue(row(app, containing: "Cross-posted").waitForExistence(timeout: 30), app.debugDescription)
+        XCTAssertTrue(row(app, containing: "Cross-posted").appears(within: 30), app.debugDescription)
         // Each kind of row in turn, down to the styled link and the quote-only post.
         for (page, words) in ["Cross-posted", "insects", "margins essay", "simple open standard",
                               "Nothing here but", "make release"].enumerated() {
