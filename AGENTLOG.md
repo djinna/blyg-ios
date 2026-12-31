@@ -1,5 +1,8 @@
 # AGENTLOG
 
+- 2026-12-29 16:10 ET · claude-code (in T3 Code) · anthropic/claude-opus-5-6 · session 7dcdd31a-7347-432c-9805-b1230142da91
+  The privacy page says that, with a Studio connected, the app reads each connected blyg's public `blyg.json` as it opens, to pick up a new name (#52), and no longer says that blygs are asked "only for their colors". Checked against `refreshConnectedNames`. No app code changed. Jenna approved the wording on 2026-12-31, and it was published then.
+
 - 2026-12-29 15:55 ET · claude-code (in T3 Code) · anthropic/claude-opus-5-6 · session 2a3e1c17-7e6b-4b00-ba39-d89dfd33698f
   Fixed three tests that sometimes failed on code that was fine, approved by Jenna: the feed row redraw test, the photo preparing tests and the save sheet tests (causes in `BUILD.md`, Lessons). Only tests changed, no app code. Each cause was reproduced first, and each changed test was seen to fail with the app broken on purpose. Nothing uploaded or installed, the live blyg not touched.
 
