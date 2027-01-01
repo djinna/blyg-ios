@@ -176,6 +176,7 @@ final class StudioLiveUITests: XCTestCase {
         let start = app.buttons["startConnectButton"]
         XCTAssertTrue(start.waitForExistence(timeout: 30), app.debugDescription)
         start.tap()
+        app.useToken()
         if let name { keep(app, "\(name)-explainer") }
         let button = app.buttons["connectButton"]
         XCTAssertTrue(button.scrollIntoView(in: app), app.debugDescription)

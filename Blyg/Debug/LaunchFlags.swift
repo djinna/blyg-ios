@@ -20,6 +20,13 @@ nonisolated enum LaunchFlags {
     static let openBlygs = "-openBlygs"
     /// `-connectToken <token>`: connect the seeded blyg with this token (fixtures only; never a real token).
     static let connectToken = "-connectToken"
+    /// `-signIn allow|deny` (DEBUG, with `-useFixtures`): what the person does on the fixture Studio's sign-in page, which a
+    /// UI test can't reach inside the system's sheet. Without it the fixture Studio offers no sign-in, as on a blyg not made with Studio.
+    static let signIn = "-signIn"
+    /// With -openBlyg: the connect steps start unfolded, for screenshots.
+    static let startConnecting = "-startConnecting"
+    /// With `-signIn allow`: the seeded blyg is signed in to at launch, for screenshots.
+    static let signedIn = "-signedIn"
     /// An environment variable, not an argument: the token a live test connects a real Studio with. Only the token form's
     /// field takes it, as if pasted. Arguments show in process lists and test logs, and text typed by a UI test in its log.
     static let pastedToken = "BLYG_SANDBOX_TOKEN"

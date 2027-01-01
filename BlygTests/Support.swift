@@ -278,11 +278,15 @@ final class CountingTokens: TokenStore, @unchecked Sendable {
 
     var reads: Int { lock.withLock { count } }
 
-    func token(for origin: URL) -> String? {
+    func credential(for origin: URL) -> StudioCredential? {
         lock.withLock { count += 1 }
-        return tokens.token(for: origin)
+        return tokens.credential(for: origin)
     }
-    func save(_ token: String, for origin: URL, title: String, api: URL) throws { try tokens.save(token, for: origin, title: title, api: api) }
+    func save(_ credential: StudioCredential, for origin: URL, title: String, api: URL) throws { try tokens.save(credential, for: origin, title: title, api: api) }
+    func replace(_ old: SignInGrant, with new: SignInGrant, for origin: URL) throws { try tokens.replace(old, with: new, for: origin) }
+    func rename(_ origin: URL, to title: String) throws { try tokens.rename(origin, to: title) }
+    func beginRenewal(of origin: URL, now: Date, patience: TimeInterval) -> String? { tokens.beginRenewal(of: origin, now: now, patience: patience) }
+    func endRenewal(of origin: URL, turn: String) { tokens.endRenewal(of: origin, turn: turn) }
     func remove(for origin: URL) { tokens.remove(for: origin) }
     func connections() -> [Connection] { tokens.connections() }
 }

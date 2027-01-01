@@ -1,3 +1,4 @@
+import AuthenticationServices
 import SwiftUI
 
 /// One blyg's details: where it lives, following its blogroll, and, if it's yours, connecting this phone so it can post.
@@ -7,14 +8,19 @@ struct BlygDetailView: View {
     @Environment(LibraryModel.self) private var model
     @Environment(\.theme) private var theme
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.webAuthenticationSession) private var webSession
     let origin: URL
     /// Opened to connect the person's own blyg: the steps start unfolded.
     var startConnecting = false
 
     @State private var connecting = false
     @State private var token = ""
+    /// The steps for a pasted token are open: signing in comes first, and most people need nothing else.
+    @State private var usingToken = false
     @State private var busy = false
     @State private var error: String?
+    /// The error came from signing in, not from the pasted token: each is said beside its own button.
+    @State private var signInFailed = false
     @State private var confirmingUnfollow = false
     /// Making a new token while the old one is still saved (it ends soon, or has): the token form shows again.
     @State private var replacing = false
@@ -58,7 +64,8 @@ struct BlygDetailView: View {
                 if !blyg.isFeed { Section {
                     if model.isConnected(origin) && !replacing {
                         if let warning = access?.warning(blygTitle: blyg.title,
-                                                         fix: "Tap “Connect again with a new token” below: it shows which boxes to tick.") {
+                                                         fix: signedIn ? "Tap “Sign in again” below and leave all the boxes ticked."
+                                                            : "Tap “Connect again” below to sign in, or to use another token.") {
                             Label(warning, systemImage: "exclamationmark.triangle.fill")
                                 .foregroundStyle(.orange)
                                 .accessibilityIdentifier("tokenWarning")
@@ -66,7 +73,7 @@ struct BlygDetailView: View {
                             Label("This phone can post here.", systemImage: "checkmark.circle.fill")
                                 .foregroundStyle(.green)
                         }
-                        Button("Connect again with a new token") { replacing = true }
+                        Button(signedIn ? "Sign in again" : "Connect again") { replacing = true }
                             .accessibilityIdentifier("connectAgainButton")
                         Link("Open Studio", destination: origin.appending(path: "studio"))
                         if let keeping {
@@ -91,36 +98,42 @@ struct BlygDetailView: View {
                         Button("Connect it to post from this phone") { connecting = true }
                             .accessibilityIdentifier("startConnectButton")
                     } else {
-                        TokenExplainer(origin: origin)
-                        SecureField("Paste the token", text: $token)
-                            .textInputAutocapitalization(.never)
-                            .autocorrectionDisabled()
-                            .accessibilityIdentifier("tokenField")
+                        SignInStep(busy: busy, signIn: signIn)
+                        if signInFailed { errorLine }
+                        if !usingToken {
+                            Button("Use a token instead") { usingToken = true }
+                                .disabled(busy)
+                                .accessibilityIdentifier("useTokenButton")
+                        } else {
+                            TokenExplainer(origin: origin)
+                            SecureField("Paste the token", text: $token)
+                                .textInputAutocapitalization(.never)
+                                .autocorrectionDisabled()
+                                .accessibilityIdentifier("tokenField")
                             #if DEBUG
-                            .onAppear { if token.isEmpty { token = ProcessInfo.processInfo.environment[LaunchFlags.pastedToken] ?? "" } }
+                                .onAppear { if token.isEmpty { token = ProcessInfo.processInfo.environment[LaunchFlags.pastedToken] ?? "" } }
                             #endif
-                        HStack {
-                            PasteButton(payloadType: String.self) { strings in
-                                token = strings.first ?? ""
-                            }
-                            .labelStyle(.titleAndIcon)
-                            Spacer()
-                            if busy {
-                                ProgressView()
-                            } else {
-                                let canConnect = !token.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                                Button(action: connect) {
-                                    Text("Connect").foregroundStyle(canConnect ? AnyShapeStyle(theme.onPencil) : AnyShapeStyle(.secondary))
+                            HStack {
+                                PasteButton(payloadType: String.self) { strings in
+                                    token = strings.first ?? ""
                                 }
-                                .buttonStyle(.borderedProminent)
-                                .disabled(!canConnect)
-                                    .accessibilityIdentifier("connectButton")
+                                .labelStyle(.titleAndIcon)
+                                Spacer()
+                                if busy {
+                                    ProgressView()
+                                } else {
+                                    let canConnect = !token.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                                    Button(action: connect) {
+                                        Text("Connect").foregroundStyle(canConnect ? AnyShapeStyle(theme.onPencil) : AnyShapeStyle(.secondary))
+                                    }
+                                    .buttonStyle(.borderedProminent)
+                                    .disabled(!canConnect)
+                                        .accessibilityIdentifier("connectButton")
+                                }
                             }
+                            if !signInFailed { errorLine }
                         }
-                        if let error {
-                            Text(error).font(.footnote).foregroundStyle(.red)
-                        }
-                        if replacing { Button("Cancel") { replacing = false; token = "" } }
+                        if replacing { Button("Cancel") { replacing = false; usingToken = false; token = ""; error = nil }.disabled(busy) }
                     }
                     if let keptNote {
                         Text(keptNote).font(.footnote).foregroundStyle(.secondary).accessibilityIdentifier("keptNote")
@@ -129,7 +142,7 @@ struct BlygDetailView: View {
                     Text("Is this your blyg?")
                 } footer: {
                     if model.isConnected(origin) || connecting || startConnecting || replacing {
-                        Text("The token stays in this phone's Keychain. It's sent only to \(origin.host() ?? "this blyg").")
+                        Text("\(usingToken || (model.isConnected(origin) && !signedIn && !replacing) ? "The token" : "Your sign-in") stays in this phone's Keychain. It's sent only to \(origin.host() ?? "this blyg").")
                     } else {
                         Text("Only for a blyg you own. Reading it needs nothing.")
                     }
@@ -190,13 +203,56 @@ struct BlygDetailView: View {
         }
     }
 
+    private var signedIn: Bool { model.blyg(origin)?.studioAccess?.signedIn == true }
+
+    @ViewBuilder private var errorLine: some View {
+        if let error {
+            Text(error).font(.footnote).foregroundStyle(.red).accessibilityIdentifier("connectError")
+        }
+    }
+
+    private func signIn() {
+        busy = true
+        error = nil
+        signInFailed = false
+        Task {
+            do {
+                // Closing Studio's page changes nothing, and the steps stay where they were.
+                if try await model.signIn(origin, openPage: { page in try await openStudio(page) }) {
+                    token = ""
+                    usingToken = false
+                    replacing = false
+                }
+            } catch {
+                self.error = LibraryModel.describe(error)
+                signInFailed = true
+            }
+            busy = false
+        }
+    }
+
+    /// Studio's own page in the system's sign-in sheet. Nil when the person closes it.
+    private func openStudio(_ page: URL) async throws -> URL? {
+        #if DEBUG
+        if let answer = Fixtures.signInAnswer(to: page) { return answer }
+        #endif
+        do {
+            return try await webSession.authenticate(using: page, callback: .customScheme(StudioSignIn.callbackScheme),
+                                                     preferredBrowserSession: nil, additionalHeaderFields: [:])
+        } catch let error as ASWebAuthenticationSessionError where error.code == .canceledLogin {
+            return nil
+        }
+    }
+
     private func connect() {
         busy = true
         error = nil
+        signInFailed = false
         Task {
             do {
                 try await model.connect(origin, token: token)
                 token = ""
+                usingToken = false
                 replacing = false
             } catch {
                 self.error = LibraryModel.describe(error)

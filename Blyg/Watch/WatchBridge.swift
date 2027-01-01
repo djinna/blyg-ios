@@ -41,12 +41,12 @@ actor WatchPostHandler {
 
     private func publish(_ post: WatchPost) async -> WatchReply {
         guard let connection = tokens.connections().first(where: { $0.origin == post.origin }),
-              let token = tokens.token(for: post.origin) else {
+              let client = tokens.client(for: post.origin, api: connection.api, transport: transport) else {
             return .failed(WatchWire.notConnected)
         }
         let draft = PostDraft(text: post.text)
         if draft.isEmpty { return .failed("There was nothing to post.") }
-        let poster = Poster(client: StudioClient(api: connection.api, token: token, transport: transport), origin: post.origin)
+        let poster = Poster(client: client, origin: post.origin)
         do throws(PostFailure) {
             _ = try await poster.post(draft, unfinished: await unfinished(for: post, as: .init(api: connection.api, origin: post.origin, draft: draft)))
             return .posted

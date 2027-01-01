@@ -96,6 +96,7 @@ struct RootView: View {
         if let seed = LaunchFlags.value(after: LaunchFlags.seedBlyg) { seeded = try? await model.add(seed) }
         // Before connecting: a phone follows by itself only while no Studio is connected.
         if let feed = LaunchFlags.value(after: LaunchFlags.seedFeed) { _ = try? await model.add(feed) }
+        if let seeded, LaunchFlags.has(LaunchFlags.signedIn) { _ = try? await model.signIn(seeded) { Fixtures.signInAnswer(to: $0) } }
         if let seeded, let token = LaunchFlags.value(after: LaunchFlags.connectToken) { try? await model.connect(seeded, token: token) }
         // Several hosts get a token here, so only the pretend ones, with nothing kept in the Keychain.
         if LaunchFlags.has(LaunchFlags.useFixtures), LaunchFlags.has(LaunchFlags.inMemory),
@@ -115,7 +116,7 @@ struct RootView: View {
         if LaunchFlags.has(LaunchFlags.openBlygs) { path = [.blygs] }
         if LaunchFlags.has(LaunchFlags.openSettings) { path = [.settings] }
         if LaunchFlags.has(LaunchFlags.openBlyg), let first = model.library.blygs.first {
-            path = [.blygs, .blygPosts(first.origin), .blyg(first.origin)]
+            path = [.blygs, .blygPosts(first.origin), LaunchFlags.has(LaunchFlags.startConnecting) ? .connect(first.origin) : .blyg(first.origin)]
         }
         if LaunchFlags.has(LaunchFlags.openBlygPosts), let first = model.library.blygs.first {
             path = [.blygs, .blygPosts(first.origin)]

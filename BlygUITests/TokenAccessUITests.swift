@@ -66,6 +66,7 @@ final class TokenAccessUITests: XCTestCase {
         let warning = app.descendants(matching: .any).matching(identifier: "tokenWarning").firstMatch
         XCTAssertTrue(warning.appears(within: 15), app.debugDescription)
         app.buttons["connectAgainButton"].tap()
+        app.useToken()
         let field = app.descendants(matching: .any)["tokenField"]
         XCTAssertTrue(field.scrollIntoView(in: app), app.debugDescription)
         field.tap()
@@ -87,6 +88,7 @@ final class TokenAccessUITests: XCTestCase {
         let start = app.buttons["startConnectButton"]
         XCTAssertTrue(start.scrollIntoView(in: app), app.debugDescription)
         start.tap()
+        app.useToken()
         let field = app.descendants(matching: .any)["tokenField"]
         XCTAssertTrue(field.scrollIntoView(in: app), app.debugDescription)
         field.tap()

@@ -220,19 +220,19 @@ final class ShareModel {
     }
 
     private func client(for origin: URL) -> StudioClient? {
-        guard let connection = connections.first(where: { $0.origin == origin }), let token = tokens.token(for: origin) else { return nil }
-        return StudioClient(api: connection.api, token: token, transport: URLSessionTransport())
+        guard let connection = connections.first(where: { $0.origin == origin }) else { return nil }
+        return tokens.client(for: origin, api: connection.api, transport: URLSessionTransport())
     }
 
     func post() {
         // A tap already queued can arrive after the button was disabled.
         guard !loading, !attachments.contains(where: \.blocksPosting) else { return }
         guard let target, let connection = connections.first(where: { $0.origin == target }),
-              let token = tokens.token(for: target) else {
+              let client = client(for: target) else {
             error = "This phone isn't connected to that blyg any more. Open Blyglet and connect it again."
             return
         }
-        let poster = Poster(client: StudioClient(api: connection.api, token: token, transport: URLSessionTransport()), origin: target)
+        let poster = Poster(client: client, origin: target)
         let draft = draft
         guard step == nil else { return } // one of those taps, with the first still sending
         error = nil

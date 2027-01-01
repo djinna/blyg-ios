@@ -232,14 +232,14 @@ struct TimelineScreen: View {
         switch model.studioNotice() {
         case .endsSoon(let ends):
             NavigationLink(value: Route.connect(studio.origin)) {
-                notice("Your token for \(studio.title) ends \(ends.formatted(date: .abbreviated, time: .omitted)). Connect again before then.",
+                notice("Your \(key(to: studio)) ends \(ends.formatted(date: .abbreviated, time: .omitted)). \(again(studio)) before then.",
                        systemImage: "clock.badge.exclamationmark")
             }
             .accessibilityIdentifier("tokenEndsSoon")
             readFailure
         case .ended(let ended):
             NavigationLink(value: Route.connect(studio.origin)) {
-                notice("Your token for \(studio.title) ended \(ended.formatted(date: .abbreviated, time: .omitted)). Connect again to refresh. Saved posts stay below.",
+                notice("Your \(key(to: studio)) ended \(ended.formatted(date: .abbreviated, time: .omitted)). \(again(studio)) to refresh. Saved posts stay below.",
                        systemImage: "key.slash")
             }
             .accessibilityIdentifier("tokenEnded")
@@ -247,6 +247,12 @@ struct TimelineScreen: View {
             readFailure
         }
     }
+
+    private func key(to studio: SavedBlyg) -> String {
+        studio.studioAccess?.signedIn == true ? "sign-in to \(studio.title)" : "token for \(studio.title)"
+    }
+
+    private func again(_ studio: SavedBlyg) -> String { studio.studioAccess?.signedIn == true ? "Sign in again" : "Connect again" }
 
     @ViewBuilder private var readFailure: some View {
         if let failure = model.reader.feed?.failure {

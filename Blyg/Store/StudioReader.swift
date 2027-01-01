@@ -337,6 +337,7 @@ final class StudioReader {
 
     static func describe(_ error: Error) -> String {
         guard let error = error as? StudioError else { return "Couldn't reach your Studio. \(error.localizedDescription)" }
+        if error.code == SignInKeeper.ended { return error.message }
         switch error.status {
         case 401: return "Your Studio didn't accept this token. It may have ended: connect again with a new one."
         case 403: return "This token can't read your Studio's feeds."

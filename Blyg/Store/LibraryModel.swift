@@ -272,6 +272,7 @@ final class LibraryModel {
     func remove(_ origin: URL) {
         if isConnected(origin) { reader.cache.forget(studio: origin) }
         defer { if readingStudio == origin { reconsiderSource() } }
+        if let grant = tokens.credential(for: origin)?.grant { endSignIn(grant) }
         tokens.remove(for: origin)
         forgetConnection(origin)
         tokenHolders.remove(origin)
@@ -960,16 +961,52 @@ final class LibraryModel {
         case other(String)
     }
 
-    /// Checks the token against the blyg's owner API, then saves it to the Keychain.
+    /// Connects with a token pasted from Studio.
     func connect(_ origin: URL, token rawToken: String) async throws(ConnectFailure) {
         let token = rawToken.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !token.isEmpty else { throw .empty }
+        try await connect(origin, with: .pasted(token))
+    }
+
+    /// Signs in to the blyg's Studio and connects with that. `openPage` shows Studio's page and brings back where it ended, or
+    /// nil when the person closed it: then nothing changes, and the answer is false.
+    func signIn(_ origin: URL, openPage: (URL) async throws -> URL?) async throws(ConnectFailure) -> Bool {
+        guard blyg(origin)?.isFeed != true else { throw .feed }
+        guard StudioClient.isHTTPS(origin) else { throw .needsHTTPS }
+        let signIn = StudioSignIn(origin: origin, transport: transport)
+        let grant: SignInGrant
+        do {
+            let attempt = try await signIn.begin()
+            guard let answer = try await openPage(attempt.page) else { return false }
+            grant = try await signIn.finish(attempt, with: answer)
+        } catch let error as StudioError {
+            throw .other(error.message.isEmpty ? StudioSignIn.unclear.message : error.message)
+        } catch {
+            throw .other(error.localizedDescription)
+        }
+        do {
+            try await connect(origin, with: .signedIn(grant))
+            return true
+        } catch {
+            endSignIn(grant) // it was granted, and nothing here will use it
+            throw error
+        }
+    }
+
+    /// Nothing waits for the Studio to hear of it: disconnecting works offline too.
+    private func endSignIn(_ grant: SignInGrant) {
+        let transport = transport
+        Task { await StudioSignIn.end(grant, transport: transport) }
+    }
+
+    /// Checks the token against the blyg's owner API, then saves what it came from to the Keychain.
+    private func connect(_ origin: URL, with credential: StudioCredential) async throws(ConnectFailure) {
         guard blyg(origin)?.isFeed != true else { throw .feed } // a plain feed has no Studio to post to
         guard StudioClient.isHTTPS(origin) else { throw .needsHTTPS } // before any request: the token is never sent
         let api = StudioClient.apiBase(forOrigin: origin)
         let capabilities: StudioCapabilities
         do {
-            capabilities = try await StudioClient(api: api, token: token, transport: transport).getCapabilities()
+            capabilities = try await StudioClient(api: api, token: credential.accessToken, transport: transport).getCapabilities()
         } catch let error as StudioError {
             if error.status == 401 || error.status == 403 { throw .rejected }
             if error.status == 404 { throw .noOwnerAPI(api) }
@@ -979,17 +1016,19 @@ final class LibraryModel {
         }
         let advertised = StudioClient.trustedAPI(URL(string: capabilities.endpoints.api), forOrigin: origin) ?? api
         guard let index = library.blygs.firstIndex(where: { $0.origin == origin }) else { return }
+        let replaced = tokens.credential(for: origin)?.grant
         do {
-            try tokens.save(token, for: origin, title: library.blygs[index].title, api: advertised)
+            try tokens.save(credential, for: origin, title: library.blygs[index].title, api: advertised)
         } catch {
-            throw .other("Couldn't save the token to the Keychain.")
+            throw .other("Couldn't save the connection to the Keychain.")
         }
+        if let replaced { endSignIn(replaced) }
         forgetConnection(origin) // read with the token this one replaces
         tokenAccess[origin] = PostingAccess(capabilities)
         tokenHolders.insert(origin)
         onConnectionsChanged?()
         library.blygs[index].postingAPI = advertised
-        library.blygs[index].studioAccess = StudioAccess(capabilities, token: token)
+        library.blygs[index].studioAccess = StudioAccess(capabilities, credential: credential)
         save()
         reconsiderSource(newToken: readingStudio == origin)
         if studio?.studioAccess?.canManage == true, !waitingForManage.isEmpty {
@@ -1000,6 +1039,7 @@ final class LibraryModel {
     }
 
     func disconnect(_ origin: URL) {
+        if let grant = tokens.credential(for: origin)?.grant { endSignIn(grant) }
         tokens.remove(for: origin)
         forgetConnection(origin)
         tokenHolders.remove(origin)
@@ -1210,8 +1250,8 @@ final class LibraryModel {
     }
 
     func poster(for origin: URL) -> Poster? {
-        guard let blyg = blyg(origin), let api = blyg.postingAPI, let token = tokens.token(for: origin) else { return nil }
-        return Poster(client: StudioClient(api: api, token: token, transport: transport), origin: origin)
+        guard let blyg = blyg(origin), let api = blyg.postingAPI, let client = tokens.client(for: origin, api: api, transport: transport) else { return nil }
+        return Poster(client: client, origin: origin)
     }
 
     /// Whether a reply from `postingFrom` can quote a post on `replyingTo`. A Studio quotes only what it already

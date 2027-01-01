@@ -290,6 +290,8 @@ nonisolated struct StudioClient: Sendable {
     let api: URL
     let token: String
     let transport: any HTTPTransport
+    /// For a sign-in: keeps its token good. Nil for a pasted token, which can't be renewed.
+    var keeper: SignInKeeper?
 
     /// Where a blyg's owner API lives: `{origin}api`, the origin being the blyg's mount.
     static func apiBase(forOrigin origin: URL) -> URL { origin.appending(path: "api") }
@@ -426,7 +428,14 @@ nonisolated struct StudioClient: Sendable {
                   by sending: (any HTTPTransport, URLRequest) async throws -> (Data, HTTPURLResponse) = { try await $0.send($1) }) async throws -> (Data, HTTPURLResponse) {
         // Every request made here carries the token, so none leaves over anything but https.
         guard let url = request.url, Self.isHTTPS(url) else { throw Self.needsHTTPS }
-        return try await sending(transport, request)
+        guard let keeper else { return try await sending(transport, request) }
+        // `token` was read when this client was made; a sign-in's may have been renewed since, or be due.
+        let token = try await keeper.accessToken()
+        let first = try await sending(transport, Requests.request(request, token: token))
+        guard first.1.statusCode == 401 else { return first }
+        // Refused before its time, as when the phone's clock was wrong. Nothing was done, so it's safe to send again.
+        let newer = try await keeper.accessToken(refused: token)
+        return newer == token ? first : try await sending(transport, Requests.request(request, token: newer))
     }
 
     static func decode<T: Decodable>(_ data: Data, _ response: HTTPURLResponse) throws -> T {
@@ -574,6 +583,13 @@ nonisolated enum Requests {
         req.httpMethod = method
         req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         req.setValue("application/json", forHTTPHeaderField: "Accept")
+        return req
+    }
+
+    /// The same request with another token.
+    static func request(_ request: URLRequest, token: String) -> URLRequest {
+        var req = request
+        req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         return req
     }
 

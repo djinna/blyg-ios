@@ -147,6 +147,7 @@ final class StudioFeedsUITests: XCTestCase {
         let start = app.buttons["startConnectButton"]
         XCTAssertTrue(start.appears(within: 15))
         start.tap()
+        app.useToken()
         let scopes = ["owner:read", "owner:private", "owner:draft", "owner:publish", "owner:manage", "reading:state", "owner:editorial"]
         var last: CGFloat = -1
         for scope in scopes {

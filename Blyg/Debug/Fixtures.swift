@@ -435,6 +435,31 @@ nonisolated enum Fixtures {
         }
     }
 
+    /// `-signIn`: the fixture Studio's sign-in, in the shapes Studio 0.88.0 answered on the sandbox.
+    private static func signInResponse(_ url: URL) -> Response? {
+        guard LaunchFlags.has(LaunchFlags.signIn) else { return nil }
+        let auth = "https://sample.example/studio/auth"
+        func json(_ status: Int, _ body: String) -> Response { Response(status: status, contentType: "application/json", body: body) }
+        switch url.absoluteString {
+        case "\(auth)/.well-known/oauth-authorization-server":
+            return json(200, #"{"issuer":"\#(auth)","authorization_endpoint":"\#(auth)/oauth2/authorize","token_endpoint":"\#(auth)/oauth2/token","registration_endpoint":"\#(auth)/oauth2/register","revocation_endpoint":"\#(auth)/oauth2/revoke","scopes_supported":["openid","offline_access","owner:read","owner:private","owner:draft","owner:publish","owner:manage","reading:state","owner:editorial"]}"#)
+        case "\(auth)/oauth2/register": return json(201, #"{"client_id":"fixture-client"}"#)
+        case "\(auth)/oauth2/revoke": return json(200, "{}")
+        case "\(auth)/oauth2/token":
+            let claims = Data(#"{"exp":\#(Int(Date.now.timeIntervalSince1970) + 3600),"grantExpires":\#(Int(Date.now.timeIntervalSince1970) + 90 * 86_400)}"#.utf8)
+                .base64EncodedString().replacingOccurrences(of: "=", with: "")
+            return json(200, #"{"access_token":"fixture.\#(claims).signature","refresh_token":"fixture-refresh","expires_in":3600,"token_type":"Bearer"}"#)
+        default: return nil
+        }
+    }
+
+    /// Where the fixture Studio's page ends, in place of the system's sheet. Nil without `-signIn`.
+    static func signInAnswer(to page: URL) -> URL? {
+        guard let act = LaunchFlags.value(after: LaunchFlags.signIn), page.host() == "sample.example",
+              let state = URLComponents(url: page, resolvingAgainstBaseURL: false)?.queryItems?.first(where: { $0.name == "state" })?.value else { return nil }
+        return URL(string: "\(StudioSignIn.callback)?\(act == "deny" ? "error=access_denied" : "code=fixture-code")&state=\(state)")
+    }
+
     private static let askedOnce = Mutex(Set<String>())
 
     /// `-failOnePublish`: nil leaves the request to the usual answers.
@@ -487,6 +512,7 @@ nonisolated enum Fixtures {
             return apiResponses["\(method) \(url.absoluteString)"]
                 ?? Response(status: 404, contentType: "application/json", body: #"{"code":"not-found","message":"not found"}"#)
         }
+        if let signIn = signInResponse(url) { return signIn }
         if LaunchFlags.has(LaunchFlags.studioColors), let studio = studioColorResponse(for: url) { return studio }
         return responses[url.absoluteString] ?? styledResponses[url.absoluteString] ?? Response(status: 404, contentType: "text/plain", body: "Not Found")
     }

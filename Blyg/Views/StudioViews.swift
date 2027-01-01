@@ -114,6 +114,32 @@ struct ManageMissing: View {
     }
 }
 
+/// Signing in to the person's own Studio: what will happen, then the button that opens Studio's page.
+struct SignInStep: View {
+    @Environment(\.theme) private var theme
+    let busy: Bool
+    let signIn: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Your Studio opens here. Enter its password, leave the boxes ticked and tap “allow access”. Blyglet never sees the password.")
+                .font(.callout)
+            Button(action: signIn) {
+                HStack(spacing: 8) {
+                    if busy { ProgressView() }
+                    Text("Sign in to your Studio")
+                }
+                .frame(maxWidth: .infinity)
+                .foregroundStyle(busy ? AnyShapeStyle(.secondary) : AnyShapeStyle(theme.onPencil))
+            }
+            .buttonStyle(.borderedProminent)
+            .disabled(busy)
+            .accessibilityIdentifier("signInButton")
+        }
+        .padding(.vertical, 4)
+    }
+}
+
 /// What the token explainer says before a token is pasted: Studio's boxes in Studio's order, one line each.
 struct TokenExplainer: View {
     let origin: URL
@@ -176,8 +202,18 @@ struct ConnectedList: View {
         return "\(part.detail) Its box: " + part.boxes.compactMap { StudioBoxes.box($0).map { "“\($0.firstWords)”" } }.joined(separator: " and ") + "."
     }
 
+    private var signedIn: Bool { access.signedIn == true }
+
     var body: some View {
-        if let ends = access.tokenEnds {
+        if access.lastsWhileUsed(now: .now) {
+            Text("You're signed in. It lasts as long as you use Blyglet at least every 90 days.").accessibilityIdentifier("signedInLine")
+        } else if signedIn, let ends = access.tokenEnds {
+            switch access.notice(now: .now) {
+            case .ended: Label("Your sign-in ended \(Self.day(ends)). Sign in again to refresh.", systemImage: "key.slash").foregroundStyle(.orange)
+            case .endsSoon: Label("Your sign-in lasts until \(Self.day(ends)). Sign in again before then.", systemImage: "clock.badge.exclamationmark").foregroundStyle(.orange)
+            case .none: Text("You're signed in until \(Self.day(ends)). With Studio 0.84 or later it lasts as long as you use it.").accessibilityIdentifier("signedInLine")
+            }
+        } else if let ends = access.tokenEnds {
             switch access.notice(now: .now) {
             case .ended: Label("This token ended \(Self.day(ends)). Connect again to refresh.", systemImage: "key.slash").foregroundStyle(.orange)
             case .endsSoon: Label("This token works until \(Self.day(ends)). Connect again before then.", systemImage: "clock.badge.exclamationmark").foregroundStyle(.orange)
@@ -187,7 +223,8 @@ struct ConnectedList: View {
         ForEach(parts) { part in row(part.name, detail(part), state: part.on ? "On" : "Off", on: part.on, id: part.id) }
         row("Agentic feed and private items", "This version of Blyglet doesn't show them.", state: "Off", on: false, id: "private")
         if parts.contains(where: { !$0.on }) {
-            Text("To turn on what's off, make a new token in Studio with that box ticked, and connect again.")
+            Text(signedIn ? "To turn on what's off, sign in again and leave that box ticked."
+                          : "To turn on what's off, sign in instead, or make a new token in Studio with that box ticked and connect again.")
                 .font(.footnote).foregroundStyle(.secondary)
         }
     }

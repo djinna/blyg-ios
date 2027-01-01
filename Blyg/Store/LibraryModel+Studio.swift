@@ -78,10 +78,9 @@ extension LibraryModel {
     /// that can't be asked keeps what it last said.
     func refreshStudioAccess() async {
         for blyg in postingBlygs {
-            guard let api = blyg.postingAPI, let token = tokenStore.token(for: blyg.origin) else { continue }
+            guard let api = blyg.postingAPI, let client = tokenStore.client(for: blyg.origin, api: api, transport: transport) else { continue }
             let connection = connectionChanges[blyg.origin]
-            let client = StudioClient(api: api, token: token, transport: transport)
-            guard let capabilities = try? await client.getCapabilities(), let access = StudioAccess(capabilities, token: token),
+            guard let capabilities = try? await client.getCapabilities(), let credential = tokenStore.credential(for: blyg.origin), let access = StudioAccess(capabilities, credential: credential),
                   connectionChanges[blyg.origin] == connection else { continue }
             tokenAccess[blyg.origin] = PostingAccess(capabilities)
             setStudioAccess(access, for: blyg.origin)
@@ -105,10 +104,9 @@ extension LibraryModel {
     /// The share sheet and the watch know a blyg by the name kept with its token. Kept again when the blyg has another.
     func shareName(of origin: URL) {
         guard let blyg = blyg(origin), isConnected(origin),
-              let shared = tokenStore.connections().first(where: { $0.origin == origin }), shared.title != blyg.title,
-              let token = tokenStore.token(for: origin) else { return }
+              let shared = tokenStore.connections().first(where: { $0.origin == origin }), shared.title != blyg.title else { return }
         do {
-            try tokenStore.save(token, for: origin, title: blyg.title, api: shared.api)
+            try tokenStore.rename(origin, to: blyg.title)
             onConnectionsChanged?()
         } catch {
             Log.store.error("couldn't share a blyg's new name: \(String(describing: error), privacy: .public)")

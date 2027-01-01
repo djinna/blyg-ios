@@ -49,6 +49,7 @@ final class BlygUITests: XCTestCase {
         XCTAssertTrue(startConnect.appears(within: 5))
         XCTAssertFalse(app.secureTextFields["tokenField"].exists, "no token field until asked for")
         startConnect.tap()
+        app.useToken()
         let tokenField = app.secureTextFields["tokenField"]
         XCTAssertTrue(tokenField.scrollIntoView(in: app), "the token field sits under the explainer")
         tokenField.tap()
@@ -192,7 +193,7 @@ final class BlygUITests: XCTestCase {
         XCTAssertTrue(field.appears(within: 5))
         field.typeText("sample.example")
         app.buttons["confirmAddButton"].tap()
-        XCTAssertTrue(app.secureTextFields["tokenField"].scrollIntoView(in: app), "it goes straight to the connect steps")
+        XCTAssertTrue(app.buttons["signInButton"].scrollIntoView(in: app), "it goes straight to the connect steps")
         app.navigationBars.buttons.element(boundBy: 0).tap()
         app.buttons["nudgeDismissButton"].tap()
         XCTAssertFalse(app.buttons["nudgeConnectButton"].waitForExistence(timeout: 2), "Not now puts it away")
