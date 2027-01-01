@@ -11,7 +11,7 @@
 ### Unreleased: sign in to your Studio (2027-01-01)
 - **Connect by signing in, instead of making and pasting a 30-day token.** Studio's own page opens in the iPhone's sign-in sheet: password, boxes, "allow access". Blyglet renews it from then on. Pasting a token is still there, under "Use a token instead".
 - **How long it lasts is Studio's choice:** from 0.84, until it's unused for 90 days; before that, 30 days from the sign-in. The Connected list says which. On 2027-01-01, 16 of the 47 listed blygs that say they're made with Studio said 0.84 or later.
-- **Tried for real on the sandbox (0.88.0):** sign-in, allowing, the feeds, a draft, a renewal and ending it, from a script; and the system's own sheet on a simulator, through to the Studio's feeds.
+- **Tried for real on the sandbox (0.88.0):** sign-in, allowing, the feeds, a draft, a renewal, and ending it, from a script; and the system's own sheet on a simulator, through to the Studio's feeds.
 - **Known:** Studio takes each renewal key once, so if the phone loses the answer to a renewal, its second try ends the sign-in and the person signs in again. Venkat has been asked to allow a short retry (`refreshTokenReuseInterval`). Nothing here needs to change when he does.
 
 ### Unreleased: a watch post is never published twice (2026-12-28)
@@ -268,9 +268,9 @@
 
 ## Decisions
 
-- **Signing in (OAuth, 2027-01-01), asked for by Venkat; Jenna put it in build 19.** It's beside pasted tokens, not instead of them: App Review, older Studios and anyone whose sign-in misbehaves need the other way.
+- **Signing in (OAuth, 2027-01-01), asked for by Venkat; Jenna put it in build 19.** It's beside pasted tokens, not instead of them: App Review, older Studios, and anyone whose sign-in misbehaves need the other way.
   - **Studio's page returns to `net.jdbb.blyg:/signed-in`, caught by the sheet that opened it** (`ASWebAuthenticationSession`). The app registers no URL scheme, so no other app can catch it, and PKCE makes the answer useless elsewhere. *Beat:* the https return address planned on 2026-11-20, which needs a file on blyglet.com, an Associated Domains permission on the App ID, and one team's ID, so sign-in would fail in every fork.
-  - **One renewal at a time, across the app, the share sheet and the watch's posts,** because a renewal key used twice ends the sign-in. The lock is a Keychain item: adding a second under the same name fails, whichever process tries. *Beat:* a file lock, which needs an App Group.
+  - **One renewal at a time, across the app, the share sheet, and the watch's posts,** because a renewal key used twice ends the sign-in. The lock is a Keychain item: adding a second under the same name fails, whichever process tries. *Beat:* a file lock, which needs an App Group.
   - **A renewal is never cut short:** it runs in a task of its own, so a view that closes doesn't cancel it, and iOS is asked not to suspend the app until it ends. It starts 10 minutes early, so a failed one does no harm at first.
   - **Blyglet asks for four boxes** (read, draft, publish, manage), the ones `StudioBoxes` ticks.
 - **The Agentic feed waits for build 20** (Jenna, 2026-12-29). Build 19 is planned for about 2027-01-03 and goes out without it: it already carries the video stamp and the speed round, and is easier to test without another new feature. The work stays unfinished on the local branch `inf/add-the-agentic-feed-and-the-private-notes-token-0b29` (`2874f36`), which `main` doesn't contain. Until then a connected Studio's token page goes on saying "This version of Blyglet doesn't show them", as in build 18.

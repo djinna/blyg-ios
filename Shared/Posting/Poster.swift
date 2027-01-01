@@ -310,7 +310,7 @@ nonisolated struct Poster: Sendable {
     static func describe(_ failure: PostFailure, blygTitle: String) -> String {
         func reason(_ error: StudioError) -> String {
             if error.code == clipRefused { return error.message }
-            if error.code == SignInKeeper.ended { return "Your sign-in to \(blygTitle) has ended. Open Blyglet, find it in Your blygs, tap ⓘ and sign in again." }
+            if error.code == SignInKeeper.ended { return "Your sign-in to \(blygTitle) has ended. Open Blyglet, find it in Your blygs, tap ⓘ, and sign in again." }
             switch error.status {
             case 401: return "\(blygTitle) didn't accept the saved token. It may have expired (tokens last 30 days): make a new one in Studio → More → Client access and connect again."
             case 403: return "The token for \(blygTitle) can't do this. It needs the read, draft and publish permissions."

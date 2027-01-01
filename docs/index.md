@@ -46,7 +46,7 @@ Blyglet does quick posts and replies. For editing, threads with quotes, pins and
 ## What you need
 
 - **To read:** nothing. Add any blyg, or any RSS or Atom feed, by its address; Blyglet reads its public files.
-- **To post:** a blyg run on [Blygger Studio](https://github.com/blygger/blygger-studio), at an https address. Tap **Connect my blyg**, or open your blyg's page from Your blygs and tap ⓘ, then **Sign in to your Studio** (from build 19). Your Studio's own page opens: enter its password, leave the boxes ticked and tap **allow access**. Blyglet never sees the password. With Studio 0.84 or later you stay signed in as long as you use Blyglet at least every 90 days; an older Studio asks again after 30 days. You can paste a **REST API** token from Studio's **More → Client access** page instead; those last 30 days. Either way, what connects you stays in your phone's Keychain and goes only to your blyg, never in the clear, and Blyglet warns you 5 days before it ends.
+- **To post:** a blyg run on [Blygger Studio](https://github.com/blygger/blygger-studio), at an https address. Tap **Connect my blyg**, or open your blyg's page from Your blygs and tap ⓘ, then **Sign in to your Studio** (from build 19). Your Studio's own page opens: enter its password, leave the boxes ticked, and tap **allow access**. Blyglet never sees the password. With Studio 0.84 or later you stay signed in as long as you use Blyglet at least every 90 days; an older Studio asks again after 30 days. You can paste a **REST API** token from Studio's **More → Client access** page instead; those last 30 days. Either way, what connects you stays in your phone's Keychain and goes only to your blyg, never in the clear, and Blyglet warns you 5 days before it ends.
 
 Blyglet collects nothing about you and runs no servers. See the [privacy policy](privacy.html).
 
@@ -58,7 +58,7 @@ Things worth knowing:
 
 - **A post looks wrong.** Blyglet shows each post's HTML as its blyg published it. If it looks wrong on the blyg's own web page too, it's the post, not the app.
 - **"Didn't accept the token" or "Your sign-in has ended."** Pasted tokens end after 30 days, and a sign-in can be ended in Studio. On your blyg's ⓘ page, sign in again: your saved posts stay readable meanwhile.
-- **"The token for your blyg can't make drafts or publish."** It was made without those permissions, so a post would fail or stop at a draft. On your blyg's ⓘ page tap **Connect again** or **Sign in again**, and leave the boxes ticked.
+- **"The token for your blyg can't make drafts or publish."** It was made without those permissions, so a post would fail or stop at a draft. On your blyg's ⓘ page tap **Connect again** or **Sign in again** and leave the boxes ticked.
 - **Unfollowing** without a Studio removes a blyg and its saved posts from your phone, plus any token for it. With a Studio connected it also unfollows in your Studio, on all your devices, which keeps it in its trash for 30 days.
 - **Connecting a Studio** leaves this phone's own list of follows as it is, and the app offers to add to your Studio what it lacks. Disconnect, and the phone goes back to its own list, which can still have blygs you've since unfollowed on another device.
 - **Export follows** in Settings saves the list you use as an OPML file.

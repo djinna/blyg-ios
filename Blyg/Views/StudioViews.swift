@@ -122,7 +122,7 @@ struct SignInStep: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("Your Studio opens here. Enter its password, leave the boxes ticked and tap “allow access”. Blyglet never sees the password.")
+            Text("Your Studio opens here. Enter its password, leave the boxes ticked, and tap “allow access”. Blyglet never sees the password.")
                 .font(.callout)
             Button(action: signIn) {
                 HStack(spacing: 8) {
