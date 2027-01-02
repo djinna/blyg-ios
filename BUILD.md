@@ -1,6 +1,6 @@
 # BUILD
 
-**Build 19 (2027-01-01):** on `main`, not uploaded yet. It carries every Unreleased entry dated 2026-12-28 or later below, and the date stamp on videos. Its full tests passed (681 unit tests, and 73 UI tests with 5 opt-in ones skipped). `testflight/whats-to-test-build-19.md` is the draft What to Test text.
+**Build 19 (2027-01-01):** on `main`, not uploaded yet. It carries every Unreleased entry dated 2026-12-28 or later below, the date stamp on videos, and the description hint that is no longer cut off. Its full tests passed (681 unit tests, and 73 UI tests with 5 opt-in ones skipped). `testflight/whats-to-test-build-19.md` is the draft What to Test text.
 
 **Build 18 (2026-12-27):** uploaded to App Store Connect from `main` at `d3b6fa1` with `scripts/testflight.sh`, and in the 2027 Q1 and PI Blyg Hackathon 2026 external groups. It carries every Unreleased entry from 2026-12-17 to 2026-12-27 below: Studio's feeds, tints, lists and clips in feed rows, video clips in posts, and the fix for words cut by a loading photo. The Agentic feed isn't in it: that work is unfinished, on the local branch `inf/add-the-agentic-feed-and-the-private-notes-token-0b29` (`2874f36`). `testflight/whats-to-test-build-18.md` is the What to Test text. For build 19: the date stamp on videos (first), slow-motion and iCloud-only videos (untried), and the video description hint cut off on the iPhone Duo's outer screen. The Agentic feed was on this list and is now for build 20 (Decisions).
 
