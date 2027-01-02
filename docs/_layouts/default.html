@@ -81,10 +81,20 @@ code { font: 0.85em ui-monospace, SFMono-Regular, Menlo, monospace; background: 
 .hero .apparatus { margin-top: 0.75rem; }
 /* The note under the feature list hangs at 40px, the browser's list indent, in line with the bullets' text. */
 .icon-note { margin-left: 40px; }
-/* The launch video sits beside the title, or under the button on phones. Upright, and played only when tapped, so the page stays light. */
+/* The launch video has a column of its own beside the text, in line with the icon and the nav; it stays in view as the page
+   scrolls, if the window is tall enough to hold it. Narrower, it sits beside the title; on phones, under the button.
+   Upright, and played only when tapped, so the page stays light. */
 .hero-film { display: grid; grid-template-columns: minmax(0, 1fr) 15rem; column-gap: 2rem; align-items: center; }
-@media (min-width: 1000px) { .hero-film { grid-template-columns: minmax(0, 1fr) 18rem; margin-right: -9rem; } }
 .film { margin: 0; }
+@media (min-width: 900px) {
+  body:has(.film) :is(nav, main, footer) { max-width: 60rem; }
+  main:has(.film) { display: grid; grid-template-columns: minmax(0, 1fr) 18rem; grid-template-rows: auto 1fr; column-gap: 3.5rem; }
+  .hero-film { display: contents; }
+  .hero-film .hero-text { padding: 2.5rem 0 1rem; }
+  .film { grid-column: 2; grid-row: 1 / span 2; align-self: start; margin-top: 2.5rem; }
+  .page-text { grid-column: 1; min-width: 0; }
+}
+@media (min-width: 900px) and (min-height: 42rem) { .film { position: sticky; top: 2rem; } }
 .film video { display: block; width: 100%; height: auto; aspect-ratio: 9 / 16; border-radius: 18px; background: #23608c; box-shadow: 0 6px 24px rgb(0 0 0 / 0.15); }
 .film figcaption { margin-top: 0.75rem; text-align: center; text-wrap: balance; }
 @media (max-width: 640px) {

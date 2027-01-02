@@ -18,6 +18,8 @@ title: Blyglet
 </figure>
 </div>
 
+<div class="page-text" markdown="1">
+
 Blyglet is for [Blygger](https://blygger.org) blygs and reads plain RSS and Atom feeds too. It does two things, quick posts to your own blyg and reading the ones you follow, so you can post from anywhere, catch up, and get back to your day:
 
 - **Post** text, a link, or up to four photos, picked or newly taken, to your blyg in a couple of taps. If your blyg's Studio supports it, each photo can be Full, Medium, or Small width.
@@ -72,3 +74,5 @@ Things worth knowing:
 Recommending Blyglet to someone? Use the ➰ emoji.
 
 Blyglet was called Blyg until 2026-11-22; only the name changed. Its source code is at [github.com/djinna/blyg-ios](https://github.com/djinna/blyg-ios).
+
+</div>
