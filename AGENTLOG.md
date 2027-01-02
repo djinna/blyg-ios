@@ -1,5 +1,8 @@
 # AGENTLOG
 
+- 2027-01-01 20:04 ET · claude-code (in T3 Code) · anthropic/claude-opus-5-6 · session c5edb033-49d6-4d20-abb7-50f4df05a52a
+  `scripts/simulator.sh` repairs the damaged wallpapers behind the "PosterBoard quit unexpectedly" alerts (`BUILD.md`, Lessons), at Jenna's request. Tried on `Blyglet-agent` with wallpapers healthy, missing, and damaged on purpose, both off and running: no new crash report. No app code changed, so the app's tests weren't run.
+
 - 2027-01-01 19:46 ET · claude-code (in T3 Code) · anthropic/claude-opus-5-6 · session 2c3555e8-51c1-4378-a347-bae60697244b
   blyglet.com gets a launch video beside the title, its icon stickers move under the feature list, and its button says "On TestFlight" (`BUILD.md`, Decisions). Commas fixed on the home page, tagline included, and on the privacy page (punctuation only, so its date stays). All at Jenna's request. No app code changed, so no tests were run.
 

@@ -45,5 +45,18 @@ while true; do
   sleep 2
 done
 [[ -z $waiting ]] || print -u2 "One of the Mac's three turns is free now."
+# A simulator's clock wallpapers sometimes lose their name files. PosterBoard, its wallpaper app, then crashes every time
+# it starts, and macOS can show "PosterBoard quit unexpectedly" each time. The simulator makes the folder again when it's
+# missing, so a damaged one is deleted here, inside the turn. One that was running is started again afterwards.
+WALLPAPER="$HOME/Library/Developer/CoreSimulator/Devices/$UDIDS[1]/data/Library/Application Support/PRBPosterExtensionDataStore"
+for wallpaper in $WALLPAPER/*/Extensions/*/configurations/*(N/); do
+  [[ -e $wallpaper/com.apple.posterkit.provider.descriptor.identifier ]] && continue
+  print -u2 "$NAME has damaged wallpapers, which crash PosterBoard. Replacing them."
+  booted=$(xcrun simctl list devices booted)
+  [[ $booted != *$UDIDS[1]* ]] || xcrun simctl shutdown $UDIDS[1]
+  rm -rf $WALLPAPER || print -u2 "Couldn't delete all of $WALLPAPER"
+  [[ $booted != *$UDIDS[1]* ]] || xcrun simctl bootstatus $UDIDS[1] -b >/dev/null
+  break
+done
 export SIMULATOR_NAME=$NAME SIMULATOR_UDID=$UDIDS[1]
 exec "$@"
