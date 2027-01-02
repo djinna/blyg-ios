@@ -1,5 +1,8 @@
 # AGENTLOG
 
+- 2027-01-01 19:46 ET · claude-code (in T3 Code) · anthropic/claude-opus-5-6 · session 2c3555e8-51c1-4378-a347-bae60697244b
+  blyglet.com gets a launch video beside the title, its icon stickers move under the feature list, and its button says "On TestFlight" (`BUILD.md`, Decisions). Commas fixed on the home page, tagline included, and on the privacy page (punctuation only, so its date stays). All at Jenna's request. No app code changed, so no tests were run.
+
 - 2027-01-01 16:30 ET · claude-code (in T3 Code) · anthropic/claude-opus-5-6 · session ca8766ef-a2ac-4cc9-8249-0dcc24db144a
   Added signing in to a Studio (OAuth) beside pasted tokens, for build 19, at Jenna's request. Tested against the sandbox with its own owner password, read on the VM and never printed. That left a few test app registrations, one test draft and one unused sign-in there. The live blyg not touched by the agent, nothing uploaded. Jenna tried it on the iPhone Duo, renewal included, and approved the merge. Build number set to 19, its tester notes drafted, and a pull request with two fixes to Studio's consent page opened (#276 there), with Jenna's OK.
 

@@ -1,4 +1,4 @@
-// The app-icon stickers by the front page's hero. A sticker sets the icon, as choosing one does in the app: the
+// The app-icon stickers under the front page's feature list. A sticker sets the icon, as choosing one does in the app: the
 // nav and hero show it (assets/switcher.js applies it). It brings its colors along: its own theme, or the
 // nearest of the site's four. Paper and Ink are themes that fix light or dark, so they also set the mode, as
 // the appearance button (◐) does; picking another sticker afterwards hands the mode back to the system.
