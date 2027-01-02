@@ -1,7 +1,7 @@
 # AGENTLOG
 
 - 2027-01-01 16:30 ET · claude-code (in T3 Code) · anthropic/claude-opus-5-6 · session ca8766ef-a2ac-4cc9-8249-0dcc24db144a
-  Added signing in to a Studio (OAuth) beside pasted tokens, for build 19, at Jenna's request. Tested against the sandbox with its own owner password, read on the VM and never printed. That left a few test app registrations, one test draft and one unused sign-in there. The live blyg not touched, nothing uploaded.
+  Added signing in to a Studio (OAuth) beside pasted tokens, for build 19, at Jenna's request. Tested against the sandbox with its own owner password, read on the VM and never printed. That left a few test app registrations, one test draft and one unused sign-in there. The live blyg not touched by the agent, nothing uploaded. Jenna tried it on the iPhone Duo, renewal included, and approved the merge. Build number set to 19, its tester notes drafted, and a pull request with two fixes to Studio's consent page opened (#276 there), with Jenna's OK.
 
 - 2026-12-29 16:10 ET · claude-code (in T3 Code) · anthropic/claude-opus-5-6 · session 7dcdd31a-7347-432c-9805-b1230142da91
   The privacy page says that, with a Studio connected, the app reads each connected blyg's public `blyg.json` as it opens, to pick up a new name (#52), and no longer says that blygs are asked "only for their colors". Checked against `refreshConnectedNames`. No app code changed. Jenna approved the wording on 2026-12-31, and it was published then.

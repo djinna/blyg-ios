@@ -1,5 +1,7 @@
 # BUILD
 
+**Build 19 (2027-01-01):** on `main`, not uploaded yet. It carries every Unreleased entry dated 2026-12-28 or later below, and the date stamp on videos. Its full tests passed (681 unit tests, and 73 UI tests with 5 opt-in ones skipped). `testflight/whats-to-test-build-19.md` is the draft What to Test text.
+
 **Build 18 (2026-12-27):** uploaded to App Store Connect from `main` at `d3b6fa1` with `scripts/testflight.sh`, and in the 2027 Q1 and PI Blyg Hackathon 2026 external groups. It carries every Unreleased entry from 2026-12-17 to 2026-12-27 below: Studio's feeds, tints, lists and clips in feed rows, video clips in posts, and the fix for words cut by a loading photo. The Agentic feed isn't in it: that work is unfinished, on the local branch `inf/add-the-agentic-feed-and-the-private-notes-token-0b29` (`2874f36`). `testflight/whats-to-test-build-18.md` is the What to Test text. For build 19: the date stamp on videos (first), slow-motion and iCloud-only videos (untried), and the video description hint cut off on the iPhone Duo's outer screen. The Agentic feed was on this list and is now for build 20 (Decisions).
 
 **Build 17 (2026-12-17):** uploaded to App Store Connect from `main` at `259ea7b` with `scripts/testflight.sh`, and testing in the 2027 Q1 and PI Blyg Hackathon 2026 external groups. It carries the feed styles, Take photo, date stamp, @ suggestions and the draft warning. `testflight/whats-to-test-build-17.md` is the draft; Jenna edited the text in App Store Connect.
@@ -12,6 +14,8 @@
 - **Connect by signing in, instead of making and pasting a 30-day token.** Studio's own page opens in the iPhone's sign-in sheet: password, boxes, "allow access". Blyglet renews it from then on. Pasting a token is still there, under "Use a token instead".
 - **How long it lasts is Studio's choice:** from 0.84, until it's unused for 90 days; before that, 30 days from the sign-in. The Connected list says which. On 2027-01-01, 16 of the 47 listed blygs that say they're made with Studio said 0.84 or later.
 - **Tried for real on the sandbox (0.88.0):** sign-in, allowing, the feeds, a draft, a renewal, and ending it, from a script; and the system's own sheet on a simulator, through to the Studio's feeds.
+- **Tried by Jenna on the iPhone Duo (2027-01-01):** signing in, posting from the app and from the share sheet, and posting from the share sheet again after the first hour, when the sign-in has to have been renewed.
+- **Studio's "Allow …?" page** ran to the edges of the phone and said "This client name is self-asserted." Both are fixed in a pull request to Studio, [#276](https://github.com/blygger/blygger-studio/pull/276), not merged yet on 2027-01-01.
 - **Known:** Studio takes each renewal key once, so if the phone loses the answer to a renewal, its second try ends the sign-in and the person signs in again. Venkat has been asked to allow a short retry (`refreshTokenReuseInterval`). Nothing here needs to change when he does.
 
 ### Unreleased: a watch post is never published twice (2026-12-28)
