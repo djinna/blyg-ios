@@ -15,7 +15,7 @@
 - **How long it lasts is Studio's choice:** from 0.84, until it's unused for 90 days; before that, 30 days from the sign-in. The Connected list says which. On 2027-01-01, 16 of the 47 listed blygs that say they're made with Studio said 0.84 or later.
 - **Tried for real on the sandbox (0.88.0):** sign-in, allowing, the feeds, a draft, a renewal, and ending it, from a script; and the system's own sheet on a simulator, through to the Studio's feeds.
 - **Tried by Jenna on the iPhone Duo (2027-01-01):** signing in, posting from the app and from the share sheet, and posting from the share sheet again after the first hour, when the sign-in has to have been renewed.
-- **Studio's "Allow …?" page** ran to the edges of the phone and said "This client name is self-asserted." Both are fixed in a pull request to Studio, [#276](https://github.com/blygger/blygger-studio/pull/276), not merged yet on 2027-01-01.
+- **Studio's "Allow …?" page** ran to the edges of the phone and said "This client name is self-asserted." Both are fixed in a pull request to Studio, [#276](https://github.com/blygger/blygger-studio/pull/276), merged there; each blyg gets it when it updates to a Studio release that includes it.
 - **Known:** Studio takes each renewal key once, so if the phone loses the answer to a renewal, its second try ends the sign-in and the person signs in again. Venkat has been asked to allow a short retry (`refreshTokenReuseInterval`). Nothing here needs to change when he does.
 
 ### Unreleased: a watch post is never published twice (2026-12-28)
